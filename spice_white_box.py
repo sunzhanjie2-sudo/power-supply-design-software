@@ -7,25 +7,51 @@ from capacitor_banks import output_ref
 from spice_analysis import statistics
 
 
-def prepare(files, case):
+def _output_capacitor_models(result, enabled_esl):
+    """Match the exported fixed-component bank, with the original design kept."""
+    from capripple import output_ripple_branches
+
+    matched = {}
+    if enabled_esl:
+        return matched
+    waveforms = result.get('wf') or {}
+    for rail,group in enumerate(result.get('outputs') or [result],1):
+        caps = (group.get('capacitors') or {}).get('output',{}).get('caps') or ()
+        branches = waveforms.get('outputs')
+        wf = branches[rail-1] if branches else waveforms
+        if (any(cap.get('ESL',0.)>0 for cap in caps) and 'i_c' in wf and
+            not any(cap.get('impedance_model')=='curve' for cap in caps)):
+            fixed = [dict(C=cap['C'], ESR=cap['ESR'], ESL=0.) for cap in caps]
+            matched[rail] = output_ripple_branches(wf,group['op']['f_sw'],fixed)
+    return matched
+
+
+def prepare(files, case, *, vendor_models=None):
     """Instrument only physical power-stage parts in the actual generated CIR."""
     result = case['result']
     operating = result['op']
     outputs = result.get('outputs') or [result]
+    import json
+
     devices = []
+    vendor_models = vendor_models or {}
     params = dict(re.findall(r'(?im)^\.param\s+(\w+)=([-+.\deE]+)\s*$', files['design_params.inc'].decode('ascii')))
     cards = [line.split() for name in ('power_stage.inc', 'support.inc', 'parasitics.inc')
              for line in files.get(name, b'').decode('ascii').splitlines() if line.strip() and not line.startswith('*')]
+    qr = 'GenericQR_L6565.lib' in files
+    settings = json.loads(files.get('manifest.json',b'{}')).get('settings') or {}
+    matched_outputs = _output_capacitor_models(result,settings.get('include_cap_esl',True))
 
     def add(ref, kind, trace, positive, negative, *, scale=1, rms=None, peak=None, voltage=None,
-            note='', direct=True, current_label=None, voltage_label=None, startup_only=False):
+            note='', direct=True, current_label=None, voltage_label=None, startup_only=False,
+            terminal_current=False):
         devices.append(dict(ref=ref, kind=kind, trace=trace.lower() if trace else None,
                             positive=positive.lower() if positive is not None else None,
                             negative=negative.lower() if negative is not None else None,
                             scale=scale, rms=rms, peak=peak, voltage=voltage, note=note, direct=direct,
                             current_label=current_label or {'mos':'Id（D→S）','diode':'If（A→K）','capacitor':'Ic'}.get(kind,'I'),
                             voltage_label=voltage_label or {'mos':'Vds','diode':'VR','capacitor':'Vc'}.get(kind,'V'),
-                            startup_only=startup_only))
+                            startup_only=startup_only,terminal_current=terminal_current))
 
     for card in cards:
         if len(card)<4:
@@ -44,12 +70,30 @@ def prepare(files, case):
             group = result if is_input else outputs[rail-1]
             caps = (group.get('capacitors') or {}).get('input' if is_input else 'output',{}).get('caps') or []
             current = caps[index-1].get('total') if index<=len(caps) else None
+            original = current
             curve_group = any(cap.get('impedance_model')=='curve' for cap in caps)
             probe = f'i({ref}:cmain)' if ref.startswith('X') else f'i({ref})'
             note = '输入源阻抗影响实际分流；端口激励与设计纹波源并列' if is_input else '实际并联支路；仿真采用固定 C/ESR/ESL'
             if curve_group:
                 note += '；设计分流使用阻抗曲线，开关模型使用固定参数'
+            matched = matched_outputs.get(rail)
+            if not is_input and matched and index<=len(matched):
+                current = matched[index-1]['total']
+                note = ('按本次网表不含 ESL 的并联阻抗重新计算分流，保留原设计模型含 ESL 的结果 '
+                        f'{original:.5g} A。')
             add(name,'capacitor',probe,first,second,rms=current,note=note,direct=not is_input and not curve_group)
+            if qr and not is_input:
+                entries = dict(word.split('=',1) for word in card[4:] if '=' in word)
+                models = {}
+                for key in ('C','ESR','ESL'):
+                    token = entries.get(key,'')
+                    number = params.get(token[1:-1]) if token.startswith('{') else token
+                    if number:
+                        models[key] = float(number)
+                if len(models)==3:
+                    devices[-1]['storage_model'] = models
+            if current != original:
+                devices[-1]['configured_rms'] = original
         elif ref in ('C_ACTIVE','C_SN1') or re.fullmatch(r'C_PAR_(?:Q1|D\d+|P|S\d+)',ref):
             add(ref,'capacitor',f'i({ref})',first,second,
                 rms=operating.get('I_clamp_rms') if ref=='C_ACTIVE' else None,
@@ -57,6 +101,11 @@ def prepare(files, case):
         elif ref in ('XQ1','XQA'):
             aux = ref=='XQA'
             name = ref[1:]
+            if name in vendor_models:
+                add(name,'mos',f'i({ref}:vprobe)',first,card[3],voltage=operating.get('V_sw_max'),
+                    current_label='端子 Id（D→S）',note='原厂模型漏极端子总电流，包含模型内部位移与导通分量',
+                    direct=False,terminal_current=True)
+                continue
             pm_buck = 'GNISO_PMOS' in card
             add(name,'mos',f'i({ref}:smain)',first,card[3],scale=1 if pm_buck else -1,
                 rms=operating.get('I_aux_rms' if aux else 'I_sw_rms'),peak=operating.get('I_aux_pk' if aux else 'I_sw_pk'),
@@ -68,9 +117,19 @@ def prepare(files, case):
                 keys = ('I_free_rms','I_free_pk','V_free_max') if rail_match[1]=='F' else ('I_d_rms','I_d_pk','V_d_max')
                 branch = outputs[int(rail_match[2])-1]['op']
                 rms, peak, voltage = (branch.get(key) for key in keys)
+            qr_rectifier = bool(qr and rail_match and rail_match[1]=='O')
+            reverse_scope = 'VR = VK − VA'
+            if qr_rectifier:
+                voltage = None
+                reverse_scope += '。原采样完整窗峰值。同窗计算见开关应力诊断，已核验加密峰值另列'
+            if ref.removeprefix('X') in vendor_models:
+                add(ref[1:],'diode',f'i({ref}:vprobe)',second,first,voltage=voltage,
+                    current_label='端子 I（A→K）',note='原厂模型阳极端子总电流；'+reverse_scope,
+                    direct=False,terminal_current=True)
+                continue
             probe=f'i({ref}:dmain)' if ref.startswith('X') else f'i({ref})'
             add(ref.removeprefix('X'),'diode',probe,second,first,rms=rms,peak=peak,voltage=voltage,
-                note='导通支路；反向电压 VR = VK − VA')
+                note='导通支路；'+reverse_scope)
         elif re.fullmatch(r'S[HL]\d+',ref):
             phase = int(ref[2:])
             high = ref[1]=='H'
@@ -80,7 +139,6 @@ def prepare(files, case):
                 rms=values.get('high_rms_A' if high else 'low_rms_A'),peak=values.get('current_peak_A'),
                 voltage=values.get('high_block_V' if high else 'low_block_V'),note=f'PH{phase} '+('上管' if high else '下管')+'沟道；体二极管另列')
 
-    qr = 'GenericQR_L6565.lib' in files
     for card in cards:
         ref = card[0]
         if ref=='VIN_SOURCE':
@@ -94,15 +152,17 @@ def prepare(files, case):
                 voltage_label='绕组端电压', note='电流由网表的第一端流向第二端', startup_only=True)
         elif qr and ref=='XQ1':
             drain,gate,source=card[1:4]
-            add('Q1 栅极', 'aux', 'i(xq1:cgate)', gate,source, current_label='栅电容电流',
-                voltage_label='Vgs',note='栅极对源极电压与模型栅电容电流',startup_only=True)
-            add('Q1 Coss', 'aux', 'i(xq1:coss)', None,None, current_label='位移电流',
-                note='按 D→S 为正，独立于沟道电流',startup_only=True)
-            add('Q1 体二极管', 'aux', 'i(xq1:xbody:dmain)', None,None, current_label='正向支路电流',
-                note='按 S→D 为正，独立于沟道电流',startup_only=True)
+            vendor = 'Q1' in vendor_models
+            add('Q1 栅极', 'aux', None if vendor else 'i(xq1:cgate)', gate,source,
+                current_label='栅电容电流', voltage_label='Vgs',note='栅极对源极电压',startup_only=True)
+            if not vendor:
+                add('Q1 Coss', 'aux', 'i(xq1:coss)', None,None, current_label='位移电流',
+                    note='按 D→S 为正，独立于沟道电流',startup_only=True)
+                add('Q1 体二极管', 'aux', 'i(xq1:xbody:dmain)', None,None, current_label='正向支路电流',
+                    note='按 S→D 为正，独立于沟道电流',startup_only=True)
             add('CS', 'aux', None, source,'0', voltage_label='采样端电压',
                 note='原始采样电压，滤波后阈值另见控制器设置',startup_only=True)
-        elif qr and (ref=='XD_SN1' or re.fullmatch(r'XD_O\d+',ref)):
+        elif qr and ref[1:] not in vendor_models and (ref=='XD_SN1' or re.fullmatch(r'XD_O\d+',ref)):
             add(ref[1:]+' Cj', 'aux', f'i({ref}:cj)', None,None, current_label='结电容位移电流',
                 note='按 A→K 为正，独立于二极管导通电流',startup_only=True)
     parameters = case.get('p')
@@ -130,6 +190,17 @@ def bom_reference(ref, multi_output):
     if not multi_output:
         renamed.update(D_O1='D1', D_F1='D2')
     return renamed.get(ref, ref)
+
+
+def startup_voltage_wave(case, criterion, multi_output):
+    if not criterion.startswith('bom_') or not criterion.endswith('_voltage'):
+        return None
+    ref=criterion[len('bom_'):-len('_voltage')]
+    instruments=(case.get('white_box_startup') or {}).get('devices', ())
+    for device in instruments:
+        if bom_reference(device['ref'],multi_output)==ref and device.get('voltage'):
+            return device
+    return None
 
 
 def _attach_voltage_ratings(devices, parameters, multi_output):
@@ -191,6 +262,8 @@ def collect(raw, probes, start, end, plot_start, *, comparable, tolerance):
             status = '偏差待复核' if abs(delta)>tolerance else '偏差在提示阈值内'
         rows.append(dict(ref=probe['ref'],kind=probe['kind'],metric=probe['ref']+' '+metric,unit=unit,
                          design=expected,simulation=actual,delta_percent=delta,status=status,scope=probe['note']))
+        if metric=='纹波 AC RMS' and 'configured_rms' in probe:
+            rows[-1]['design_configured'] = probe['configured_rms']
 
     for probe in probes:
         if probe.get('startup_only'):
@@ -216,14 +289,46 @@ def collect(raw, probes, start, end, plot_start, *, comparable, tolerance):
             mos = probe['kind']=='mos'
             current_peak = (max(abs(stats['minimum']),abs(stats['maximum'])) if mos else max(0.,stats['maximum'])) if stats else None
             peak_voltage = (max(abs(volts['minimum']),abs(volts['maximum'])) if mos else max(0.,volts['maximum'])) if volts else None
-            row(probe,'沟道电流 RMS' if mos else '导通电流 RMS','A',probe['rms'],stats.get('rms'),True)
-            row(probe,'|Id| 峰值' if mos else 'If 峰值','A',probe['peak'],current_peak,not mos)
+            if probe.get('terminal_current'):
+                row(probe,'端子电流 RMS','A',None,stats.get('rms'),False)
+                row(probe,'端子 |Id| 峰值' if mos else '端子正向峰值','A',None,current_peak,False)
+            else:
+                row(probe,'沟道电流 RMS' if mos else '导通电流 RMS','A',probe['rms'],stats.get('rms'),True)
+                row(probe,'|Id| 峰值' if mos else 'If 峰值','A',probe['peak'],current_peak,not mos)
             row(probe,'|Vds| 峰值' if mos else '反向电压峰值','V',probe['voltage'],peak_voltage,False)
         devices.append(dict(ref=probe['ref'],kind=probe['kind'],current_label=probe['current_label'],voltage_label=probe['voltage_label'],
                             current_A=np.interp(shown,time,signal).tolist() if signal is not None else [],
                             voltage_V=np.interp(shown,time,np.broadcast_to(voltage,time.shape)).tolist() if voltage is not None else []))
     return dict(available=any(row['simulation'] is not None for row in rows), rows=rows,devices=devices,
                 start_s=float(start),end_s=float(end),time_s=shown.tolist())
+
+
+def apply_independent_steady(white_box, comparison, tolerance):
+    """Publish the matched finite-edge values, preserving the configured estimate."""
+    if not (abs(white_box.get('start_s',0.)-comparison['start_s'])<1.e-12 and
+            abs(white_box.get('end_s',0.)-comparison['end_s'])<1.e-12):
+        comparison.update(available=False,reason='独立计算和白盒测量的额定稳态窗口不一致。')
+        return
+    apply_independent_rows(white_box['rows'], comparison, tolerance, 'replaces')
+
+
+def apply_independent_rows(rows, comparison, tolerance, replacement_key):
+    """Replace a configured shortcut with its matching independent measurement."""
+    matched = {metric: device for device in comparison['devices']
+               for metric in device.get(replacement_key, ())}
+    input_boundary = comparison.get('input_boundary') or {}
+    for row in rows:
+        independent = matched.get(row['metric'])
+        if independent is None or independent['unit']!=row['unit']:
+            continue
+        design,simulation = independent['design'],independent['simulation']
+        delta = 100.*(simulation-design)/abs(design) if design else None
+        status = ('零基准，列绝对值' if delta is None else
+                  '偏差待复核' if abs(delta)>tolerance else '偏差在提示阈值内')
+        row.setdefault('design_configured',row.get('design'))
+        scope = independent.get('scope') or (input_boundary['method']
+                 if row.get('ref','').startswith('C_IN') and input_boundary.get('available') else comparison['method'])
+        row.update(design=design,simulation=simulation,delta_percent=delta,status=status,scope=scope)
 
 
 def _startup_trace(time, traces, scale, start, end, bounds):

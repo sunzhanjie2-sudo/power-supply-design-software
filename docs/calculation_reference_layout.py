@@ -185,6 +185,7 @@ def _contents(doc, chapters):
         '11': '保护、效率与设计评审',
         '14': '隔离电源与多路算例',
         '21': 'COT 控制与 LLC 谐振变换器',
+        '23': '开关时域与仿真对照',
         '附录 A': '附录',
     }
     for index, heading in enumerate(chapters, 1):
@@ -270,7 +271,7 @@ def finish_book(doc):
         elif name == 'Heading 1':
             chapter = p.text.split('  ', 1)[0].removeprefix('附录 ')
             sequence = 0
-            p.paragraph_format.page_break_before = chapter in ('1', '5', '8', '11', '14', '19', '20', '21', '22', 'A', 'B')
+            p.paragraph_format.page_break_before = chapter in ('1', '5', '8', '11', '14', '19', '20', '21', '22', '23', 'A', 'B')
         elif name == 'Heading 2':
             p.paragraph_format.page_break_before = False
         elif chapter and name != 'Formula Symbols' and p._p.xpath('./m:oMath'):

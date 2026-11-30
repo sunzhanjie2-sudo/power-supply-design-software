@@ -97,7 +97,7 @@ def _provenance(spec):
     root = Path(__file__).resolve().parents[1]
     names = ('capacitor_banks.py','capacitor_impedance.py','power_stage.py', 'loss_model.py', 'semiconductor.py', 'magnetics.py', 'inductor_selection.py',
              'waveforms.py', 'capripple.py', 'plants.py', 'qr_loop.py', 'loop_tuning.py',
-             'design_checks.py', 'isolated_outputs.py', 'coupled_flyback.py', 'qr_coupled.py',
+             'design_checks.py', 'isolated_outputs.py', 'coupled_flyback.py', 'qr_coupled.py', 'qr_bias.py',
              'winding_coupling.py', 'winding_layout.py', 'winding_length.py', 'core_shape_catalog.py',
              'resources/core_shapes/catalog.json', 'transformer_geometry.py', 'transformer_geometry_contract.py',
              'transformer_turns.py', 'transformer_gap.py', 'voltage_nodes.py', 'custom_cores.py',
@@ -105,7 +105,7 @@ def _provenance(spec):
              'active_clamp.py', 'mp6005.py', 'multi_output_loop.py', 'output_capacitors.py', 'cross_regulation.py',
              'diode_curves.py', 'mos_curves.py', 'mos_gate_charge.py', 'mos_gate.py',
              'mos_manual.py', 'device_curve_sources.py', 'config_io.py', 'component_management.py',
-             'parasitics.py', 'parasitic_ringing.py', 'examples/40W_CCM_FLYBACK.json')
+             'parasitics.py', 'parasitic_ringing.py', 'switching_stress.py', 'examples/40W_CCM_FLYBACK.json')
     paths = [root / name for name in names] + sorted((root / 'design_engine').glob('*.py'))
     sources = {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
                for path in paths if path.is_file()}
@@ -170,8 +170,11 @@ def prepare_endpoint_bundle(parameters: dict[str, Any], *, cancelled: CancelCall
 def _public_result(value, include_waveforms):
     """Keep canonical wf data, never duplicate private periodic-solver traces."""
     if isinstance(value, dict):
-        return {key: _public_result(child, include_waveforms) for key, child in value.items()
-                if key != 'coupled_solution' and (include_waveforms or key != 'wf')}
+        projected = {key: _public_result(child, include_waveforms) for key, child in value.items()
+                     if key != 'coupled_solution' and (include_waveforms or key != 'wf')}
+        if not include_waveforms and 'acceptance_ports' in projected:
+            projected['acceptance_ports'].pop('traces', None)
+        return projected
     if isinstance(value, (tuple, list)):
         return [_public_result(child, include_waveforms) for child in value]
     return value  # Arrays are converted/copied once at the strict JSON boundary.
@@ -502,20 +505,23 @@ def calculate_parameters(parameters: dict[str, Any], *, analysis: Analysis = 'se
 
 
 def export_report(run: DesignRun, path: str | Path, *, compensation_state: dict | None = None,
-                  mos_real_time: bool = False) -> dict[str, Any]:
+                  mos_real_time: bool = False, power_supply_name: str | None = None) -> dict[str, Any]:
     """Author only: consumes a prepared run, never silently solves new points."""
     if not isinstance(run, DesignRun) or run.analysis != 'endpoints':
         raise ValueError("报告需要 analysis='endpoints' 的设计快照")
     suffix = Path(path).suffix.lower()
-    if suffix not in ('.docx', '.xlsx'):
-        raise ValueError('报告格式必须为 .docx 或 .xlsx')
+    if suffix not in ('.docx', '.xlsx', '.html', '.htm'):
+        raise ValueError('报告格式必须为 .docx、.xlsx 或 .html')
     bundle = run.runtime_bundle()
+    bundle['power_supply_name'] = power_supply_name
     if bundle['base_spec']['topology'] != 'LLC' and any(
             case.get('result') is not None and not case.get('error') and not case.get('efficiency_curve')
             for case in bundle['cases']):
         raise ValueError('快照缺少效率扫描；请先以 include_efficiency=True 计算，导出阶段不会补算')
     if suffix == '.xlsx':
         from report_xlsx import export_input_range_xlsx as writer
+    elif suffix in ('.html', '.htm'):
+        from report_html import export_input_range_html as writer
     else:
         from input_range_report import export_input_range_docx as writer
     return writer(path, bundle, compensation_state=compensation_state, mos_real_time=mos_real_time)

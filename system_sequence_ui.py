@@ -50,7 +50,7 @@ UNIT_FIELDS = (
     ('vin_on_V', '输入 UVLO 开启阈值 / V', 1., 'optional', '在输入防反后的母线检测；留空=未知。'),
     ('vin_off_V', '输入 UVLO 关闭阈值 / V', 1., 'optional', '留空=未知；与控制器 VCC 欠压阈值不同。'),
     ('soft_start_s', '软启动时间 / ms（留空=未知）', .001, 'optional', '开关单元留空沿用已配置控制器；LDO填写后按线性参考爬升，仅为行为近似。'),
-    ('vcc_mode', '控制器偏置供电', 1., ('ideal', 'enable_follow'), 'ideal=独立理想 VCC；enable_follow=理想 VCC 跟随 EN。均非辅助供电启动模型。'),
+    ('vcc_mode', '控制器偏置供电', 1., ('ideal', 'enable_follow', 'auxiliary'), 'auxiliary 沿用 QR 单元已启用的 OUT2 自供电。其他单元可选独立理想 VCC 或随 EN 启停。'),
     ('wait_for_port', '等待端口电压有效（外部 PG 近似）', 1., 'port', '留空=不等待。填写如 PSU-01/OUT1；这是外部电压监控，不是真实 PG 开漏引脚。可在多轨就绪条件中再添加约束。'),
     ('pg_threshold_V', '等待端口 PG 阈值 / V', 1., 'optional', '指定等待端口时须填写阈值；留空=未知。'),
     ('pg_hysteresis_V', 'PG 恢复迟滞 / V', 1., 'number', '有效后跌到“PG阈值−迟滞”才失效；迟滞须小于PG阈值。0 无迟滞，负载变化或电压恢复时可能反复启停。'),

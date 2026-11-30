@@ -121,6 +121,7 @@ DEFAULT_PARAMS.update(PSR_DEFAULTS)
 DEFAULT_PARAMS.update(outputs=[],feedback_mode='SSR',feedback_output=1,
                       coupling_config=dict(enabled=False, k=[], dcr=[]))
 DEFAULT_PARAMS['engineering_acceptance'] = {}
+DEFAULT_PARAMS['external_limits'] = {}
 from cot_settings import DEFAULTS as COT_DEFAULTS
 DEFAULT_PARAMS.update(COT_DEFAULTS)
 DEFAULT_PARAMS.update(LLC_DEFAULTS)

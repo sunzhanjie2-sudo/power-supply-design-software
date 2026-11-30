@@ -33,7 +33,8 @@ def run():
         results.append(dict(id=case['id'],bom=evaluate_components(case['p'],r)))
     result=export_input_range_xlsx(out/'component-report-qa.xlsx',bundle)
     (out/'report-checks.json').write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding='utf-8')
-    assert '14 关键器件BOM与降额' in result['sheet_names']
+    assert result['sheet_names'][0]=='00 工程验收'
+    assert '14 关键器件BOM与降额' not in result['sheet_names']
     assert result['successful_cases']==2
     print(json.dumps(result,ensure_ascii=False))
 

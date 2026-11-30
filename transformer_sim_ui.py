@@ -148,6 +148,8 @@ class _SimulationDialog:
         for btn in (self.report, self.compare, self.folder):
             btn.pack(side='left', padx=(0, 4))
         self.prepare = None
+        self.pending_reference = None
+        self.review_reference = ttk.Button(bar, text='核对已准备的参考设置…', command=self.review_prepared)
         if not self.embedded:
             self.prepare = ttk.Button(bar, text='从同型号磁芯准备参考设置…',
                                       command=lambda:self.start(prepare=True))
@@ -320,6 +322,9 @@ class _SimulationDialog:
         except OSError as exc:
             self.write('本次可以运行，本机路径设置保存失败：' + str(exc))
         self.job = cancel = threading.Event()
+        tasks = getattr(self.app, '_workspace_tasks', None)
+        self.task = tasks.start(self.app, 'field', '准备磁件参考输入' if prepare else '变压器电磁仿真',
+                                config, self.cancel, self.status.get, 'prepare' if prepare else 'run') if tasks else None
         if not prepare:
             self.result = {}
             self.directory = output
@@ -372,6 +377,11 @@ class _SimulationDialog:
                 self.write(self.status.get())
                 if not self.embedded:
                     self.write('如缺少窗口、层序或接线与模板不符，可从同型号磁芯准备参考设置，核对后重新仿真。')
+            elif kind == 'reference' and self.embedded and not self.win.winfo_viewable():
+                self.pending_reference = data
+                self.review_reference.pack(side='right')
+                self.status.set('待采用 · 参考输入已生成，请回到本单元核对。')
+                self.directory = str(Path(data[0]['project_file']).parent)
             elif kind == 'reference':
                 self.adopt_reference(*data)
             else:
@@ -391,10 +401,22 @@ class _SimulationDialog:
                 self.write(self.status.get())
             if self.directory:
                 self.write('运行文件位置：' + str(self.directory))
+            if getattr(self, 'task', None):
+                state = ('已取消' if cancelled and kind in ('error','reference') else '失败' if kind == 'error' else '已完成')
+                produced = (self.result.get('report_path') or self.directory) if kind == 'done' else (
+                    data[1] if kind == 'error' else str(Path(data[0]['project_file']).parent))
+                self.app._workspace_tasks.finish(self.task, state, self.status.get(), produced)
+                self.task = None
             self.refresh()
             return
         if self.job is not None:
             self.poll_id = self.win.after(100, self.poll)
+
+    def review_prepared(self):
+        if self.pending_reference is not None:
+            data, self.pending_reference = self.pending_reference, None
+            self.review_reference.pack_forget()
+            self.adopt_reference(*data)
 
     def adopt_reference(self, prepared, original_config):
         summary = str(prepared['summary'])

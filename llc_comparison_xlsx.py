@@ -16,6 +16,10 @@ def write_llc_comparison_xlsx(path, evidence):
     records = []
     sheets = [summary]
     links = []
+    if evidence.get('accuracy'):
+        from spice_comparison_xlsx import build_accuracy_sheet
+        sheets.append(build_accuracy_sheet(evidence['accuracy'],context='LLC'))
+        links.append(('非环路一致性','非环路一致性','逐项偏差、趋势及缺少的对照证据'))
     tolerance = evidence.get('settings', {}).get('comparison_tolerance_pct', 5.)
     requested_fra = bool(evidence.get('settings', {}).get('fra_enabled'))
     for i, case in enumerate(cases, 1):
@@ -33,6 +37,10 @@ def write_llc_comparison_xlsx(path, evidence):
         records.append((label,*statuses,bad,state))
         row = verdict(sheet,4,'端点状态　'+('本轮检查满足' if state=='pass' else '待复核'),
                       case.get('error',''),state)
+        if case.get('output_acceptance'):
+            from acceptance_ports import REPORT_COLUMNS, report_cells
+            row = band(sheet, row+1, '输出规格验收')
+            row = table(sheet, row, REPORT_COLUMNS, list(report_cells(case)), spans=(2,1,1,1,1,2))
         if not case.get('measured'):
             continue
         steady = case['measured']

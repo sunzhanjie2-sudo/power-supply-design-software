@@ -10,6 +10,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from docx_layout import new_document, paragraph, table, figure, figure_pair, equation, section
 from app_resources import resource_path
 from docs.calculation_reference_layout import add_symbols, finish_book, prepare_book
+from docs.spice_accuracy_reference import accuracy_figure, insert_spice_accuracy_reference
 from docs.update_calculation_control_reference import DIAGRAM_NAME_PREFIX, add_control_reference
 from docs.update_llc_reference import insert_llc_reference
 
@@ -19,11 +20,12 @@ def build(source,output):
     wm.ALIASES.update(Isjpk='I_s,j,pk',Isjrms='I_s,j,rms',Ioj='I_o,j',Icjavg='I_C,j,avg')
     wm.NAMES=sorted(wm.ALIASES,key=len,reverse=True)
     old=Document(source)
+    matched_accuracy_plot=accuracy_figure(old)
     images=[]
     worked_figures={}
     for shape in old.inline_shapes:
         if (shape._inline.docPr.get('name', '').startswith(DIAGRAM_NAME_PREFIX)
-                or shape._inline.docPr.get('descr','').startswith('图 22-')):
+                or shape._inline.docPr.get('descr','').startswith(('图 22-', '图 23-'))):
             continue
         rid=shape._inline.xpath('.//a:blip')[0].get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed')
         blob=old.part.related_parts[rid].blob
@@ -1091,6 +1093,7 @@ def build(source,output):
     update_qr_cross(d, symbols=symbols)
     add_control_reference(d)
     insert_llc_reference(d)
+    insert_spice_accuracy_reference(d, matched_accuracy_plot)
     Path(output).parent.mkdir(parents=True,exist_ok=True)
     finish_book(d)
     d.save(output)

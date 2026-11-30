@@ -190,6 +190,12 @@ class WorkflowChecks(unittest.TestCase):
                 self.assertTrue(Path(result['report_path']).is_file())
                 self.assertEqual(Path(result['report_path']).name,'电磁仿真，电路仿真，设计计算联合报告.docx')
                 self.assertEqual(Path(result['xlsx_path']),Path(result['report_path']).with_suffix('.xlsx'))
+                html = Path(result['html_path'])
+                self.assertEqual(html,Path(result['report_path']).with_suffix('.html'))
+                self.assertEqual(result['record']['html_path'],str(html))
+                html_text = html.read_text('utf-8')
+                for chapter in ('review','field','calculation','circuit','acceptance','trace'):
+                    self.assertIn(f'id="{chapter}"',html_text)
                 with ZipFile(result['xlsx_path']) as workbook:
                     names = workbook.read('xl/workbook.xml').decode('utf-8')
                     self.assertIn('联合结论',names)
@@ -240,6 +246,24 @@ class WorkflowChecks(unittest.TestCase):
                     page = workbook.read('xl/worksheets/sheet1.xml').decode('utf-8')
                     self.assertIn('field mesh failed',page)
                     self.assertIn('未取得的主要证据',page)
+                html = Path(result['html_path']).read_text('utf-8')
+                self.assertIn('field mesh failed',html)
+                self.assertIn('待补主要证据',html)
+
+    def test_html_export_failure_keeps_word_excel_and_stage_record(self):
+        from contextlib import ExitStack
+        with temporary_directory() as tmp, ExitStack() as stack:
+            cfg,exe,template,patches=self.fixture(tmp)
+            for item in patches:
+                stack.enter_context(item)
+            stack.enter_context(patch('joint_simulation_html.write_joint_html',side_effect=OSError('HTML 写入失败')))
+            result=joint.run_joint_simulation(cfg,tool_root=tmp,project_file=template,
+                output_directory=tmp,executable=exe,prepare_reference_inputs=False)
+            self.assertEqual(result['status'],'partial')
+            self.assertIsNone(result['html_path'])
+            self.assertTrue(Path(result['report_path']).is_file())
+            self.assertTrue(Path(result['xlsx_path']).is_file())
+            self.assertEqual(result['record']['report_errors'],{'HTML':'HTML 写入失败'})
 
     def test_cancellation_stops_before_next_solver_and_keeps_record(self):
         from contextlib import ExitStack

@@ -15,12 +15,12 @@ def _peak(values):
     return float(np.max(np.abs(values)))
 
 
-def operating_point(p):
+def operating_point(p, *, charge_reference=None):
     from llc_model import solve
     from voltage_nodes import attach_nodes
 
     p = validate(p)
-    x = solve(p)
+    x = solve(p, charge_reference=charge_reference)
     t = np.asarray(x['time_s'])
     ir = np.asarray(x['i_res_A'])
     im = np.asarray(x['i_mag_A'])

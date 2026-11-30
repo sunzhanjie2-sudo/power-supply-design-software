@@ -220,6 +220,8 @@ def run_cross(files,case,meta,settings,folder,execute,*,cancelled=lambda:False,p
     if meta.get('topology')=='QR-FLYBACK':
         from qr_spice_analysis import cycle_quality as quality
     p=matched_parameters(case,meta['resolved_controller']);rails=output_specs(p)
+    from qr_bias import internal_port
+    rails=[dict(rail,P_out_min=rail['P_out']) if internal_port(p,rail['id']) else rail for rail in rails]
     if len(rails)<2:return dict(supported=False,error='单路输出无交叉调整率',records=[],summary=[])
     powers,coverage=corner_plan(rails,settings['cross_mode']);values=meta['resolved_controller'];fsw=values['FSW']
     hold=settings['cross_hold_ms']*1e-3;startup=max(settings['step_ms']*1e-3,.008)
@@ -237,6 +239,8 @@ def run_cross(files,case,meta,settings,folder,execute,*,cancelled=lambda:False,p
     prepared=override_parameters(files,dict(LOAD_AFTER=1,TLOAD=1e6,TSTOP=stop))
     stage=prepared['power_stage.inc'].decode('ascii')
     for j,rail in enumerate(rails):
+        if internal_port(p,j+1):
+            continue
         terms=[f'{powers[0][j]/max(rail["P_out"],1e-30):.12g}']
         for k in range(1,count):
             ratio=(powers[k][j]-powers[k-1][j])/max(rail['P_out'],1e-30)

@@ -82,6 +82,12 @@ def _resolved_output_specs(p):
     if rails:
         if rails[int(selected)-1]['P_out']<=0:
             raise ValueError('主反馈路需要正的设计负载；空载调节不能用此标称模型验证')
+    from qr_bias import uses_auxiliary
+    if rails and uses_auxiliary(p):
+        if len(rails) < 2 or int(selected) == 2:
+            raise ValueError('OUT2 辅助绕组供 VCC 时，需要至少两路并由其他路输出反馈')
+        # The rectifier D_O2 charges the reservoir directly on the primary side.
+        rails[1]['d_out_enable'] = False
     mode = p.get('feedback_mode','SSR')
     if mode not in ('SSR','PSR-MP6005'):
         raise ValueError('feedback_mode 必须为 SSR 或 PSR-MP6005')
@@ -127,6 +133,18 @@ def compute_isolated_op(p):
     from power_stage import compute_operating_point
     rails, turns = _resolved_output_specs(p)
     pp = selected_params(p, rails, turns)
+    from qr_bias import uses_auxiliary, steady_current
+    from voltage_nodes import input_drop
+    auxiliary=bool(rails and uses_auxiliary(p))
+    working_powers=[rail['P_out'] for rail in rails]
+    if auxiliary:
+        from spice_export import normalize_settings
+        settings=normalize_settings(p.get('spice_config'))
+        vcc=rails[1]['V_out']
+        vin=float(p['V_in'])-input_drop(p)
+        initial=steady_current(vcc,vin,pp['f_sw'],p['Qg'],settings)
+        working_powers[1]=vcc*max(0.,initial['rectifier_A'])
+        pp['P_out']=sum(working_powers)
     pp['outputs'],pp['feedback_mode'],pp['feedback_output'] = [],'SSR',1
     if rails and p['topology']=='ACF-FORWARD':
         pp['L'] = 1/sum((r['V_out']/pp['V_out'])**2/r['L'] for r in rails)
@@ -134,6 +152,11 @@ def compute_isolated_op(p):
         pp.update(f_sw=250e3,control_mode='Peak Current Mode',A_sense=11.)
         if pp['Rs']<=0: raise ValueError('MP6005 的 Rs 必须大于 0')
     core = compute_operating_point(pp)
+    if auxiliary:
+        currents=steady_current(vcc,vin,core['f_sw'],p['Qg'],settings)
+        working_powers[1]=vcc*max(0.,currents['rectifier_A'])
+        pp['P_out']=sum(working_powers)
+        core=compute_operating_point(pp)
     region = 'PWM'
     if p.get('feedback_mode')=='PSR-MP6005' and core['I_sw_pk']*pp['Rs']<.036:
         minimum_peak = .036/pp['Rs']
@@ -165,22 +188,22 @@ def compute_isolated_op(p):
                         '各路同步三角电流按负载平均电流匹配周期电荷，保持总负载与原边预设效率能量估算；'
                         '这是支路纹波近似，不是同一互感电路的瞬时分流解，未独立求解漏感换流、辅助绕组轻载窄脉冲或交叉调整率。')
     op['output_turns'] = turns
-    total = sum(r['P_out'] for r in rails)
+    total = sum(working_powers)
     branch_ops = []
-    for rail in rails:
+    for rail,working_power in zip(rails,working_powers):
         q = dict(pp,**{k:rail[k] for k in RAIL_KEYS})
         q['output_capacitors']=rail.get('output_capacitors')
-        q['P_out'] = max(rail['P_out'],1e-15)
+        q['P_out'] = max(working_power,1e-15)
         q['N'] = turns['ratios'][rail['id'] - 1]
         if p['topology']=='ACF-FORWARD':
             child = compute_operating_point(q)
             if child['mode']!='CCM' and not p.get('_acf_predesign'):
                 raise ValueError(f"{rail['name']} 正激支路进入 DCM：共享占空比下不能独立稳压；请增加该路 L/最小负载，或用后级稳压。多路正激模型限各路 CCM。")
         else:
-            weight = rail['P_out']/total
+            weight = working_power/total
             child = dict(core,N=q['N'],V_out=rail['V_out'],
-                         V_out_equiv=rail['V_out']/core['eta_guess'],P_out=rail['P_out'],
-                         I_out=rail['P_out']/rail['V_out'],R=rail['V_out']**2/max(rail['P_out'],1e-15),
+                         V_out_equiv=rail['V_out']/core['eta_guess'],P_out=working_power,
+                         I_out=working_power/rail['V_out'],R=rail['V_out']**2/max(working_power,1e-15),
                          I_L_pk=core['I_L_pk']*weight,I_L_min=core['I_L_min']*weight)
             child.update({k:rail[k] for k in ('C_out','Rc','ESL','C_out2','Rc2','ESL2','cout2_enable')})
             child.update(I_d_pk=core['I_L_pk']*weight*q['N'],I_d_avg=child['I_out'],
@@ -211,6 +234,13 @@ def compute_isolated_op(p):
                     'L','dI_L','I_L_pk','I_L_min','I_L_rms','L_min'):
             if key in main: op[key] = main[key]
     op['output_ops'] = branch_ops
+    if auxiliary:
+        currents=steady_current(vcc,vin,core['f_sw'],p['Qg'],settings)
+        op['qr_bias']=dict(vcc_V=vcc,uvlo_off_V=settings['qr_uvlo_off_v'],
+            clamp_knee_V=settings['qr_vcc_clamp_v'], **currents,
+            P_quiescent=vcc*currents['quiescent_A'],P_clamp=vcc*currents['clamp_A'],
+            P_aux_resistor=branch_ops[1]['I_d_rms']**2*settings['qr_vcc_aux_r'],
+            P_startup_path=(vin-vcc)*currents['startup_A'], model='标称匝比估计')
     allocation='电荷匹配三角波' if p['topology']=='QR-FLYBACK' else '功率比例'
     op['warnings'] = list(op.get('warnings',[]))+[f'仅反馈路电压为设定值；其他输出由实际副边匝比推导理想近似电压。标称同步波形/{allocation}模型不含交叉调整率，整流压降、DCR 与漏感影响需用耦合模型或仿真复核。']
     return op
@@ -280,7 +310,10 @@ def scale_load(p,fraction):
     q['P_out'] *= fraction
     if q.get('outputs'):
         q['outputs'] = [{k:v for k,v in r.items() if k!='id'} for r in output_specs(p)]
-        for rail in q['outputs']:
+        from qr_bias import internal_port
+        for i,rail in enumerate(q['outputs'],1):
+            if internal_port(q,i):
+                continue
             rail['P_out'] *= fraction
             rail['P_out_min'] = min(rail['P_out_min'], rail['P_out'])
     return q

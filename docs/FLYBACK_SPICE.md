@@ -40,19 +40,19 @@
 
 ## 2. 原生可读 ASC 与文件结构
 
-解压整个 ZIP，用 LTspice 打开 Flyback.asc。ASC 采用原生元件、子电路符号和真实连线：输入在左，原边与 RCD 居中，各路副边在右，控制器在下，主反馈选择器和回路线清楚标出。Q1、LP、LS1..LS6、XD_O1..XD_O6 与各路电容均可定位。
+解压整个 ZIP，用 LTspice 打开 Flyback.asc，点击 Run 运行。原理图底部已有瞬态分析指令 `.tran`。ASC 采用原生元件、子电路符号和真实连线：输入在左，原边与 RCD 居中，各路副边在右，控制器在下，主反馈选择器和回路线清楚标出。Q1、LP、LS1..LS6、XD_O1..XD_O6 与各路电容均可定位。
 
 图上的 {LP} 等是可配置参数；实际值在同目录 design_params.inc。元件显示为块时，内部电路在 LIB 中可查看。未启用的防反二极管在通用块内旁路，未启用的并联电容 ACT=0。
 
 | 文件 | 用途 |
 |---|---|
-| Flyback.asc | 完整原生电路，1–6 路模板由 LTspice MCP 生成与校核 |
-| Flyback.cir | 相同连接关系的网表入口，可独立运行 |
-| design_params.inc | 设计派生值、控制器值、Vin 两端的 .step |
+| Flyback.asc | 完整原生电路及一条 `.tran`，1–6 路模板由 LTspice MCP 生成与校核 |
+| Flyback.cir | 相同连接关系及相同 `.tran` 的独立网表入口 |
+| design_params.inc | 设计派生值、控制器值、Vin 两端的 `.step`、停止时间 `TSTOP` 及负载阶跃时刻 `TLOAD` |
 | power_stage.inc | CIR 的功率级及控制器实例；**ASC 已放置，不可重复包含** |
 | coupling.inc | 全部绕组两两耦合，沿用有效的用户 kij 或由漏感推导 |
 | support.inc | 可选短路注入开关、监测行为源 |
-| analysis.inc | .tran、.save、.meas；没有用普通 AC 冒充 FRA |
+| analysis.inc | 求解选项、波形保存 `.save` 与测量 `.meas` |
 | GenericFlybackPWM.lib / *.asy | 独立通用模型和本地符号，不依赖原作者电脑路径 |
 | design.json / manifest.json | 计算输入、实际参数、冻结磁件、模型 hash 与假设 |
 

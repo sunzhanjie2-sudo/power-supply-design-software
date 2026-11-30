@@ -286,9 +286,13 @@ def solve_forward(p,nominal):
     op=copy.deepcopy(nominal);t=z['t'];x=z['states'];D=z['duty'];T=circuit.T;n=len(rails)
     avg=lambda y:float(np.trapezoid(y,t)/T)
     rms=lambda y:float(np.sqrt(max(np.trapezoid(y*y,t)/T,0.)))
-    main=t<D*T;aux=(t>D*T+circuit.dead)&(t<T-circuit.dead)
+    main=t<D*T
     ip=x[0];isec=-x[1:n+1];ilo=x[circuit.o];vn=x[circuit.v]
-    iw=np.where(main,ip,0.);ia=np.where(aux,(vn[0]-vn[1]-x[circuit.c])/max(p['ESR_clamp'],1e-5),0.)
+    iw=np.where(main,ip,0.)
+    # The clamp capacitor current also flows into the PMOS body diode and
+    # Coss. Its channel current is the signed current through the on-state
+    # conductance stamped in _matrices, including during body-diode overlap.
+    ia=np.where(z['aux_gate'],vn[1]/max(p['Rds_aux'],1e-5),0.)
     # Primary linkage is a reference, not a uniquely identified core flux.
     linkage=model['L'][0]@x[circuit.w];im=linkage/model['L'][0,0]
     actual_power=z['voltages']**2/circuit.load

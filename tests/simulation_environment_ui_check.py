@@ -71,11 +71,12 @@ class PortableEnvironmentUI(unittest.TestCase):
         entered = threading.Event()
         release = threading.Event()
         self.addCleanup(release.set)
-        def check(values, require_spice, probe):
+        def check(values, require_spice, probe, validate_cad):
             self.assertIsNot(threading.current_thread(), threading.main_thread())
             self.assertEqual(values['r0_m'], .008)
-            self.assertTrue(require_spice)
+            self.assertFalse(require_spice, '场仿真环境允许单独检查 Elmer')
             self.assertTrue(probe)
+            self.assertFalse(validate_cad)
             entered.set()
             release.wait(2)
             return {'ok':False, 'checks':[{'name':'Elmer', 'ok':False, 'message':'缺少运行库'}]}
@@ -110,6 +111,7 @@ class PortableEnvironmentUI(unittest.TestCase):
         self.assertIsNone(self.panel._poll_id)
 
     def test_save_uses_plain_snapshot_and_updates_registered_cad_location(self):
+        self.panel.advanced.set(True)
         def save(config, values):
             self.assertIs(threading.current_thread(), threading.main_thread())
             self.assertEqual(config, self.config)

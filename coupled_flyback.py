@@ -301,7 +301,7 @@ def _segment_integrals(segments,count,*,squares=True):
     return integral,squared,on_integral,on_squared,clamp_integral
 
 
-def _sample_solution(circuit,segments,vo,duty,points=2400):
+def _sample_solution(circuit,segments,vo,duty,points=2400,*,subdivide=0):
     """Uniform samples plus both sides of every switching/diode event."""
     period=circuit.period
     regular=np.linspace(0.,period,points+1)
@@ -309,7 +309,9 @@ def _sample_solution(circuit,segments,vo,duty,points=2400):
     # Extra near-event samples preserve sub-grid commutation peaks while
     # retaining a strictly increasing grid suitable for interpolation.
     epsilon=period*1e-10
-    times=np.unique(np.clip(np.r_[regular,event,event-epsilon,event+epsilon],0.,period))
+    near_events = np.concatenate([np.linspace(s.t,s.t+s.dt,subdivide)
+                                  for s in segments if s.active]) if subdivide else []
+    times=np.unique(np.clip(np.r_[regular,event,event-epsilon,event+epsilon,near_events],0.,period))
     current=np.zeros((circuit.count,len(times)))
     winding_voltage=np.zeros_like(current)
     clamp=np.zeros(len(times)); switch=np.zeros(len(times))
@@ -567,7 +569,8 @@ def finish_operating_point(p,nominal_op,model,rails,metadata,point,period,
     blocked_violation=float(np.max(np.where(open_mask,np.maximum(-blocking_slack,0.),0.)))
     if blocked_violation>1e-5*max(float(p['V_in']),clamp,1.):
         raise CoupledConvergenceError('周期样本中存在被误判为关断的正向偏置二极管；换流事件校验未通过')
-    actual_power=vo**2/load_r
+    load_A=point.get('load_A',vo/load_r)
+    actual_power=vo*load_A
     p_clamp=clamp*clamp_integral/period
     p_dcr=model['R']*rms2
     p_rect=vf*average[1:]+rd*rms2[1:]
@@ -605,7 +608,7 @@ def finish_operating_point(p,nominal_op,model,rails,metadata,point,period,
         normalized_residual=float(np.max(np.abs(error))),
         blocked_diode_violation_V=blocked_violation,
         periodic_current_residual_A=(end[1:]-start).tolist(),
-        charge_balance_A=(average[1:]-vo/load_r).tolist(),
+        charge_balance_A=(average[1:]-load_A).tolist(),
         winding_rms=np.sqrt(np.maximum(rms2,0)).tolist(),
         clamp_duty=point['clamp_duty'])
     op.update(coupled_model=metadata,coupled_solution=solution,
@@ -645,11 +648,11 @@ def finish_operating_point(p,nominal_op,model,rails,metadata,point,period,
             V_feedback_target=float(target_cap[j]),V_block=float(blocking[j]),
             V_out_equiv=float(vc[j]+vf[j]),P_out=float(actual_power[j]),
             N=float(model['ratios'][j+1]),R=float(load_r[j]),R_equiv=float(load_r[j]),
-            I_out=float(vo[j]/load_r[j]),I_d_pk=float(np.max(current)),
+            I_out=float(load_A[j]),I_d_pk=float(np.max(current)),
             I_d_avg=float(average[j+1]),I_d_rms=float(np.sqrt(rms2[j+1])),
             I_s_rms=float(np.sqrt(rms2[j+1])),local_mode=local_mode,branch_mode=local_mode,mode=local_mode,
-            V_d_max=float(np.max(vc[j]+solution['v_winding'][j+1]+model['R'][j+1]*current)),
-            C_min=float(vo[j]/load_r[j]*duty*period/(max(rail.get('ripple_target',.01),1e-9)*vo[j])))
+            V_d_max=float(np.max(vc[j]+solution['v_winding'][j+1]+(model['R'][j+1]+rd[j])*current)),
+            C_min=float(load_A[j]*duty*period/(max(rail.get('ripple_target',.01),1e-9)*vo[j])))
         branch_ops.append(child)
     op['output_ops']=branch_ops
     selected=branch_ops[main]

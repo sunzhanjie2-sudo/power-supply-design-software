@@ -169,11 +169,15 @@ def _bars(names,vals,title,xlabel='损耗 / W',height=2.7):
         ax=fig.subplots(); ys=np.arange(len(names)); a=np.asarray(vals,float)
         clean=np.where(np.isfinite(a),a,0)
         ax.barh(ys,clean,color=COLORS[0],height=.6)
-        ax.set_yticks(ys,names); ax.invert_yaxis(); ax.set_xlabel(xlabel); ax.set_title(title)
+        ax.set_yticks(ys,names)
+        ax.invert_yaxis()
+        ax.set_xlabel(xlabel, fontsize=7)
+        ax.set_title(title, fontsize=8)
+        ax.tick_params(axis='both', labelsize=7, length=3)
         vmax=max(float(np.max(clean)) if len(clean) else 0,1e-6)
         ax.set_xlim(0,vmax*1.3)
         for y,v,raw in zip(ys,clean,a):
-            ax.text(v+vmax*.025,y,f'{raw:.3g}' if np.isfinite(raw) else '未计算',va='center',fontsize=9)
+            ax.text(v+vmax*.025,y,f'{raw:.3g}' if np.isfinite(raw) else '未计算',va='center',fontsize=7)
         ax.grid(axis='x',alpha=.15); ax.set_axisbelow(True)
     return _chart((7.1,height),draw)
 
@@ -188,15 +192,63 @@ def loop_data(p,models):
     return analyze_loop(p,models)
 
 
-def design_checks(p,op,wf,res,loop,loop_error=None,*,checks=None):
-    from design_checks import check_catalog, STATE_LABELS
-    if checks is None:
-        checks=res.get('checks')
-        if checks is None:
-            checks=check_catalog(p,res,loop,loop_error)
-    return [(c['name'], value(c['value'], c['unit']),
-             (c['comparison']+' '+value(c['limit'], c['unit'])) if c['limit'] is not None else c['note'],
-             STATE_LABELS[c['state']]) for c in checks if not c['id'].startswith('bom_')]
+def device_loss_rows(p, res):
+    """Read the modeled losses once per physical part or modeled assembly."""
+    from capacitor_banks import output_ref
+    parts = []
+    def add(ref, watts, rise=None):
+        if watts is not None and np.isfinite(watts):
+            parts.append((ref, float(watts), rise))
+
+    op, semi, mag = res['op'], res['semi'], res['mag']
+    rails = res.get('outputs') or []
+    multi = bool(p.get('outputs') or p.get('feedback_mode')=='PSR-MP6005')
+    phases = int((op.get('cot') or {}).get('phases', 1))
+    group = f' × {phases} 相' if phases>1 else ''
+    for name,ref in (('switch','Q1'),('auxiliary','Q2')):
+        if name in semi:
+            phase_data = semi.get('phases')
+            watts = sum(r[name]['P_total'] for r in phase_data) if phase_data else phases*semi[name]['P_total']
+            add(ref+group,watts)
+    banks = [('C_IN',res['capacitors']['input'])]
+    for rail in rails or [dict(id=1,spec=p,diode=semi.get('diode'),freewheel=semi.get('freewheel'),
+                               P_dout=res.get('P_dout'),capacitors=res['capacitors'])]:
+        i = rail['id']
+        for name,ref in (('diode',f'D_O{i}' if multi else 'D1'),('freewheel',f'D_F{i}' if multi else 'D2')):
+            if rail.get(name):
+                add(ref,rail[name].get('P_total'))
+        if rail['spec'].get('d_out_enable'):
+            add(f'D_B{i}' if multi else 'D_OUT',rail.get('P_dout'))
+        banks.append((i,rail['capacitors']['output']))
+    for prefix,bank in banks:
+        for j,cap in enumerate(bank['caps'],1):
+            ref = f'C_IN{j}' if prefix=='C_IN' else output_ref(prefix,j,multi)
+            add(ref,cap.get('loss_W'),cap.get('temperature_rise_K'))
+    tr = mag.get('transformer') or {}
+    add('T1',tr.get('P_total'),tr.get('dT'))
+    inductors = mag.get('inductors') or []
+    if inductors:
+        for i,device in enumerate(inductors,1):
+            add(f'L_O{i}',device.get('P_total'),device.get('dT'))
+    elif (device := mag.get('inductor')):
+        add('L1'+group,mag.get('P_total') if phases>1 else device.get('P_total'),device.get('dT'))
+    if p.get('Rs',0)>0:
+        add('R_S1'+group,res.get('P_sense'))
+    if p.get('d_in_enable'):
+        add('D_IN',res.get('P_din'))
+    if op['topology'] in ('FLYBACK','QR-FLYBACK') and p.get('Kc',0)>1:
+        add('R_SN1',res.get('P_rcd'))
+    if op['topology']=='ACF-FORWARD':
+        add('C_CL1',res.get('P_clamp'))
+    if res.get('psr'):
+        add('U_PSR 与分压网络',res.get('P_controller'))
+    if (bias:=op.get('qr_bias')):
+        for ref,key in (('U_CTRL 静态','P_quiescent'),('VCC 钳位','P_clamp'),
+                        ('R_VCC_AUX','P_aux_resistor'),('VCC 启动支路','P_startup_path')):
+            add(ref,bias[key])
+    if res.get('P_parasitic'):
+        add('布线与寄生吸收网络',res['P_parasitic'])
+    return sorted(parts,key=lambda row:-row[1])
 
 
 def _output_report(doc,p,res,*,coupled):
@@ -300,7 +352,7 @@ def _psr_report(doc,p,res):
 
 def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None,comparison=None,
                        *,mos_real_time=False,efficiency_curve=None,compensation_state=None,
-                       document=None,case_label=None,save=True,include_conclusion=True):
+                       document=None,case_label=None,save=True,include_conclusion=True,loop_overview=None):
     """Write a complete .docx without mutating the design snapshot.
 
     MOS axis mode follows the GUI option, defaulting to stage unfolding for
@@ -310,6 +362,7 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
     owned by that single document. ``save=False`` avoids intermediate files.
     """
     from isolated_outputs import selected_params
+    from design_report_identity import design_report_title
     source_p=dict(p)
     fixed_hardware=any(key.startswith('_fixed_') for key in source_p)
     cot = op.get('cot')
@@ -333,10 +386,9 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
     check_items=res.get('checks')
     if check_items is None:
         check_items=check_catalog(source_p,res,loop,loop_error)
-    checks=design_checks(p,op,wf,res,loop,loop_error,checks=check_items)
     failed=[c for c in check_items if c['state'] in ('review','undefined')]
     stamp=datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M %Z')
-    doc=document if document is not None else new_document('开关电源设计评审报告',
+    doc=document if document is not None else new_document(design_report_title(source_p),
         f"{TOPOLOGY.get(op['topology'],op['topology'])}  |  {value(p['P_out'],'W')}  |  {stamp}",
         '开关电源设计与环路分析  ·  设计计算报告')
     start_paragraph=len(doc.paragraphs)
@@ -381,11 +433,33 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
     rail_count=len(res.get('outputs',[]))
     figure(doc,_chart((7.1,6.4 if rail_count>3 else 4.6 if rail_count>1 else 3.4),topology),
            '图 0-1  电路拓扑与器件位号')
-    rows=topology_components(source_p,op)
-    table(doc,['位号','器件 / 用途','配置参数'],[(r['ref'],r['role'],r['values']) for r in rows],[1.,2.7,3.4])
+    from component_management import evaluate_components
+    rows = {r['ref']:r for r in topology_components(source_p,op)}
+    parts = {r['ref']:r for r in evaluate_components(source_p)['rows']}
+    bom = []
+    for ref in dict.fromkeys([*rows,*parts]):
+        part = parts.get(ref,{})
+        entry = rows.get(ref,part)
+        bom.append((ref,entry['role'],(part.get('quantity') or '参考') if part else '参考',
+                    part.get('manufacturer') or '—',part.get('model') or '—',
+                    part.get('package') or '—',entry.get('values') or '—'))
+    table(doc,['位号','器件 / 用途','数量','厂家','型号','封装','配置参数'],bom,
+          [.68,1.3,.48,.85,1.45,.75,1.59])
+    from winding_layout import transformer_windings, assess_winding_window
+    windings = transformer_windings(res)
+    if windings:
+        try:
+            window = assess_winding_window(windings, source_p.get('winding_config'))
+            layers = window.get('physical_layers') or []
+        except ValueError:
+            layers = []
+        table(doc,['绕组','匝数','单股铜径 / mm','每根股数','并绕根数','物理层（从内向外）'],
+              [(w['id'],w['turns'],f"{1000*w['bare_diameter']:.4g}",w['strands'],w.get('parallel_wires',1),
+                '、'.join(str(x['layer_index']) for x in layers if x['winding_id']==w['id']) or '层序待补')
+               for w in windings],[1.1,.65,1.25,1,1,2.1])
     paragraph(doc,(f"反馈方式：{source_p.get('feedback_mode','SSR')}；主反馈/PSR基准：OUT{int(source_p.get('feedback_output',1))}。仅该路电压作为设定输入，其余路以整数副边匝数比估算；耦合解算电压另列，不作为独立稳压设定。" ) if res.get('outputs') or res.get('psr') else '当前采用兼容单路配置。')
 
-    section(doc,'1  工作点与设计核查')
+    section(doc,'1  工作点')
     table(doc,['计算量','结果','计算量','结果'],[
         ('导通占空比 D',value(op['D']),'续流 / 退磁占空比 Dp',value(op['Dp'])),
         ('实际开关频率',value(op['f_sw'],'Hz'),'开关周期',value(op['Ts'],'s')),
@@ -396,10 +470,6 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
         ('RHP 零点','耦合模型不沿用' if coupled else value(op.get('rhp_zero'),'Hz'),
          '含 ESL 总纹波',value(wf.get('ripple_pp_total'),'V')),
     ],[2.2,1.35,2.2,1.35])
-    table(doc,['核查项','计算值','目标 / 阈值','结论'],checks,[2.15,1.3,2.85,.8])
-    paragraph(doc,'窗口填充率按裸铜计算。器件额定值与降额见关键器件表。',True)
-    from component_report import add_component_report
-    add_component_report(doc, source_p, res)
     _output_report(doc,source_p,res,coupled=coupled)
     _psr_report(doc,source_p,res)
     from cross_regulation_report import add_report as add_cross_regulation_report
@@ -463,14 +533,12 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
                     paragraph(doc,'平均闭环动态未覆盖：'+closed.get('reason','未取得响应计算')+'。',True)
             else:
                 paragraph(doc,'未配置负载阶跃幅度，动态电容约束未覆盖。稳态纹波抵消不作为动态容量充分性的证据。',True)
-    else:
-        paragraph(doc,'波形与软件②功率级页面共用绘图逻辑和导出快照；多路模式显示共享 Q1 电流、输入电流、Vds 和磁链等效量，支路电流与纹波在各路核算节列出。单路兼容模式顺序为 Q1 电流、D1 电流、输出纹波、输出电压。随后均展示 Q1 开通、关断过程。')
-    if res.get('outputs'):
-        paragraph(doc,f"本节 D1 为所选 OUT{int(source_p['feedback_output'])} 整流支路的通用波形标签。实际器件位号见“电路拓扑与器件位号”图。其余输出分别见多路输出核算部分。",True)
-    paragraph(doc,'时域波形显示两个开关周期，RMS 与峰值按相同采样计算。与软件页面一致，输出纹波图以 mV 显示低频分量，另列电容分流和纹波 RMS。',True)
-    from stress_notes import DIODE_STRESS_NOTE, FLYBACK_STRESS_NOTE
+    paragraph(doc,'图示两个开关周期。峰值与有效值取自同一组采样。'
+              + ('各路整流电流及端口纹波见「各路输出」。' if res.get('outputs') else '输出纹波以 mV 表示。'),True)
+    from stress_notes import DIODE_STRESS_NOTE, FLYBACK_STRESS_NOTE, QR_DIODE_SCOPE
+    qr = op['topology'] == 'QR-FLYBACK'
     if not cot:
-        paragraph(doc,DIODE_STRESS_NOTE,True)
+        paragraph(doc,QR_DIODE_SCOPE if qr else DIODE_STRESS_NOTE,True)
     def steady(fig):
         if res.get('outputs'):
             from multi_output_charts import draw_shared_power_signals
@@ -505,10 +573,19 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
     add_device_source_report(doc,source_p,res)
     stress=device_stress(op); names=({'switch':'每相高侧 MOSFET','auxiliary':'每相低侧 MOSFET'} if cot else
         {'switch':'主 MOSFET','diode':'整流二极管','auxiliary':'钳位 MOSFET','freewheel':'续流二极管'})
-    table(doc,['器件','耐压应力','峰值电流','有效值电流','平均电流'],[
+    table(doc,['器件','功率级电压包络' if qr else '耐压应力','峰值电流','有效值电流','平均电流'],[
         (names.get(k,k),value(v['V_max'],'V'),value(v['I_pk'],'A'),value(v['I_rms'],'A'),value(v['I_avg'],'A')) for k,v in stress.items()
     ],[1.7,1.35,1.35,1.35,1.35])
-    if not cot:
+    if qr:
+        estimates = [row for row in (op.get('switching_stress') or {}).get('rows', ())
+                     if row['ref'].startswith('D_O')]
+        if estimates:
+            table(doc,['整流管','反向阻断平台','开通换流反压首峰','超出平台量'],[
+                (r['ref'],value(r.get('plateau_V'),'V'),value(r.get('peak_V'),'V'),value(r.get('spike_V'),'V'))
+                for r in estimates],[1.35,1.8,2.15,1.8])
+        else:
+            paragraph(doc,'反压首峰待计算。开关应力模型可按位号绑定原厂结模型或器件曲线。',True)
+    elif not cot:
         paragraph(doc,DIODE_STRESS_NOTE)
     if op['topology'] in ('FLYBACK','QR-FLYBACK'):
         paragraph(doc,FLYBACK_STRESS_NOTE)
@@ -521,7 +598,7 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
             ('模拟波形峰值',value(clamp.get('V_peak'),'V'),'按漏感能量与钳位求得，可低于上限')],[1.6,1.3,4.2])
     elif not cot:
         paragraph(doc,'MOS 电压应力含设定裕量。二极管按反向电压模型计算。')
-    paragraph(doc,'器件额定值与降额见选型表。SOA、反向恢复、雪崩及开关尖峰另行核对。')
+    paragraph(doc,'器件额定值与降额见工程验收。SOA、反向恢复、雪崩及开关尖峰按对应工况核对。')
     keys=['Rds_on','Coss','Qg','Vgs'] if cot else ['Rds_on','Coss','Qg','Vgs','Vf_diode','Qrr']
     if cot or op['topology']=='ACF-FORWARD': keys+=['Rds_aux','Coss_aux','Qg_aux']
     table(doc,['器件 / 控制参数','符号','当前值'],[(PARAMS[k][0],k,value(p[k],PARAMS[k][1])) for k in keys],[3.7,1.5,1.9])
@@ -533,7 +610,21 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
          value(res['semi'][k].get('P_coss',0),'W'),value(res['semi'][k].get('P_gate',0),'W'),value(res['semi'][k]['P_total'],'W'))
         for k in names if k in res['semi']],[1.6,1.1,1.25,1.1,1.05,1])
     paragraph(doc, '表中损耗及应力按每相单颗器件显示。效率核算采用所有相的合计。' if cot else
-              '主开关采用栅电荷时间法。正激钳位开关计导通、栅驱动和 Coss 损耗。QR 按理想谷底开通估算，开通和 Coss 损耗记零。', True)
+              '主开关采用栅电荷时间法。正激钳位开关计导通、栅驱动和 Coss 损耗。', True)
+    turn_on=res['semi']['switch'].get('qr_turn_on')
+    if turn_on:
+        table(doc,['QR 谷底开通','计算值','依据'],[
+            ('开通前漏源电压',value(turn_on['valley_V'],'V'),'无损第一谷底估算'),
+            ('输出电容剩余能量',value(turn_on['energy_J'],'J'),turn_on['source']),
+            ('输出电容放电损耗',value(res['semi']['switch']['P_coss'],'W'),'剩余能量乘以开关频率'),
+        ])
+    if (bias:=op.get('qr_bias')):
+        table(doc,['OUT2 原边偏置','计算值','条件'],[
+            ('芯片 VCC',value(bias['vcc_V'],'V'),bias['model']),
+            ('辅助绕组平均整流电流',value(bias['rectifier_A'],'A'),'包括芯片静态、栅极和钳位，扣除启动支路供流'),
+            ('启动支路功耗',value(bias['P_startup_path'],'W'),'稳态保留启动电阻供流'),
+            ('辅助整流串联电阻',value(bias['P_aux_resistor'],'W'),'取辅助绕组有效值电流'),
+        ])
 
     section(doc,'4  电容组与纹波电流')
     caprows=[]; capnames=[]; capvals=[]; caplist=[]; impedance_rows=[]
@@ -544,7 +635,11 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
         paragraph(doc,'共享输入电容与各输出电容的详细结果集中列于本节。各输出支路小节列出对应的电压纹波与电流波形。')
     for label,bank in groups:
         for i,c in enumerate(bank['caps'],1):
-            name=f'{label} C{i}'; capnames.append(name); capvals.append(c['total']); caplist.append((name,c,bank['labels']))
+            from capacitor_banks import output_ref
+            rail_index = int(label[3:]) if label.startswith('OUT') else 1
+            multi_refs = bool(source_p.get('outputs') or source_p.get('feedback_mode') == 'PSR-MP6005')
+            name = f'C_IN{i}' if '输入' in label else output_ref(rail_index,i,multi_refs)
+            capnames.append(name); capvals.append(c['total']); caplist.append((name,c,bank['labels']))
             loss=c['loss_W'] if 'loss_W' in c else c['ESR']*c['total']**2
             caprows.append((name,value(c['C'],'F'),value(c['ESR'],'Ω'),value(c['ESL'],'H'),value(c['total'],'A'),value(loss,'W')))
             curve_range=c.get('curve_range_hz')
@@ -574,23 +669,30 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
     figure(doc,_bars(capnames,capvals,'各电容总纹波电流','有效值 / A',max(1.8,.25*len(capnames)+.65)),
            '图 4-1  单只电容总纹波电流（统一口径）')
     def harmonics(fig,items):
-        axes=np.atleast_1d(fig.subplots(math.ceil(len(items)/2),2,squeeze=False)).ravel()
+        columns = min(2, len(items))
+        axes = fig.subplots(math.ceil(len(items)/columns), columns, squeeze=False).ravel()
         ticks=[0,2,5,10,15,21]
         for ax,(name,c,labels) in zip(axes,items):
             ax.bar(np.arange(len(labels)),c['bands'],color=COLORS[0],width=.7)
-            ax.set_xticks(ticks,['LF' if x==0 else labels[x] for x in ticks]); ax.set(title=name,xlabel='相对开关频率的频带',ylabel='RMS / A'); ax.grid(axis='y',alpha=.15)
+            ax.set_xticks(ticks, ['LF' if x == 0 else labels[x] for x in ticks])
+            ax.tick_params(axis='both', labelsize=7, length=3)
+            ax.set_title(name, fontsize=8)
+            ax.set_xlabel('相对开关频率的频带', fontsize=7)
+            ax.set_ylabel('RMS / A', fontsize=7)
+            ax.grid(axis='y',alpha=.15)
         for ax in axes[len(items):]: ax.set_visible(False)
     # Equal branches share an identical spectrum. Keep every capacitor in the
     # numeric table, and group only exactly equal displayed curves.
     plot_banks=[(label,[(f'{label} C{i}',c,bank['labels']) for i,c in enumerate(bank['caps'],1)])
                 for label,bank in groups] if multiple else [('输入与输出',caplist)]
+    section(doc,'4.1  电容 FFT 分带明细')
     for label,branches in plot_banks:
         spectra={}
         for name,c,labels in branches:
             key=(tuple(labels),tuple(float(x) for x in c['bands']))
             if key not in spectra:spectra[key]=([name],c,labels)
             else:spectra[key][0].append(name)
-        items=[(names[0]+(f' 等 {len(names)} 颗（各颗）' if len(names)>1 else ''),c,labels)
+        items=[(names[0]+(f' 等 {len(names)} 颗' if len(names)>1 else ''),c,labels)
                for names,c,labels in spectra.values()]
         for offset in range(0,len(items),4):
             group=items[offset:offset+4]
@@ -600,6 +702,13 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
     paragraph(doc,'输入与输出电容 ESR 均计入最终损耗。整周期采样按全部 DFT 频点进行复阻抗分流，并以 Parseval 校核能量；仅非整周期采样采用平顶窗近似。单只 RMS 可因环流大于组总 RMS。',True)
 
     section(doc,'5  磁件设计与热评估')
+    if document is None:
+        from docx_layout import transformer_figure
+        from transformer_report_image import transformer_report_image
+
+        if picture := transformer_report_image(dict(base_spec=source_p,
+                cases=[dict(p=source_p, result=res)])):
+            transformer_figure(doc, picture, '图 5-0')
     bought_inductor = (res['mag'].get('inductor') or {}).get('design_enabled') is False
     if not bought_inductor:
         table(doc,['基础输入','当前值','基础输入','当前值'],[
@@ -753,8 +862,31 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
                 if loop['fc']: ax.axvline(loop['fc'],color=COLORS[2],ls=':',lw=.8)
             axes[0,0].set(title='对象 / 补偿器幅频',ylabel='增益 / dB'); axes[0,1].set(title='对象 / 补偿器相频',ylabel='相位 / °')
             axes[1,0].set(title='开环幅频',ylabel='增益 / dB'); axes[1,1].set(title='开环相频',ylabel='相位 / °')
-        figure(doc,_chart((7.1,4.2),bode),('图 6-1  COT 公共电压外环 Bode 图（模型有效频带）' if cot else
-                                          '图 6-1  当前参数 Bode 图；绿色线为所选下降穿越频率'))
+        if loop_overview:
+            figure(doc,loop_overview,'图 6-1  两端开环幅相与各自交越频率')
+        else:
+            figure(doc,_chart((7.1,4.2),bode),('图 6-1  COT 公共电压外环 Bode 图（模型有效频带）' if cot else
+                                              '图 6-1  当前参数 Bode 图；绿色线为所选下降穿越频率'))
+        pm = loop.get('min_pm')
+        table(doc,['最低相位裕度 / °','验收门槛 / °','裕量 / °','结论'],[(
+            value(pm),f'> {MIN_PHASE_MARGIN_DEG:g}',value(pm-MIN_PHASE_MARGIN_DEG) if pm is not None else '—',
+            '待补' if pm is None else ('满足' if pm>MIN_PHASE_MARGIN_DEG else '超限'))])
+        step = loop.get('load_step') or {}
+        if step.get('available'):
+            from loop_charts import draw_feedback_load_step
+            directions = []
+            for label,key in (('10%→90%','rise'),('90%→10%','fall')):
+                data = step[key]
+                lo, hi = data['min_V'],data['max_V']
+                if source_p.get('topology')=='BUCK-BOOST':
+                    lo,hi = -hi,-lo
+                directions.append((label,value(lo,'V'),value(hi,'V'),
+                                   value(data['settling_s'],'s') if data['settling_s'] is not None else '观察窗内未恢复',
+                                   '±'+value(data['settling_band_V'],'V')))
+            table(doc,['反馈路负载阶跃','最低电压','最高电压','恢复时间','终值容差带'],directions)
+            figure(doc,_chart((7.1,2.9),lambda fig: draw_feedback_load_step(fig.subplots(1,2),step)),
+                   f"OUT{step['feedback_output']} 负载升降阶跃，恢复时间按表中终值容差带读取。"+
+                   ('图中电压取负输出的幅值。' if source_p.get('topology')=='BUCK-BOOST' else ''))
         multi = loop.get('multi_output')
         if multi:
             equation(doc,'T(s) = Gc(s)·Gb(s)')
@@ -814,9 +946,22 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
             paragraph(doc,'钳位 R/C 以同一波形模型的功耗 P 与电荷预算计算；R=Vc²/P，C≈P/(fs·Vc·ΔVc)。逐对耦合模型使用钳位支路积分，不叠加等效漏感能量；旧快速模型保留 Lσ=(1−K)Lp 的历史输入约定，K 不是 kij。RCD 功耗只计一次。')
 
     section(doc,'8  损耗构成与效率')
-    losses=[('半导体','P_semi'),('磁件','P_mag'),('输入电容 ESR','P_cap_in'),('输出电容 ESR','P_cap'),('采样电阻','P_sense'),('RCD 吸收','P_rcd'),('输入防反二极管','P_din'),('输出防反二极管','P_dout'),('有源钳位电容 ESR','P_clamp'),('MP6005 静态/分压','P_controller')]
+    losses=[('半导体','P_semi'),('磁件','P_mag'),('输入电容 ESR','P_cap_in'),('输出电容 ESR','P_cap'),('采样电阻','P_sense')]
+    if op['topology'] in ('FLYBACK','QR-FLYBACK') and p.get('Kc',0)>1: losses.append(('RCD 吸收','P_rcd'))
+    if p.get('d_in_enable'): losses.append(('输入防反二极管','P_din'))
+    if p.get('d_out_enable') or any(r['spec'].get('d_out_enable') for r in res.get('outputs',[])): losses.append(('输出防反二极管','P_dout'))
+    if op['topology']=='ACF-FORWARD': losses.append(('有源钳位电容 ESR','P_clamp'))
+    if res.get('psr'): losses.append(('MP6005 静态/分压','P_controller'))
+    if op.get('qr_bias'): losses.append(('QR VCC 启动、限流、静态与钳位','P_controller'))
     if res.get('P_parasitic',0):losses.append(('布线 / RC 吸收电阻','P_parasitic'))
     table(doc,['损耗类别','功率','占已建模损耗'],[(name,value(res.get(k,0),'W'),f"{res.get(k,0)/res['P_total']*100:.1f}%" if res['P_total']>0 else '未定义') for name,k in losses],[3.9,1.5,1.7])
+    part_losses = device_loss_rows(source_p,res)
+    if part_losses:
+        table(doc,['器件损耗位号','损耗 / W','占总损耗 / %','估算温升 / K'],
+              [(ref,f'{watts:.5g}',f"{100*watts/res['P_total']:.4g}" if res['P_total']>0 else '—',
+                f'{rise:.4g}' if rise is not None and np.isfinite(rise) else '—') for ref,watts,rise in part_losses])
+        dominant = part_losses[0]
+        paragraph(doc,f'本工况损耗最高的是 {dominant[0]}，为 {value(dominant[1],"W")}。温升按已有热模型列示。',True)
     paragraph(doc,f"Pout={value(res['P_out'],'W')}；Pin（由损耗反算）={value(res['P_in'],'W')}；η=Pout/(Pout+ΣP)={res['eta']*100:.2f}%。")
     figure(doc,_bars([n for n,k in losses],[res.get(k,0) for _,k in losses],'当前工况损耗分配',height=2.25),'图 8-1  横向损耗分项，标签与数值独立布局')
     doc.add_heading('关键计算关系',2)
@@ -948,19 +1093,6 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
         for snap,name in [(comparison['a'],'A'),(comparison['b'],'B')]:
             paragraph(doc,name+' 需复核：'+('；'.join(c['name'] for c in snap['checks'] if c['state'] in ('review','undefined')) or '已建模检查满足阈值。'))
 
-    section(doc,'9  模型口径与待核对事项')
-    for text in [
-        ('耦合稳态按固定防反压降与刚性电容端电压求解。Coss/Cj 和寄生换流需瞬态仿真。' if coupled else
-         '稳态按预设效率折算负载。端口与取样节点按固定防反压降区分。寄生换流需瞬态仿真。'),
-        '效率计入电容 ESR。待补损耗包括整流桥、PCB、连接器、EMI 滤波、辅助供电和温度效应。'+
-        ('MP6005 已计典型静态与分压功耗。' if res.get('psr') else ''),
-        '磁件按所选材料参数估算。请核对工作温度下的 Bsat 和材料损耗参数。',
-        '环路使用工作点附近的线性模型。多重穿越时核对 Nyquist 或闭环极点。谐振附近用仿真或 FRA 验证。',
-        ('MP6005 使用 Rcomp、Ccomp、Cpole 构成的 gm-COMP 网络。内部斜坡和动态压降补偿待用厂商模型或 FRA 核对。' if res.get('psr') else
-         '补偿元件按参考电路换算。零极点核对见目标值与回代结果。'),
-    ]: paragraph(doc,text)
-    paragraph(doc,'计算方法见帮助菜单中的《计算方法与公式说明》。', True)
-
     section(doc,'附录 A  计算输入参数快照')
     gate=['gfs','Vth','Vgp_on','Vgp_off','Qg_th','Qgs','Qgd','Rg_drive','Rs_on','Rs_off','Rg','k_sw']
     if res['semi']['switch'].get('gate',{}).get('mode') in ('current','curve'):
@@ -983,6 +1115,8 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
     table(doc,['栅电荷 / 开关时间输入','符号','值'],[(PARAMS[k][0],k,value(p.get(k,0.),PARAMS[k][1])) for k in gate],[3.8,1.4,1.9])
     paragraph(doc,'主开关 t1–t8 的时长、阶段含义与来源见“Q1 开通与关断过程”。栅电荷损耗时间按参考表的自然对数公式计算。图中的 t4/t5 用于补充展示。',True)
     section(doc,'附录 B  其他输入与配置')
+    if loop_overview and loop:
+        figure(doc,_chart((7.1,4.2),bode),'对象、补偿器与开环传递函数的分项幅相')
     extra=['Np','Ns','d_wire_p','d_wire_s','n_strand_p','n_strand_s','parallel_wires_p','parallel_wires_s'] if res['mag'].get('transformer') else []
     extra += ['forward_dead_time','forward_d_max','ESR_clamp'] if op['topology']=='ACF-FORWARD' else []
     extra += ['Rs','A_sense','ma_slope']
@@ -991,6 +1125,10 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
     if extra: table(doc,['其他输入','符号','值'],[(PARAMS[k][0],k,value(p[k],PARAMS[k][1])) for k in extra],[3.8,1.4,1.9])
     table(doc,['配置项','设定'],[(k,value(bool(p.get(k)) if k.endswith('_enable') else p.get(k))) for k in ['core_material','core_choice','core_choice_L','d_in_enable','d_out_enable','controller_type']]+[
         ('输入并联电容数量',str(len(caps['input']['caps']))),('当前输出并联电容数量',str(len(caps['output']['caps'])))],[3.8,3.3])
+    if document is None:
+        from component_report import add_component_report
+
+        add_component_report(doc, source_p, res, title='工程验收与证据')
     if save and document is None:
         # Dotted labels classify sections during module capture. In a
         # standalone report they are subtitles of the renumbered chapter.

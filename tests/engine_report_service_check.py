@@ -1,6 +1,7 @@
 """Real Word/Excel authoring consumes one prepared engineering snapshot."""
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -31,8 +32,9 @@ class ReportServiceChecks(unittest.TestCase):
                  patch('report_docx.compute_design') as fallback, \
                  patch('report_docx.loop_data') as loop, \
                  patch('design_checks.check_catalog') as checks:
-                for suffix in ('.docx', '.xlsx'):
-                    result = export_report(run, folder/('design' + suffix))
+                for suffix in ('.docx', '.xlsx', '.html'):
+                    name = 'QA <script>工程</script>' if suffix == '.html' else None
+                    result = export_report(run, folder/('design' + suffix), power_supply_name=name)
                     self.assertEqual(result['successful_cases'], 2)
                     self.assertFalse(result['incomplete'])
                 compute.assert_not_called()
@@ -51,20 +53,38 @@ class ReportServiceChecks(unittest.TestCase):
                 sheets = ET.fromstring(archive.read('xl/workbook.xml')).findall('{*}sheets/{*}sheet')
                 self.assertGreater(len(sheets), 5)
                 self.assertGreater(len([name for name in archive.namelist() if name.startswith('xl/media/')]), 5)
+            page = (folder/'design.html').read_text(encoding='utf-8')
+            self.assertIn('评审结论', page)
+            self.assertIn('需求与共同硬件', page)
+            self.assertIn('data:image/png;base64,', page)
+            self.assertIn('QA &lt;script&gt;工程&lt;/script&gt;设计报告', page)
+            self.assertIn('<math ', page)
+            self.assertNotRegex(page, r'<(?:img|script)\b[^>]*\bsrc=["\'](?!data:)')
+            chart_json = re.search(r'<script id="chart-data" type="application/json">(.*?)</script>', page)[1]
+            charts = json.loads(chart_json)['views']
+            self.assertEqual(set(charts['bode-phase']['traces']), {'Vinmin', 'Vinmax'})
+            bundle = run.runtime_bundle()
+            for case in bundle['cases']:
+                trace = charts['bode-phase']['traces'][case['id']]
+                self.assertEqual(trace['y'], case['result']['loop']['phases'][2].tolist())
         self.assertEqual(run.to_dict()['snapshot_id'], identity)
 
     def test_desktop_preparation_uses_the_shared_service(self):
         import main
         marker = object()
         cancel = lambda: False
-        with patch('design_engine.service.prepare_endpoint_bundle', return_value=marker) as prepare:
-            self.assertIs(main._calculate_input_report(dict(p={'V_in': 30}), cancel), marker)
-            prepare.assert_called_once_with({'V_in': 30}, cancelled=cancel)
+        for topology in ('FLYBACK', 'LLC'):
+            with patch('design_engine.service.prepare_endpoint_bundle', return_value=marker) as prepare:
+                parameters = {'V_in': 30, 'topology': topology}
+                self.assertIs(main._calculate_input_report(dict(p=parameters), cancel), marker)
+                prepare.assert_called_once_with(parameters, cancelled=cancel, include_efficiency=topology!='LLC')
 
     def test_review_targets_are_frozen_before_preparation(self):
         import main
         app = main.PowerSupplyAnalyzer.__new__(main.PowerSupplyAnalyzer)
         app._engineering_acceptance = {}
+        limits = {'outputs': {'1': {'ripple_pp': 0.12}}}
+        app._tolerance_panel = Mock(external_limits=limits)
         app.params = {'target_eta': Mock(get=lambda: .95), 'pm_target': Mock(get=lambda: 70.)}
         app.get_param = lambda key: 1200.
         app._winding_config = lambda: dict(winding_config=dict(window_width=0., window_height=0.))
@@ -73,6 +93,8 @@ class ReportServiceChecks(unittest.TestCase):
         self.assertEqual(prepared['target_eta'], .95)
         self.assertEqual(prepared['pm_target'], 70.)
         self.assertEqual(prepared['fc_target'], 1200.)
+        self.assertEqual(prepared['external_limits'], limits)
+        self.assertIsNot(prepared['external_limits']['outputs'], limits['outputs'])
         self.assertEqual(original['target_eta'], .9)
 
     def test_changed_review_target_rejects_a_stale_report_without_mutation(self):
@@ -82,6 +104,7 @@ class ReportServiceChecks(unittest.TestCase):
         bundle = run.runtime_bundle()
         app = main.PowerSupplyAnalyzer.__new__(main.PowerSupplyAnalyzer)
         app._engineering_acceptance = {}
+        app._tolerance_panel = Mock(external_limits={})
         app._acceptance_evidence_reference = None
         app._acceptance_evidence_cache = None
         app._snapshot_valid = True
@@ -115,6 +138,31 @@ class ReportServiceChecks(unittest.TestCase):
             error.assert_called_once_with('Export report', '窗口宽度无效')
         self.assertFalse(app._export_after_calculation)
         app._calculation_worker.submit.assert_not_called()
+
+    def test_desktop_html_selection_handles_the_native_dialog_suffix(self):
+        import main
+        app = main.PowerSupplyAnalyzer.__new__(main.PowerSupplyAnalyzer)
+        app._snapshot_valid = True
+        spec = {'topology': 'BUCK', 'P_out': 24.}
+        app._last = {'p': spec}
+        app._tolerance_panel = Mock(external_limits={}, current_result=Mock(return_value=None))
+        app._report_input_parameters = Mock(return_value=spec)
+        app._acceptance_get_spice_evidence = Mock(return_value=None)
+        app._comp_state = Mock(return_value={})
+        app.mos_real_time = Mock(get=Mock(return_value=False))
+        app.root, app.status_var = Mock(), Mock()
+        bundle = dict(base_spec=spec, cases=[{'id':'Vinmin'}, {'id':'Vinmax'}])
+        with tempfile.TemporaryDirectory() as temp:
+            original = Path(temp) / '报告.docx'
+            with patch('main.tk.StringVar', return_value=Mock(get=lambda:'HTML 交互报告')), \
+                 patch('main.filedialog.asksaveasfilename', return_value=str(original)), \
+                 patch('main.messagebox.showinfo') as info, patch('main.messagebox.showerror') as error, \
+                 patch('report_html.export_input_range_html', return_value=dict(
+                     failed_cases=[], chart_count=5, figure_count=5, check_count=2, incomplete=False)) as writer:
+                app.export_report(recompute=False, range_result=bundle)
+                error.assert_not_called()
+                self.assertEqual(writer.call_args.args[0], str(original.with_suffix('.html')))
+                self.assertIn('双击 HTML', info.call_args.args[1])
 
 
 if __name__ == '__main__':

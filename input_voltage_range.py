@@ -164,6 +164,10 @@ def calculate_input_endpoints(p, *, include_loop=True, include_cross_regulation=
                         solved[solve_key] = _snapshot(case_p,
                             reference if selected == 'min' else None,
                             include_loop=include_loop)
+                        if include_loop:
+                            from acceptance_ports import nominal_ports
+                            snapshot = solved[solve_key]
+                            snapshot['res']['acceptance_ports'] = nominal_ports(snapshot)
                     snap = solved[solve_key]
                     case.update(result=_gate_context(snap['res'],case_p), models=snap['models'],
                                 checks=snap['checks'], loop_error=snap['loop_error'])

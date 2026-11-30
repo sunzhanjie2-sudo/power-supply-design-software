@@ -521,7 +521,11 @@ class SequenceExportChecks(unittest.TestCase):
             self.assertEqual(evidence['bytes'], len(files[name]))
             self.assertEqual(evidence['sha256'], hashlib.sha256(files[name]).hexdigest())
         self.assertNotRegex(network_text, r'(?im)^\.step\b')
-        self.assertEqual(sum(line.startswith('.tran ') for line in network_text.splitlines()), 1)
+        self.assertNotRegex(network_text, r'(?im)^\.tran\b')
+        command, = [line for line in files['SystemSequence.cir'].splitlines() if line.startswith(b'.tran ')]
+        self.assertEqual(files['Flyback.cir'], files['SystemSequence.cir'])
+        self.assertEqual([line.split(b'!', 1)[1] for line in files['SystemSequence.asc'].splitlines()
+                          if b' !.tran ' in line], [command])
         self.assertNotIn('C:\\', network_text)
         self.assertNotIn('E:\\', network_text)
 

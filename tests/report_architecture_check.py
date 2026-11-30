@@ -80,8 +80,10 @@ class ReportArchitectureChecks(unittest.TestCase):
         self.assertEqual(headings, ['工程验收', '器件规格', '电源外特性', '补充记录 · 整改'])
         cells = [[c.text for c in t.rows[1].cells] for t in doc.tables]
         self.assertIn('Q1 阻断电压', cells[0])
-        self.assertIn('限值 <= 100 mV', cells[1][2])
-        self.assertIn('限值 <= 150 mV', cells[1][3])
+        # Endpoint-specific thresholds stay on their own rows, in volts.
+        records = [[c.text for c in r.cells] for r in doc.tables[1].rows[1:]]
+        self.assertIn(['输出纹波','V','计算 · 设计工作点','≤ 0.1','0.12','—','-0.02','超限'],records)
+        self.assertIn(['输出纹波','V','计算 · 设计工作点','≤ 0.15','—','0.12','0.03','满足'],records)
         labels, rows = acceptance_columns(snapshot, None)
         self.assertEqual(acceptance_findings(snapshot, labels), [('输出纹波', 'Vinmin 计算 120 mV，要求 <= 100 mV')])
         sheet = page('工程验收', '工程验收', widths=(12,) * 17)

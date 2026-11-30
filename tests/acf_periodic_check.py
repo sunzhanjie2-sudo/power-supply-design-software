@@ -71,6 +71,18 @@ class PeriodicChecks(unittest.TestCase):
         finite=(hi['mean']-lo['mean'])/(2*h)
         self.assertLess(float(np.linalg.norm(finite-z['charge_jac'][:,-1])/max(np.linalg.norm(finite),1e-8)),.01)
 
+    def test_clamp_capacitor_current_is_distinct_from_aux_mos_channel_current(self):
+        op=self.ops[20]
+        p=dict(self.p,V_in=20)
+        geometry=op['acf_model']['transformer_hardware']
+        model=resolve_winding_model(p,op['outputs'],geometry=geometry)
+        circuit,point=solve_point(p,op['outputs'],geometry,model)
+        voltage=point['states'][circuit.v][1]
+        expected=np.where(point['aux_gate'],voltage/p['Rds_aux'],0.)
+        np.testing.assert_allclose(op['acf_solution']['i_aux'],expected)
+        self.assertAlmostEqual(op['I_aux_rms']**2,float(np.trapezoid(expected**2,point['t'])/op['Ts']))
+        self.assertGreater(np.max(abs(op['acf_solution']['i_clamp']-expected)),.1)
+
     def test_long_window_rejects_low_frequency_startup(self):
         class Raw:
             time=np.linspace(0,.03,30001)

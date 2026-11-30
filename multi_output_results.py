@@ -464,7 +464,16 @@ class MultiOutputResultsUI:
             else:
                 stress = device_stress(row['op'])
                 diode = stress['diode']
-                text = [f"D_O{rail_id} 整流：Vr,max {diode['V_max']:.4g} V，If,rms {diode['I_rms']:.4g} A，"
+                voltage_text = f"Vr,max {diode['V_max']:.4g} V"
+                if op['topology'] == 'QR-FLYBACK':
+                    from switching_stress import rectifier_prediction
+
+                    prediction = rectifier_prediction(op,rail_id)
+                    plateau = prediction.get('plateau_V',diode['V_block'])
+                    peak = prediction.get('peak_V')
+                    first = f'{peak:.4g} V' if peak is not None else '待补计算'
+                    voltage_text = f'阻断平台 {plateau:.4g} V，开通换流反压首峰 {first}'
+                text = [f"D_O{rail_id} 整流 · {voltage_text}，If,rms {diode['I_rms']:.4g} A，"
                         f"If,pk {diode['I_pk']:.4g} A，If,avg {diode['I_avg']:.4g} A。"]
                 if row.get('freewheel'):
                     free = stress['freewheel']
@@ -472,7 +481,8 @@ class MultiOutputResultsUI:
                                 f"If,pk {free['I_pk']:.4g} A；与本路整流共用输入的 Vf/Rd/Qrr。")
                 text.append(f"整流/续流损耗 {row['P_rectifier']:.5g} W；输出防反 {'已启用' if row['spec']['d_out_enable'] else '未启用'}，"
                             f"损耗 {row['P_dout']:.5g} W；本路功率半导体合计 {row['P_rectifier']+row['P_dout']:.5g} W。")
-                text.append(__import__('stress_notes').DIODE_STRESS_NOTE)
+                from stress_notes import DIODE_STRESS_NOTE, QR_DIODE_SCOPE
+                text.append(QR_DIODE_SCOPE if op['topology']=='QR-FLYBACK' else DIODE_STRESS_NOTE)
                 card['detail'].set('\n'.join(text))
                 card['draw'] = draw_output_losses
             if getattr(self, '_lazy_output_cards', False):

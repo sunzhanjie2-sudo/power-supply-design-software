@@ -49,6 +49,8 @@ def comparison_feedback(result):
     counts=(f"瞬态 {result['successful']}/{result['total']} · "
         f"环路 FRA {result['fra_successful']}/{result['fra_total']} · "
         f"交叉调整率 {result['cross_successful']}/{result['cross_total']}\n")
+    if result.get('accuracy_status'):
+        counts+=f"非环路一致性：{result['accuracy_status']}\n"
     if result.get('cached_nominal'):counts+=f"复用 {result['cached_nominal']} 个有效标称工况。\n"
     if not result['successful']:
         return 'warning','仿真未完成','没有有效仿真对比数据。诊断报告与工程 ZIP 已保存。\n'+counts+'请查看各工况的日志与失败原因。\n'
@@ -64,7 +66,7 @@ def supports_design(parameters):
 
 
 def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,initial_tab=None,
-                       container=None,settings_context=None,navigate=None):
+                       container=None,settings_context=None,navigate=None,open_stress_editor=None,task_owner=None):
     qr=parameters.get('topology')=='QR-FLYBACK'
     llc=parameters.get('topology')=='LLC'
     forward=parameters.get('topology')=='ACF-FORWARD'
@@ -160,6 +162,7 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
         return '开关 FRA' if cot and key in FRA_KEYS else setting_group(key)
     compact_tabs={
         '准谐振与 ZCD':'ZCD', '频率与 PWM':'PWM', '软启动逻辑':'软启动',
+        'VCC 偏置与启停':'VCC 供电',
         '短路与过载保护':'保护', '测试与对比报告':'测试', '环路与交叉调整率':'环路',
         '补偿与寄生':'补偿', 'Buck / Boost 原型':'原型', '有源钳位与 SYNC':'SYNC',
         '开关 FRA':'FRA',
@@ -275,7 +278,7 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
                 number=int(chosen['niso_profile']) or profile(parameters)['id']
                 put(reference_settings(number,chosen))
             elif qr:
-                put(l6565_preset())
+                put(l6565_preset(chosen))
             elif forward:
                 put(acf_preset())
             else:
@@ -302,13 +305,18 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
     else:
         executable=settings_context.executable
         ttk.Button(runtime,text='设备与模型…',command=lambda:navigate('tools'),style='Controller.TButton').pack(side='right')
+    if qr and open_stress_editor:
+        ttk.Button(runtime, text='开关应力模型…', command=open_stress_editor,
+                   style='Controller.TButton').pack(side='right', padx=(0, 8))
     ttk.Label(runtime,textvariable=executable,wraplength=830,font=compact_font).pack(side='left',fill='x',expand=True)
     model_scope=('启用 FRA 后在电容反馈端注入，并以半幅复测核对各相开关模型的环路裕度。' if cot else
                  '电路仿真复用当前桥式结构与控制模式。按选定范围运行瞬态或环路测试。' if llc else
                  '快速闭环省略结电容尖峰。LM5022 限流包含斜坡。Boost 关断 MOS 后仍有输入到输出的短路通路。' if noniso else
-                 'ZCD 决定实际周期。f_sw 为设计频率上限。异常 CS 锁存至 VCC 欠压，理想 VCC 模型下无自动打嗝。' if qr else
+                 'ZCD 决定实际周期。VCC 供电页可选 OUT2 原边辅助绕组，启动观察窗会按储能电容自动延长。' if qr else
                  'Vcs 是采样端阈值，峰值还受消隐与延时影响。保护重启会复位软启动，打嗝重启须由观察窗口覆盖。')
-    if parameters.get('parasitic_config'):
+    if open_stress_editor:
+        model_scope += ' 在「开关应力模型」填写规格书曲线并绑定原厂模型。'
+    elif parameters.get('parasitic_config'):
         model_scope += ' Coss、Cj 在「寄生参数与吸收」设置。'
     scope_label=ttk.Label(window,text=model_scope,wraplength=970,font=compact_font,style='Muted.TLabel',justify='left')
     scope_label.grid(row=5,column=0,sticky='ew',padx=14,pady=(4,2))
@@ -327,13 +335,15 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
         return (p.get('topology'),p.get('feedback_mode','SSR'),p.get('control_mode'),
                 cot_active(p),p.get('llc_bridge') if llc else None)
 
-    def start(compare=False):
+    def start(compare=False, *, stress_bench=False):
+        if panel_job[0] is not None:
+            return
         try:chosen=read();p=copy.deepcopy(get_parameters() if get_parameters else parameters)
         except (ValueError,tk.TclError) as exc:messagebox.showerror('请检查设置',str(exc),parent=window);return
         if circuit_identity(p)!=circuit_identity(parameters):
             messagebox.showerror('控制模式已变更','请从当前设计重新打开电路仿真设置。',parent=owner);return
         path_to_spice=None
-        if compare:
+        if compare or stress_bench:
             try:
                 path_to_spice=settings_context.spice_path() if settings_context else find_ltspice()
                 if not path_to_spice:
@@ -343,24 +353,57 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
                     navigate('tools')
                 messagebox.showerror('尚未检测到 LTspice',str(exc),parent=owner)
                 return
-        path=filedialog.asksaveasfilename(parent=window,title='保存仿真对比报告 · Word 与 Excel' if compare else '导出 LTspice 工程',
-            defaultextension='.docx' if compare else '.zip',filetypes=[('Word 对比报告','*.docx'),('Excel 对比报告','*.xlsx')] if compare else [('LTspice 工程','*.zip')],
-            initialfile='仿真与设计计算对比报告.docx' if compare else 'Buck_COT_LTspice.zip' if cot else parameters['topology']+'_LTspice.zip' if noniso or llc else '有源钳位正激_LTspice.zip' if forward else '反激闭环_LTspice.zip')
+        if stress_bench:
+            path = filedialog.askdirectory(parent=window, title='选择保存双脉冲开关应力报告的目录', mustexist=True)
+        else:
+            path=filedialog.asksaveasfilename(parent=window,title='保存仿真对比报告 · Word 与 Excel' if compare else '导出 LTspice 工程',
+                defaultextension='.docx' if compare else '.zip',filetypes=[('Word 对比报告','*.docx'),('Excel 对比报告','*.xlsx')] if compare else [('LTspice 工程','*.zip')],
+                initialfile='仿真与设计计算对比报告.docx' if compare else 'Buck_COT_LTspice.zip' if cot else parameters['topology']+'_LTspice.zip' if noniso or llc else '有源钳位正激_LTspice.zip' if forward else '反激闭环_LTspice.zip')
         if not path:return
         apply_settings(chosen);p['spice_config']=chosen;cancellation.clear()
-        for button in (export_button,compare_button):button.configure(state='disabled')
+        tasks = getattr(task_owner, '_workspace_tasks', None)
+        task = None
+        if tasks:
+            action = 'stress' if stress_bench else 'compare' if compare else 'export'
+            title = {'stress':'开关应力复核', 'compare':'电路仿真对比', 'export':'导出原理图'}[action]
+            try:
+                task = tasks.start(task_owner, 'circuit', title, p, cancellation.set, status.get, action, path)
+            except (ValueError, tk.TclError) as exc:
+                messagebox.showerror('无法启动任务', str(exc), parent=owner)
+                return
+        for button in run_buttons:button.configure(state='disabled')
         cancel_button.configure(state='normal');latest=['准备输入'];status.set('运行中 · '+latest[0])
         started=time.monotonic()
         executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='spice-operation')
         def operation():
-            if not compare:return export_project(path,p)
+            if not (compare or stress_bench):return export_project(path,p)
             from design_engine.service import calculate_parameters
             from spice_runtime import compare_design
-            run=calculate_parameters(p,analysis='endpoints',include_loop=False,include_cross_regulation=False,cancelled=cancellation.is_set)
+            run=calculate_parameters(p,analysis='endpoints',include_loop=False,include_cross_regulation=False,
+                                     include_efficiency=not stress_bench, cancelled=cancellation.is_set)
             options=dict(cancelled=cancellation.is_set,progress=lambda d,t,label:latest.__setitem__(0,f'{d}/{t} '+label))
             if settings_context is not None:
                 options['executable']=path_to_spice
-            return compare_design(run,path,**options)
+            if stress_bench:
+                from datetime import datetime
+                from pathlib import Path
+                from uuid import uuid4
+                from qr_stress_bench import run_stress_bench
+                from spice_comparison_xlsx import write_switching_stress_bench
+                folder = Path(path) / ('QR-开关应力-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + uuid4().hex[:6])
+                result = run_stress_bench(run, folder, **options)
+                workbook = folder / '双脉冲开关应力对比.xlsx'
+                write_switching_stress_bench(workbook, result)
+                return dict(result, report_path=str(workbook))
+            result = compare_design(run,path,**options)
+            if tasks and result.get('report_path'):
+                from acceptance_evidence_io import load_evidence
+                from pathlib import Path
+                try:
+                    result['acceptance_binding'] = load_evidence(Path(result['report_path']).with_suffix('.zip'))
+                except (OSError, ValueError) as exc:
+                    result['binding_note'] = '验收证据待导入 · ' + str(exc)
+            return result
         future=executor.submit(operation)
         panel_job[0]=future
         executor.shutdown(wait=False)
@@ -373,33 +416,65 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
                 return
             panel_job[0]=None
             if not window.winfo_exists():return
-            for button in (export_button,compare_button):button.configure(state='normal')
+            for button in run_buttons:button.configure(state='normal')
             cancel_button.configure(state='disabled')
             try:
                 result=future.result()
-                if compare:
+                if stress_bench:
+                    title = '双脉冲应力复核已完成' if result.get('complete') else '双脉冲应力复核部分完成'
+                    status.set(title+' · '+result['report_path'])
+                    show = messagebox.showinfo if result.get('complete') else messagebox.showwarning
+                    if tasks:
+                        tasks.finish(task, '已完成' if result.get('complete') else '部分完成', title, result['report_path'])
+                    else:
+                        show(title, '结果范围为预充电、外部门极驱动下的局部换流。\n\n'+result['report_path'], parent=window)
+                elif compare:
                     level,title,message=comparison_feedback(result)
                     status.set(title+' · '+str(path))
                     from pathlib import Path
                     names = [result[k] for k in ('report_path','xlsx_path') if result.get(k)]
                     saved = ('\n'.join(Path(name).name for name in names)+'\n'+str(Path(path).parent)) if names else str(path)
-                    (messagebox.showwarning if level=='warning' else messagebox.showinfo)(title,message+saved,parent=window)
+                    if tasks:
+                        state = '失败' if not result['successful'] else '部分完成' if result['incomplete'] else '已完成'
+                        note = result.get('binding_note', '')
+                        if binding := result.get('acceptance_binding'):
+                            try:
+                                linked = tasks.remember_evidence(task, *binding)
+                            except (ValueError, KeyError, tk.TclError):
+                                linked = False
+                            note = '电路证据已关联到本单元的工程验收。' if linked else '保留本次运行版本的报告，当前单元参数已变或已关闭。'
+                        tasks.finish(task, state, message+saved+'\n'+note, result.get('report_path') or path)
+                    else:
+                        (messagebox.showwarning if level=='warning' else messagebox.showinfo)(title,message+saved,parent=window)
                 else:
                     status.set('工程已导出 · '+str(path))
-                    description=('在 Vinmin / Vinmax 子文件夹中运行 LLC.asc。' if llc else
-                                 '使用 LTspice 打开 Flyback.asc 查看相位结构。功率级和控制电路可在对应 INCLUDE 文件中编辑。'
-                                 if cot else '使用 LTspice 打开 Flyback.asc，可看到功率级与控制器连接。')
-                    messagebox.showinfo('工程已导出',description+'\n'+str(path),parent=window)
+                    entry = '输入工况子文件夹中的 LLC.asc' if llc else 'Flyback.asc'
+                    description=f'完整解压 ZIP，在 LTspice 打开{entry}，点击 Run 运行。'
+                    if tasks:
+                        tasks.finish(task, '已完成', description, path)
+                    else:
+                        messagebox.showinfo('工程已导出',description+'\n'+str(path),parent=window)
             except Exception as exc:
                 if cancellation.is_set():
                     status.set('已取消 · '+(str(exc) or '请查看运行记录。'))
-                    messagebox.showinfo('已取消',str(exc) or '本次操作已取消。',parent=window)
+                    if tasks:
+                        tasks.finish(task, '已取消', status.get())
+                    else:
+                        messagebox.showinfo('已取消',str(exc) or '本次操作已取消。',parent=window)
                 else:
                     status.set('失败 · '+(str(exc) or type(exc).__name__))
-                    messagebox.showerror('仿真与导出',str(exc) or type(exc).__name__,parent=window)
+                    if tasks:
+                        tasks.finish(task, '失败', status.get())
+                    else:
+                        messagebox.showerror('仿真与导出',str(exc) or type(exc).__name__,parent=window)
         parent.after(150,poll)
     export_button=ttk.Button(bar,text='导出 ASC 工程…',command=lambda:start(False),style='Controller.TButton');export_button.pack(side='left',padx=4)
     compare_button=ttk.Button(bar,text='运行并导出对比报告…',command=lambda:start(True),style='Controller.TButton');compare_button.pack(side='left',padx=4)
+    run_buttons = [export_button, compare_button]
+    if qr and open_stress_editor:
+        bench_button = ttk.Button(bar, text='双脉冲应力复核…', command=lambda:start(stress_bench=True), style='Controller.TButton')
+        bench_button.pack(side='left', padx=4)
+        run_buttons.append(bench_button)
     cancel_button=ttk.Button(bar,text='取消',command=cancellation.set,state='disabled',style='Controller.TButton');cancel_button.pack(side='left',padx=4)
     def close():cancellation.set();window.destroy()
     window.bind('<Destroy>',lambda event:cancellation.set() if event.widget is window else None,add='+')
@@ -407,4 +482,5 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
         window.protocol('WM_DELETE_WINDOW',close)
     from types import SimpleNamespace
     return SimpleNamespace(frame=window,cancel=cancellation.set,busy=lambda:panel_job[0] is not None,
+                           rerun=lambda action:start(action=='compare', stress_bench=action=='stress'),
                            edit_group=lambda group:notebook.select(groups[group][2]) if group in groups else None)

@@ -2,7 +2,7 @@
 import copy
 import tkinter as tk
 from tkinter import ttk, messagebox
-from parasitics import FIELDS, RAIL_FIELDS, normalize, resolved, NOTE
+from parasitics import FIELDS, RAIL_FIELDS, STRESS_FIELDS, normalize, resolved, NOTE
 
 
 def open_editor(app):
@@ -22,6 +22,9 @@ def open_editor(app):
     ttk.Label(head,textvariable=summary,style='ResultConclusion.TLabel').pack(fill='x')
     ttk.Radiobutton(head,text='快速计算',variable=mode,value='fast').pack(anchor='w',pady=3)
     ttk.Radiobutton(head,text='寄生瞬态（反激局部 RLC 或正激物理周期）',variable=mode,value='transient').pack(anchor='w',pady=3)
+    if p['topology'] == 'QR-FLYBACK':
+        from switching_stress_ui import open_editor as open_stress_editor
+        ttk.Button(head, text='开关应力模型…', command=lambda: open_stress_editor(app)).pack(anchor='w', pady=3)
     # Footer is outside the scrolling body, always reachable on small displays.
     foot=ttk.Frame(win,padding=12);foot.pack(side='bottom',fill='x')
     outer=ttk.Frame(win);outer.pack(fill='both',expand=True)
@@ -54,6 +57,8 @@ def open_editor(app):
     def commit():
         try:
             data={k:float(v.get())/FIELDS[k][2] for k,v in vars.items()}
+            current = getattr(app, '_parasitic_config', {})
+            data.update({k:copy.deepcopy(current[k]) for k in STRESS_FIELDS if k in current})
             # Keep inactive outputs' drafts, but show only existing rails.
             data['rails']=copy.deepcopy(raw.get('rails',{}))
             for ref,entry in rail_vars.items():data['rails'][ref]={k:float(v.get())/RAIL_FIELDS[k][2] for k,v in entry.items()}

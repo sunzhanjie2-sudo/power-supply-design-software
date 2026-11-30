@@ -1,151 +1,308 @@
-"""Native architecture drawing, kept separate from electrical and UI state."""
+"""Native power-tree cards and retained canvas items for drag and selection."""
 import math
-from network_layout import diode_point, endpoints, scene_bounds
-from power_network import analyze as model_review
-MUTED_COLOR='#71849d'
+import re
+from tkinter import font as tkfont
 
-PALETTE={'bus':'#18a8bd','unit':'#3979e6','junction':'#8664ce','load':'#119c83'}
+from network_layout import DIODE_HALF_HEIGHT, DIODE_HALF_WIDTH, NetworkGeometry, WIDTH
+from network_layout import input_anchor, node_height, orthogonal_route, output_anchor
+from system_topology_preview import draw_preview, topology_label
+
+CANVAS_BG = '#eff4fa'
+WIRE = '#527fb5'
+WIRE_OFF = '#a5afbf'
+WIRE_ACTIVE = '#b46a1b'
+PALETTES = {
+    'bus': ('#70d5ed', '#193b53', '#31556e', '#10283e', '#f4f9ff', '#b8d1e3'),
+    'unit': ('#2863b8', '#eef5ff', '#dfebfa', '#ffffff', '#182f4c', '#52677f'),
+    'ldo': ('#32679b', '#eaf5fb', '#dbeaf4', '#ffffff', '#182f4c', '#52677f'),
+    'junction': ('#694dab', '#f2edfb', '#e8dff6', '#ffffff', '#252842', '#585971'),
+    'load': ('#13786e', '#e9f7f3', '#d8ece6', '#ffffff', '#193a41', '#506974'),
+}
+
+
+def _fits(value, font, limit, *, lines=1):
+    """Measure with Tk so Chinese and mixed-width Latin names fit the card."""
+    rest = ' '.join(value.split())
+    shown = []
+    for row in range(lines):
+        if font.measure(rest) <= limit:
+            shown.append(rest)
+            break
+        suffix = '…' if row == lines - 1 else ''
+        low, high = 0, len(rest)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if font.measure(rest[:mid] + suffix) <= limit:
+                low = mid
+            else:
+                high = mid - 1
+        cut = low
+        space = rest.rfind(' ', 0, cut)
+        if not suffix and space >= cut * .75:
+            cut = space
+        elif not suffix and cut and rest[cut:cut+1].isdigit():
+            number = re.search(r'[0-9.]+$', rest[:cut])
+            if number and number.start() > cut * .68:
+                cut = number.start()
+        shown.append(rest[:cut].rstrip() + suffix)
+        rest = rest[cut:].lstrip()
+    return shown
+
+
+def _voltage(lo, hi):
+    return f'{lo:.4g} V' if lo == hi else f'{lo:.4g}–{hi:.4g} V'
+
+
+def _coordinates(path, zoom):
+    return tuple(value * zoom for point in path for value in point)
+
+
+def draw_grid(ui):
+    """Refresh the visible grid without rebuilding cards or routes."""
+    canvas, zoom = ui.canvas, ui.zoom
+    left, top = canvas.canvasx(0), canvas.canvasy(0)
+    right, bottom = left + canvas.winfo_width(), top + canvas.winfo_height()
+    spacing = 24 * zoom if zoom >= .75 else 48 * zoom
+    view = tuple(math.floor(v / spacing) for v in (left, top, right, bottom))
+    key = (spacing, view)
+    if getattr(ui, '_grid_view', None) == key:
+        return
+    ui._grid_view = key
+    canvas.delete('grid')
+    for col in range(view[0], view[2]+1):
+        for row in range(view[1], view[3]+1):
+            x, y = col*spacing, row*spacing
+            canvas.create_oval(x, y, x+1.5, y+1.5, fill='#cbd7e7', outline='', tags='grid')
+    canvas.tag_lower('grid')
 
 
 def draw_network(ui):
-    c=ui.canvas;z=ui.zoom;c.delete('all');ui.hits={}
-    current_tag='grid'
-    ui._edge_items={};ui._incident_edges={};ui._drawn_positions={}
-    ui._selection_frames = {}
-    ui._wire_colors = {}
-    def tagged(item,hit):
-        c.addtag_withtag(current_tag,item)
-        ui.hits[item]=hit
+    c, z = ui.canvas, ui.zoom
+    c.delete('all')
+    ui._grid_view = None
+    ui.hits = {}
+    ui._edge_items, ui._incident_edges, ui._drawn_positions = {}, {}, {}
+    ui._selection_frames, ui._wire_colors = {}, {}
+    geo = ui._canvas_geometry = NetworkGeometry(ui.project)
+    current_tag = ''
+    fonts = {}
+
+    def mark(item, hit):
+        if hit is not None:
+            ui.hits[item] = hit
         return item
-    def text(x,y,value,size=12,color='#71849d',anchor='w',bold=False,hit=None):
-        item=c.create_text(x,y,text=value,anchor=anchor,fill=color,font=('Microsoft YaHei UI',-max(7,round(size*z)),'bold' if bold else 'normal'))
-        c.addtag_withtag(current_tag,item)
-        if hit:tagged(item,hit)
-        return item
-    def rounded(x,y,w,h,fill,outline='',width=1,hit=None,r=12):
-        pts=(x+r,y,x+w-r,y,x+w,y,x+w,y+r,x+w,y+h-r,x+w,y+h,x+w-r,y+h,x+r,y+h,x,y+h,x,y+h-r,x,y+r,x,y)
-        item=c.create_polygon(pts,smooth=True,splinesteps=10,fill=fill,outline=outline,width=width*z)
-        c.addtag_withtag(current_tag,item)
-        if hit:tagged(item,hit)
-        return item
-    def curve(a,b,color,hit,dashed=False):
-        bend=max(20,abs(b[0]-a[0])*.48)
-        return tagged(c.create_line(a[0],a[1],a[0]+bend,a[1],b[0]-bend,b[1],b[0],b[1],smooth=True,splinesteps=22,
-                             fill=color,width=2*z,dash=(5,4) if dashed else (),arrow='last',arrowshape=(7*z,8*z,3*z)),hit)
-    # Grid is viewport-only, never a 10000×10000 allocation.
-    left,top=c.canvasx(0)/z,c.canvasy(0)/z
-    step=24 if z>=.7 else 48
-    for x in range(math.floor(left/step)*step,int(left+max(1,c.winfo_width())/z)+step,step):
-        for y in range(math.floor(top/step)*step,int(top+max(1,c.winfo_height())/z)+step,step):
-            c.create_oval(x,y,x+1,y+1,fill='#d8e1ed',outline='')
+
+    def font(size, bold, minimum=6):
+        key = (size, bold, minimum)
+        if key not in fonts:
+            spec = ('Microsoft YaHei UI', -max(minimum, round(size * z)), 'bold' if bold else 'normal')
+            fonts[key] = (spec, tkfont.Font(root=c, font=spec))
+        return fonts[key]
+
+    def text(x, y, value, size, color, *, anchor='w', bold=False, hit=None, width=None, minimum=6):
+        spec, face = font(size, bold, minimum)
+        if width is not None:
+            value = _fits(value, face, width * z)[0]
+        return mark(c.create_text(x * z, y * z, text=value, anchor=anchor, fill=color,
+                                  font=spec, tags=current_tag), hit)
+
+    def rounded(x, y, w, h, fill, *, outline='', width=1, hit=None, r=12):
+        points = (x+r,y,x+w-r,y,x+w,y,x+w,y+r,x+w,y+h-r,x+w,y+h,x+w-r,y+h,
+                  x+r,y+h,x,y+h,x,y+h-r,x,y+r,x,y)
+        return mark(c.create_polygon(*(v*z for v in points), smooth=True, splinesteps=10,
+                                     fill=fill, outline=outline, width=width*z, tags=current_tag), hit)
+
+    def line(*points, color, width=1, hit=None):
+        return mark(c.create_line(*_coordinates(points, z), fill=color, width=max(.65, width*z),
+                                  capstyle='round', joinstyle='round', tags=current_tag), hit)
+
+    def circle(x, y, radius, fill, *, outline='', width=1, hit=None):
+        return mark(c.create_oval((x-radius)*z, (y-radius)*z, (x+radius)*z, (y+radius)*z,
+                                  fill=fill, outline=outline, width=width*z, tags=current_tag), hit)
+
+    node_by_id = {node['id']: key for key, (_, node, _) in ui.nodes.items()}
+    incoming_count = dict.fromkeys(node_by_id, 0)
+    boxes, paths = geo.boxes(), []
     for edge in ui.project['connections']:
-        current_tag='wire:'+edge['id']
-        source=edge['source'];key=source['kind']+':'+source['id']
-        ui._incident_edges.setdefault(key,[]).append(edge)
-        target=next(key for key,(kind,node,point) in ui.nodes.items() if node['id']==edge['target'])
-        ui._incident_edges.setdefault(target,[]).append(edge)
-        a,b=endpoints(ui.project,edge)
-        base_color = '#4b7ec7' if edge['enabled'] else '#b5bfcd'
-        ui._wire_colors[edge['id']] = base_color
-        color = '#d29132' if ui.selected == ('edge', edge['id']) else base_color
-        hit=('edge',edge['id'])
-        if edge['mode']=='diode':
-            p=diode_point(ui.project,edge)
-            items=[curve(a,(p['x']-44,p['y']),color,hit,not edge['enabled']),curve((p['x']+44,p['y']),b,color,hit,not edge['enabled'])]
+        identity = edge['id']
+        current_tag = 'wire:' + identity
+        for node_id in (edge['source']['id'], edge['target']):
+            ui._incident_edges.setdefault(node_by_id[node_id], []).append(edge)
+        incoming_count[edge['target']] += int(edge['enabled'])
+        hit = ('edge', identity)
+        base = WIRE if edge['enabled'] else WIRE_OFF
+        ui._wire_colors[identity] = base
+        active = ui.selected == hit
+        color = WIRE_ACTIVE if active else base
+        routes = geo.routes(edge, boxes)
+        paths.extend(routes)
+        items = [mark(c.create_line(*_coordinates(route, z), fill=color, width=(2.6 if active else 1.85)*z,
+                                    dash=() if edge['enabled'] else (5, 4), arrow='last',
+                                    arrowshape=(7*z, 9*z, 3.5*z), joinstyle='round', capstyle='round',
+                                    tags=(current_tag, 'wires')), hit) for route in routes]
+        ui._edge_items[identity] = items
+
+    ldo_observations = {row['unit']: row for row in (ui._review or {}).get('ldo', ())}
+    for key, (kind, node, point) in ui.nodes.items():
+        current_tag = 'node:' + key
+        ui._drawn_positions[current_tag] = dict(point)
+        x, y = point['x'], point['y']
+        h = node_height(node)
+        spec = node.get('spec', {})
+        palette = 'ldo' if spec.get('topology') == 'LDO' else kind
+        accent, tint, panel_line, bg, title_ink, label_ink = PALETTES[palette]
+        border = '#27465c' if kind == 'bus' else '#d2dfeb'
+        hit = (kind, node['id'])
+        active = ui.selected == hit
+        rounded(x+1, y+4, WIDTH, h, '#e0e8f3', r=14)
+        frame = rounded(x, y, WIDTH, h, bg, outline=accent if active else border,
+                        width=2 if active else 1, hit=hit, r=14)
+        ui._selection_frames[hit] = (frame, border, accent)
+        rounded(x+12, y+12, 3, 9, accent, r=1.5)
+        caption = topology_label(kind, spec)
+        text(x+22, y+16, node['id'] + '  ·  ' + caption, 10, accent, bold=True, width=231)
+        if node['enabled']:
+            circle(x+265, y+15, 3, '#56d8b3' if kind == 'bus' else '#249578')
         else:
-            items=[curve(a,b,color,hit,not edge['enabled'])]
-        ui._edge_items[edge['id']]=items
-    for key,(kind,n,p) in ui.nodes.items():
-        current_tag='node:'+key
-        ui._drawn_positions[current_tag]=dict(p)
-        x,y=p['x'],p['y'];h=158+26*max(0,len(n.get('rails',[]))-1)
-        hit=(kind,n['id']);dark=kind=='bus';accent=PALETTE[kind]
-        rounded(x,y+5,288,h,'#e5ebf4',r=14)
-        frame = rounded(x,y,288,h,'#10243b' if dark else '#ffffff',accent if ui.selected==hit else '#d9e3ef',2 if ui.selected==hit else 1,hit,r=14)
-        ui._selection_frames[hit] = (frame, '#d9e3ef', accent)
-        rounded(x,y+18,4,32,accent,r=2)
-        text(x+18,y+23,n['id']+' · '+{'bus':'输入源','unit':'电源模块','junction':'OR 汇流','load':'负载'}[kind],10,'#66c7dc' if dark else accent,bold=True,hit=hit)
-        name=n['name'][:12]+('…' if len(n['name'])>12 else '')
-        text(x+18,y+54,name,18,'#ffffff' if dark else '#1c334f',bold=True,hit=hit)
-        tagged(c.create_oval(x+249,y+17,x+255,y+23,fill='#24ae91' if n['enabled'] else '#d29338',outline=''),hit)
-        text(x+271,y+20,'×',20,'#8b9fb5',anchor='center',hit=('delete',key))
-        if kind=='bus':value=f"{n['min']:g}–{n['max']:g} V  ·  {n['capacity']:g} W"
-        elif kind=='unit':value=(f"LDO · {n['spec']['V_out']:g} V / {n['spec']['I_out_max']*1000:g} mA" if n['spec']['topology']=='LDO' else f"{n['spec']['topology']} · {sum(r['P_out'] for r in n['rails']):g} W")
-        elif kind=='junction':value=f"二极管竞争母线  ·  {n['capacity']:g} W"
-        else:value=f"{n['power']:g} W  ·  "+(f"{n['min']:g}–{n['max']:g} V" if n['max'] else '允许电压未限定')
-        text(x+18,y+79,value,12,'#acc4d9' if dark else '#7b8da3',hit=hit)
-        if not dark:
-            count=sum(e['enabled'] for e in ui.project['connections'] if e['target']==n['id'])
-            text(x+16,y+96,'IN'+(f'  ·  OR ×{count}' if count>1 else ''),10,hit=hit)
-            tagged(c.create_oval(x-8,y+86,x+8,y+102,fill='white',outline=accent,width=2*z),('input',n['id']))
-        rails=n.get('rails',[]) if kind=='unit' else ([{}] if kind in ('bus','junction') else [])
-        for i,r in enumerate(rails,1):
-            yy=y+(102 if dark else 119+26*(i-1))
-            label='直流输出' if dark else 'OR 母线' if kind=='junction' else f"OUT{i} · {r['V_out']:.4g} V"
-            text(x+270,yy,label,11,'#69cbdf' if dark else accent,anchor='e',hit=hit)
-            tagged(c.create_oval(x+280,yy-8,x+296,yy+8,fill=accent,outline='white',width=2*z),('output',dict(kind=kind,id=n['id'],output=i)))
-        if kind=='unit':
-            if n['spec']['topology']=='LDO':
-                if ui._review is None:ui._review=model_review(ui.project)
-                r=next((r for r in ui._review.get('ldo',[]) if r['unit']==n['id']),None)
-                if r:text(x+158,y+h-19,(f"耗散 {r['max_loss']:.3g} W" if r['max_loss'] is not None else '压差待复核'),11,MUTED_COLOR,hit=hit)
-            rounded(x+14,y+h-31,126,23,'#eef4ff',hit=('open',n['id']),r=6)
-            text(x+24,y+h-19,'进入单元设计  →',11,accent,bold=True,hit=('open',n['id']))
-        else:text(x+18,y+h-18,'终端负载' if kind=='load' else '可向多个后级分配',11,'#91a6bc' if dark else '#94a2b5',hit=hit)
+            text(x+268, y+15, '停用', 9, '#ffcc87' if kind == 'bus' else '#a05d1f', anchor='e')
+        delete = ('delete', key)
+        rounded(x+278, y+6, 17, 18, tint, hit=delete, r=5)
+        line((x+283,y+12),(x+290,y+19),color=label_ink,hit=delete)
+        line((x+290,y+12),(x+283,y+19),color=label_ink,hit=delete)
+
+        title_face = font(17, True)[1]
+        name = _fits(node['name'], title_face, 168*z, lines=2 if z >= .62 else 1)
+        for row, label in enumerate(name):
+            text(x+16, y+(45 if len(name) == 1 else 36+18*row), label, 17, title_ink, bold=True)
+
+        if kind == 'bus':
+            value = f"{_voltage(node['min'], node['max'])}   ·   {node['capacity']:.4g} W"
+        elif kind == 'junction':
+            value = f"母线容量 {node['capacity']:.4g} W"
+        elif kind == 'load':
+            limit = (_voltage(node['min'], node['max']) if node['min'] and node['max'] else
+                     f"≥{node['min']:.4g} V" if node['min'] else f"≤{node['max']:.4g} V" if node['max'] else '')
+            value = f"{node['power']:.4g} W" + ('   ·   '+limit if limit else '')
+        elif palette == 'ldo':
+            value = f"{spec['V_out']:.4g} V   ·   {spec['I_out_max']*1000:.4g} mA"
+            observation = ldo_observations.get(node['id'])
+            if observation and observation['max_loss'] is not None:
+                value += f"   ·   耗散 {observation['max_loss']:.3g} W"
+        else:
+            rails = node['rails']
+            value = f"{sum(r['P_out'] for r in rails):.4g} W"
+            if len(rails) > 1:
+                value += f'   ·   {len(rails)} 路输出'
+            else:
+                value = f"{rails[0]['V_out']:.4g} V   ·   {value}"
+        text(x+16, y+73, value, 12, label_ink, width=171)
+
+        rounded(x+190, y+26, 102, 58, tint, outline=panel_line, r=7)
+        draw_preview(c, kind, spec, x+191, y+27, color=accent, zoom=z, tag=(current_tag, 'preview:'+key))
+        if kind != 'bus':
+            ax, ay = input_anchor(point)
+            count = incoming_count[node['id']]
+            port_hit = ('input', node['id'])
+            circle(ax, ay, 6, '#ffffff', outline=accent, width=1.7, hit=port_hit)
+            text(x+11, ay, 'IN' + (f' ×{count}' if count > 1 else ''), 10, accent, bold=True, hit=port_hit)
+
+        rails = node['rails'] if kind == 'unit' else ([{}] if kind in ('bus', 'junction') else [])
+        from qr_bias import internal_port
+        for i, rail in enumerate(rails, 1):
+            ax, ay = output_anchor(point, i)
+            if kind=='unit' and internal_port(spec,i):
+                text(x+288, ay, 'OUT2 · 芯片 VCC', 10, accent, anchor='e', width=105, minimum=5)
+                continue
+            label = f"OUT{i}   {rail['V_out']:.4g} V" if rail else ('DC 输出' if kind == 'bus' else '母线输出')
+            port_hit = ('output', dict(kind=kind, id=node['id'], output=i))
+            if i > 1:
+                line((x+190, ay-9.5), (x+289, ay-9.5), color=panel_line)
+            text(x+288, ay, label, 10, accent, anchor='e', hit=port_hit, width=105, minimum=5)
+            circle(ax, ay, 5.5, accent, outline=bg, width=1.5, hit=port_hit)
+        if kind == 'unit':
+            open_hit = ('open', node['id'])
+            rounded(x+57, y+86, 85, 21, tint, hit=open_hit, r=6)
+            text(x+67, y+96, '进入设计  ›', 11, accent, bold=True, hit=open_hit)
+
     for edge in ui.project['connections']:
-        if edge['mode']!='diode':continue
-        current_tag='diode:'+edge['id']
-        p=diode_point(ui.project,edge);x,y=p['x'],p['y'];hit=('diode',edge['id'])
-        ui._drawn_positions[current_tag]=dict(p)
-        selected=ui.selected==('edge',edge['id'])
-        rounded(x-44,y-21,88,50,'#e5ebf4',r=10)
-        frame = rounded(x-44,y-25,88,50,'white','#d29132' if selected else '#a9bcd6',2 if selected else 1,hit,r=10)
-        ui._selection_frames['edge', edge['id']] = (frame, '#a9bcd6', '#d29132')
-        text(x,y-14,edge['id'],8,'#7a8da5',anchor='center',hit=hit)
-        tagged(c.create_polygon(x-23,y-5,x-10,y+2,x-23,y+9,fill='#eaf0ff',outline='#3f6bad',width=1.7*z),hit)
-        tagged(c.create_line(x-8,y-7,x-8,y+11,fill='#3f6bad',width=1.7*z),hit)
-        text(x+17,y+2,f"{edge['vf']:g} V",11,'#2d4562',anchor='center',bold=True,hit=hit)
-        text(x,y+19,'OR 支路' if edge['enabled'] else '已停用',8,'#96a4b7',anchor='center',hit=hit)
-    if not ui.nodes:text(60,100,'从上方增加输入源、电源模块、汇流节点或负载',17)
-    if z!=1:c.scale('all',0,0,z,z)
-    a,b,right,bottom=scene_bounds(ui.project)
-    c.configure(scrollregion=(0,0,max(right+70,ui.canvas.winfo_width()/z)*z,max(bottom+70,ui.canvas.winfo_height()/z)*z))
+        if edge['mode'] != 'diode':
+            continue
+        identity = edge['id']
+        current_tag = 'diode:' + identity
+        p = geo.diode_point(edge)
+        x, y = p['x'], p['y']
+        ui._drawn_positions[current_tag] = dict(p)
+        hit = ('diode', identity)
+        active = ui.selected == ('edge', identity)
+        normal = '#b7c9de'
+        w, h = 2*DIODE_HALF_WIDTH, 2*DIODE_HALF_HEIGHT
+        rounded(x-DIODE_HALF_WIDTH, y-DIODE_HALF_HEIGHT+2, w, h, '#dfe8f3', r=7)
+        frame = rounded(x-DIODE_HALF_WIDTH, y-DIODE_HALF_HEIGHT, w, h,
+                        '#ffffff' if edge['enabled'] else '#f2f4f7', outline=WIRE_ACTIVE if active else normal,
+                        width=2 if active else 1, hit=hit, r=7)
+        ui._selection_frames['edge', identity] = (frame, normal, WIRE_ACTIVE)
+        ink = '#3b6393' if edge['enabled'] else '#6c7e94'
+        line((x-23,y),(x-18,y),(x-18,y-5),(x-8,y),(x-18,y+5),(x-18,y),color=ink)
+        line((x-8,y-5),(x-8,y+5),color=ink)
+        text(x-3, y, f"{edge['vf']:.3g} V", 10, ink, bold=True, width=31)
+
+    if not ui.nodes:
+        text(44, 64, '从上方增加输入源、电源模块、OR 汇流或负载', 17, '#4d6179')
+    left, top, right, bottom = geo.bounds(paths)
+    ui._canvas_bounds = left, top, right, bottom
+    c.configure(scrollregion=(min(0, (left-28)*z), min(0, (top-28)*z),
+                              max((right+48)*z, c.winfo_width()), max((bottom+48)*z, c.winfo_height())))
+    draw_grid(ui)
+    if ui.selected and ui.selected[0] == 'edge':
+        update_selection(ui, None)
+
+
+def draw_pending(ui, target):
+    c, z = ui.canvas, ui.zoom
+    c.delete('pending')
+    start = ui._canvas_geometry.output(ui.link)
+    path = orthogonal_route(start, target, end_lead=0)
+    c.create_line(*_coordinates(path, z), width=1.7, dash=(5, 4), fill=WIRE, tags='pending')
 
 
 def update_selection(ui, previous):
-    """Restyle the old and new selection without rebuilding the scene."""
+    """Restyle selection while preserving connections and all hit targets."""
     for selection in (previous, ui.selected):
         if selection is None:
             continue
         active = selection == ui.selected
         frame = ui._selection_frames.get(selection)
         if frame:
-            item, normal_color, selected_color = frame
-            ui.canvas.itemconfigure(item, outline=selected_color if active else normal_color,
+            item, border, accent = frame
+            ui.canvas.itemconfigure(item, outline=accent if active else border,
                                     width=(2 if active else 1) * ui.zoom)
         kind, identity = selection
         if kind == 'edge' and identity in ui._wire_colors:
             for item in ui._edge_items[identity]:
-                ui.canvas.itemconfigure(item, fill='#d29132' if active else ui._wire_colors[identity])
+                ui.canvas.itemconfigure(item, fill=WIRE_ACTIVE if active else ui._wire_colors[identity],
+                                        width=(2.6 if active else 1.85) * ui.zoom)
+            if active:
+                last_wire = ui.canvas.find_withtag('wires')[-1]
+                ui.canvas.tag_raise('wire:'+identity, last_wire)
 
 
-def update_drag(ui,key,kind):
-    """Retain canvas objects. Only move the selected object and adjacent wires."""
-    c,z=ui.canvas,ui.zoom
-    def move(tag,p):
-        old=ui._drawn_positions[tag]
-        c.move(tag,(p['x']-old['x'])*z,(p['y']-old['y'])*z)
-        ui._drawn_positions[tag]=dict(p)
-    def wire(item,a,b):
-        bend=max(20,abs(b[0]-a[0])*.48)
-        c.coords(item,*[v*z for v in (a[0],a[1],a[0]+bend,a[1],b[0]-bend,b[1],b[0],b[1])])
-    if kind=='node':
-        move('node:'+key,ui.project['layout']['nodes'][key])
-        edges=ui._incident_edges.get(key,[])
-    else:edges=[next(e for e in ui.project['connections'] if e['id']==key)]
+def update_drag(ui, key, kind):
+    """Translate the selected object and update only its incident branches."""
+    c, z, geo = ui.canvas, ui.zoom, ui._canvas_geometry
+
+    def move(tag, point):
+        old = ui._drawn_positions[tag]
+        c.move(tag, (point['x']-old['x'])*z, (point['y']-old['y'])*z)
+        ui._drawn_positions[tag] = dict(point)
+
+    if kind == 'node':
+        move('node:'+key, ui.project['layout']['nodes'][key])
+        edges = ui._incident_edges.get(key, ())
+    else:
+        edges = [next(e for e in ui.project['connections'] if e['id'] == key)]
+    boxes = geo.boxes()
     for edge in edges:
-        a,b=endpoints(ui.project,edge);items=ui._edge_items[edge['id']]
-        if edge['mode']=='diode':
-            p=diode_point(ui.project,edge);move('diode:'+edge['id'],p)
-            wire(items[0],a,(p['x']-44,p['y']));wire(items[1],(p['x']+44,p['y']),b)
-        else:wire(items[0],a,b)
+        if edge['mode'] == 'diode':
+            move('diode:'+edge['id'], geo.diode_point(edge))
+        for item, route in zip(ui._edge_items[edge['id']], geo.routes(edge, boxes)):
+            c.coords(item, *_coordinates(route, z))

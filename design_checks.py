@@ -156,7 +156,7 @@ def check_catalog(p, res, loop=None, loop_error=None):
                 note='仅确认已填入 DCR，不代表选型通过；直流铜损 Irms²×DCR。')
             add('inductor_extra_loss', '成品电感附加损耗覆盖', dev['P_extra'] or None,
                 unit='W', state='review' if dev['P_extra'] > 0 else 'undefined', note=dev['note'])
-            add('inductor_thermal', '成品电感温升', None, state='undefined',
+            add('inductor_thermal', '成品电感温升', None, p['temp_rise_limit'], unit='K',state='undefined',
                 note='未输入经过验证的热模型，须按厂家温升曲线或实测核对；不使用虚构的磁芯尺寸估温升。')
             continue
         add('B_sat'+suffix, title+'峰值磁密', dev['B_pk'], p['Bsat'], '<', unit='T')

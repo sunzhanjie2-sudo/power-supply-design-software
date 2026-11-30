@@ -93,6 +93,8 @@ class SpiceExportChecks(unittest.TestCase):
         self.assertEqual(m['coupling']['source'],'user-pairwise-kij')
 
     def test_export_roundtrip(self):
+        source = project_files(self.p, bundle=self.bundle)
+        command, = [line for line in source['analysis.inc'].splitlines() if line.startswith(b'.tran ')]
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/'中文目录'/'工程.zip'
             export_project(path,self.p,bundle=self.bundle)
@@ -100,6 +102,12 @@ class SpiceExportChecks(unittest.TestCase):
                 self.assertIsNone(archive.testzip())
                 self.assertIn('GenericFlybackPWM.lib',archive.namelist())
                 self.assertNotIn('.raw',' '.join(archive.namelist()))
+                asc = archive.read('Flyback.asc').splitlines()
+                self.assertEqual([row.split(b'!', 1)[1] for row in asc if b' !.tran ' in row], [command])
+                cir = archive.read('Flyback.cir').splitlines()
+                self.assertEqual([row for row in cir if row.startswith(b'.tran ')], [command])
+                self.assertEqual(archive.read('analysis.inc').splitlines(),
+                                 [row for row in source['analysis.inc'].splitlines() if row != command])
             self.assertEqual(list(path.parent.glob('*.tmp')),[])
 
     def test_zero_cap_parasitics_do_not_leave_floating_nodes(self):

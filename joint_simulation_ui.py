@@ -244,15 +244,16 @@ class JointSimulationDialog:
 
         self.footer = footer = ttk.Frame(frame)
         footer.grid(row=4, column=0, sticky='ew', pady=(10, 0))
+        self.open_html = ttk.Button(footer, text='打开 HTML', command=lambda:self.open_path(self.result.get('html_path')))
         self.open_report = ttk.Button(footer, text='打开 Word', command=lambda:self.open_path(self.result.get('report_path')))
         self.open_xlsx = ttk.Button(footer, text='打开 Excel', command=lambda:self.open_path(self.result.get('xlsx_path')))
         self.open_folder = ttk.Button(footer, text='打开运行目录', command=lambda:self.open_path(self.directory, directory=True))
         self.adopt = ttk.Button(footer, text='采用结果到当前单元', command=self.apply_result)
         self.run_button = ttk.Button(footer, text='开始联合仿真并导出', command=self.start)
         self.stop_button = ttk.Button(footer, text='取消任务', command=self.cancel)
-        self.action_buttons = (self.run_button,self.stop_button,self.open_report,self.open_xlsx,self.open_folder,self.adopt)
+        self.action_buttons = (self.run_button,self.stop_button,self.open_html,self.open_report,self.open_xlsx,self.open_folder,self.adopt)
         self.refresh()
-        self.write('输入检查 → 场解 → 带裕量参数复算 → 电路仿真 → Word 与 Excel 联合报告。')
+        self.write('输入检查 → 场解 → 带裕量参数复算 → 电路仿真 → HTML、Word 和 Excel 联合报告。')
         if self.result:
             self.write('已载入本单元保存的联合报告记录。该记录是历史证据，重新运行会建立独立目录。')
         frame.bind('<Configure>', self.resize, add='+')
@@ -283,7 +284,7 @@ class JointSimulationDialog:
         if self.closed:
             return
         for parent, widgets, maximum in ((self.stage_frame,self.stage_boxes,5),
-                                          (self.footer,self.action_buttons,6)):
+                                          (self.footer,self.action_buttons,len(self.action_buttons))):
             available = max(400,parent.winfo_width())
             cell = max(w.winfo_reqwidth() for w in widgets)+12
             columns = max(1,min(maximum,int(available//cell)))
@@ -373,6 +374,7 @@ class JointSimulationDialog:
         for widget in (*self.controls, self.run_button):
             widget.state(['disabled'] if busy else ['!disabled'])
         self.stop_button.state(['!disabled'] if busy and not self.job.is_set() else ['disabled'])
+        self.open_html.state(['!disabled'] if not busy and self.result.get('html_path') else ['disabled'])
         self.open_report.state(['!disabled'] if not busy and self.result.get('report_path') else ['disabled'])
         self.open_xlsx.state(['!disabled'] if not busy and self.result.get('xlsx_path') else ['disabled'])
         self.open_folder.state(['!disabled'] if not busy and self.directory else ['disabled'])
@@ -427,6 +429,8 @@ class JointSimulationDialog:
         self.applied = False
         self.directory = output
         self.job = cancel = threading.Event()
+        tasks = getattr(self.app, '_workspace_tasks', None)
+        self.task = tasks.start(self.app, 'joint', '电磁与电路联合仿真', config, self.cancel, self.status.get) if tasks else None
         for value in self.stages.values():
             value.set('未运行')
         self.bar['value'] = 0
@@ -524,6 +528,10 @@ class JointSimulationDialog:
             self.write(self.status.get())
             if self.directory:
                 self.write('运行目录：' + str(self.directory))
+            if getattr(self, 'task', None):
+                self.app._workspace_tasks.finish(self.task, self.status.get().split(' · ')[0], self.status.get(),
+                                                 self.result.get('html_path') or self.result.get('report_path') or self.directory)
+                self.task = None
             self.refresh()
             return
         if self.job is not None and not self.closed:
@@ -545,7 +553,7 @@ class JointSimulationDialog:
             proposed = copy.deepcopy(self.result['proposed_config'])
             proposed['__joint_simulation'] = {
                 key: copy.deepcopy(self.result[key]) for key in (
-                    'directory', 'report_path', 'xlsx_path', 'manifest_path', 'status', 'input_id', 'summary')
+                    'directory', 'report_path', 'xlsx_path', 'html_path', 'manifest_path', 'status', 'input_id', 'summary')
                 if key in self.result}
             self.app._apply_config(proposed)
         except (ValueError, OSError, KeyError, tk.TclError) as exc:

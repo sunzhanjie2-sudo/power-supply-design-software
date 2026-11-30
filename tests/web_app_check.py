@@ -191,8 +191,8 @@ class ProcessAndReportChecks(unittest.TestCase):
         self.assertEqual(again.status_code,200)
         self.assertEqual(self.client.get(f'/api/jobs/{self.job}/chart/invalid').status_code,422)
 
-    def test_c_excel_word_json_generated_from_current_snapshot(self):
-        for kind in ('xlsx','docx','json'):
+    def test_c_reports_generated_from_current_snapshot(self):
+        for kind in ('xlsx','docx','html','json'):
             with self.subTest(kind=kind):
                 response=self.client.post(f'/api/jobs/{self.job}/export',json={'format':kind})
                 self.assertEqual(response.status_code,202,response.text)
@@ -219,6 +219,10 @@ class ProcessAndReportChecks(unittest.TestCase):
                     self.assertEqual(full['spec'],self.result['spec'])
                     self.assertEqual(full['hardware'],self.result['hardware'])
                     self.assertEqual(full['cases'][0]['summary'],self.result['cases'][0]['summary'])
+                elif kind=='html':
+                    self.assertIn('text/html', downloaded.headers['content-type'])
+                    self.assertIn('chart-data', downloaded.text)
+                    self.assertIn('曲线与数据', downloaded.text)
                 else:
                     import io
                     with ZipFile(io.BytesIO(downloaded.content)) as archive:

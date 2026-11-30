@@ -233,10 +233,17 @@ class JointReportChecks(unittest.TestCase):
                     joint_contents = chapter_contents(doc, joint_blocks)
                     design_contents = chapter_contents(design_doc, design_blocks)
                     if index == 1:
-                        # The acceptance summary line is already shown in the
-                        # joint report's overall conclusion and evidence chapter.
-                        design_contents = [item for item in design_contents
-                                           if item[0] != 'paragraph' or not item[1].startswith('工程验收 ')]
+                        # The same review tables live on the joint cover. Compare
+                        # every calculation block from the key metrics onward.
+                        joint_tables = [t for t in doc.tables if t.cell(0,0).text == '超限指标']
+                        self.assertEqual(len(joint_tables),1)
+                        self.assertEqual(joint_tables[0].rows[0].cells[-1].text,'证据页')
+                        issue_pages = [v.split()[1] for v in doc.element.xpath('.//w:fldSimple/@w:instr')
+                                       if 'design_metric_' in v]
+                        self.assertTrue(issue_pages)
+                        self.assertTrue(set(issue_pages)<=set(doc.element.xpath('.//w:bookmarkStart/@w:name')))
+                        start = design_contents.index(('paragraph','表 评审结论 · 关键指标'))
+                        design_contents = design_contents[start:]
                         joint_contents = [(kind, data.replace('表 计算评审结论 · ', '表 评审结论 · ', 1))
                                           if kind == 'paragraph' else (kind, data)
                                           for kind, data in joint_contents]

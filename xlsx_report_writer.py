@@ -111,6 +111,7 @@ class Sheet:
     orientation: str | None = None
     tab_color: str | None = None
     links: dict = field(default_factory=dict)
+    review_index: dict = field(default_factory=dict)
 
     def cell(self, row, col, value, style=0, fmt=None):
         self.cells[row, col] = (value, style, fmt)
@@ -261,11 +262,12 @@ def save_workbook(path, sheets):
                     for ref in sheet.merges: node(merges, 'mergeCell', ref=ref)
                 if sheet.links:
                     links = node(ws, 'hyperlinks')
-                    for (r,c), target_name in sorted(sheet.links.items()):
+                    for (r,c), destination in sorted(sheet.links.items()):
+                        target_name, target_row = destination if isinstance(destination,tuple) else (destination,1)
                         if target_name not in names:
                             raise ValueError('Excel 导航目标不存在：'+target_name)
                         escaped = target_name.replace("'", "''")
-                        node(links, 'hyperlink', ref=address(r,c), location=f"'{escaped}'!A1")
+                        node(links, 'hyperlink', ref=address(r,c), location=f"'{escaped}'!{address(target_row,0)}")
                 node(ws, 'printOptions', horizontalCentered=1)
                 node(ws, 'pageMargins', left=.25, right=.25, top=.4, bottom=.4, header=.15, footer=.15)
                 single = sheet.column_count < len(WIDTHS)

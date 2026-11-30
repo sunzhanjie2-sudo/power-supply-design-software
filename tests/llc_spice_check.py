@@ -4,11 +4,14 @@ import sys
 import tempfile
 import unittest
 
+import numpy as np
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from llc_model import solve
-from llc_spice import measure_raw, project_files, write_project
+from llc_model import Tank, solve
+from llc_spice import _modeled_gate_waveforms, measure_raw, project_files, write_project
+from llc_spice_comparison import _steady_calculation
 from spice_runtime import _run, find_ltspice, read_log
 
 
@@ -23,6 +26,38 @@ def example(bridge='half',mode='Voltage Mode'):
 
 
 class LLCSwitchedProject(unittest.TestCase):
+    def test_output_bridge_charge_sets_open_rectifier_voltage_slope(self):
+        p = dict(example(), llc_diode_cj=70e-12)
+        model = Tank(p, include_rectifier_charge=True)
+        self.assertAlmostEqual(model.rect_c, 70e-12 / 4**2, delta=1e-22)
+        state = np.r_[model.guess(100e3), model.amplitude]
+        state[0], state[2], state[model.cap_end] = 1., .99, 0.
+        derivative = model.derivative(state, rectifier=0, bridge='on', load_step=0.)
+        self.assertAlmostEqual(model.rect_c * derivative[model.cap_end], .01, delta=1e-12)
+        self.assertEqual(Tank(p).rect_c, 0.)
+
+    def test_detailed_comparison_records_invalid_reference_and_zero_capacitor(self):
+        original = {'op': {'llc': {'regulation_ok': False}}}
+        spec = dict(example(), llc_diode_cj=0.)
+        op, result, evidence = _steady_calculation(spec, original)
+        self.assertIs(result, original)
+        self.assertEqual(evidence['model'], 'affine-diode')
+        spec['llc_diode_cj'] = 70e-12
+        op, result, evidence = _steady_calculation(spec, original)
+        self.assertIsNone(op)
+        self.assertIsNone(result)
+        self.assertEqual(evidence['status'], '待复核')
+
+    def test_waveform_reference_is_positive_gate_rise_after_dead_time(self):
+        time = np.arange(9,dtype=float)*1e-6
+        samples = np.sin(2*np.pi*time/8e-6)
+        model = dict(frequency_Hz=125e3, time_s=time,
+                     gate_state=[0,0,1,1,0,0,-1,-1,0],
+                     **dict.fromkeys(('i_res_A','i_mag_A','v_cr_V','i_rect_A','v_out_V'),samples))
+        for _,phase,signal,_,_ in _modeled_gate_waveforms(model):
+            np.testing.assert_allclose(phase,time,atol=1e-18)
+            np.testing.assert_allclose(signal,np.roll(samples[:-1],-2)[[0,1,2,3,4,5,6,7,0]],atol=1e-14)
+
     def test_physical_switches_and_timing_export_in_four_modes(self):
         for bridge in ('half','full'):
             for mode in ('Voltage Mode','Hybrid Hysteretic'):
@@ -36,11 +71,16 @@ class LLCSwitchedProject(unittest.TestCase):
                     self.assertIn('NTR='+('4' if bridge=='half' else '8'),stage)
                     self.assertIn('DBLOCKOUT cap out DREVOUT',stage)
                     self.assertIn('V(cap,sgnd)-V(inj)',stage)
+                    self.assertEqual(meta['solver_method'],'gear')
                     for name in ('DR1','DR2','DR3','DR4'):
                         self.assertIn(f'{name} ',stage)
                     self.assertEqual(len(meta['switch_probes']),2 if bridge=='half' else 4)
                     self.assertIn('idtmod(' if mode=='Voltage Mode' else 'APHASE ',stage)
                     self.assertIn(b'!.include llc_stage.inc',files['LLC.asc'])
+                    command = b'.tran 0 {TSTOP} 0 {TMAX} uic'
+                    self.assertIn(b'!'+command, files['LLC.asc'])
+                    self.assertIn(command, files['Flyback.cir'].splitlines())
+                    self.assertNotIn(command, files['llc_stage.inc'].splitlines())
 
     def test_boundary_profiles_distinguish_load_step_and_small_signal_injection(self):
         p = dict(example(),llc_ki=1e7)

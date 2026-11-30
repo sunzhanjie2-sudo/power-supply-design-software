@@ -18,6 +18,7 @@ class IsolatedUI(CrossRegulationUI,OutputParameterPanel):
             raw=example_path(filename).read_bytes()
             cfg=example_device_defaults(filename, json.loads(raw.decode('utf-8-sig')))
             self._apply_config(example_tolerance_defaults(example_feedback_defaults(dict(DEFAULT_PARAMS, **cfg))))
+            self._report_source_name = None
             self._geometry_source=(filename,raw)
             self.request_update()
         except Exception as exc: messagebox.showerror('隔离输出示例',str(exc))

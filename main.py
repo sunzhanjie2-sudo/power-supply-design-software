@@ -501,7 +501,7 @@ def _calculate_acceptance_endpoints(request, cancelled):
     """Reuse fixed-hardware endpoints without report-only efficiency scans."""
     from design_engine.service import prepare_endpoint_bundle
     return prepare_endpoint_bundle(request['p'], cancelled=cancelled,
-                                   include_cross_regulation=False, include_efficiency=False)
+                                   include_cross_regulation=True, include_efficiency=False)
 
 
 # ----------------------------------------------------------------------------
@@ -679,6 +679,8 @@ from isolated_ui import IsolatedUI
 class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputResultsUI, EngineeringUI):
     def __init__(self, root, *, initial_config=None, on_return=None, container=None):
         self.root = root
+        self.power_supply_name = None
+        self._report_source_name = None
         self.container = root if container is None else container
         self._embedded = container is not None
         self._workspace_return = on_return
@@ -1096,6 +1098,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         p['cot_config']=copy.deepcopy(getattr(self,'_cot_config',{}))
         p['parasitic_config']=__import__('copy').deepcopy(self._parasitic_config)
         p['engineering_acceptance']=copy.deepcopy(self._engineering_acceptance)
+        p['external_limits'] = copy.deepcopy(self._tolerance_panel.external_limits) if hasattr(self, '_tolerance_panel') else {}
         p.update(self._capacitor_parameters())
         for key in ('Rd_diode','Rd_din','Rd_dout'):p[key]=0.
         p['mos_manual_events']=(self._manual_events_value()
@@ -1327,7 +1330,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._calculator_banner_rows = None
         export_button = ttk.Menubutton(actions, text='导出报告 ▾', style='Banner.TButton')
         export_menu = tk.Menu(export_button, tearoff=False)
-        export_menu.add_command(label='设计报告 · Word / Excel / Markdown', command=self._export_report_ui)
+        export_menu.add_command(label='设计报告 · Word / Excel / HTML / Markdown', command=self._export_report_ui)
         export_button.configure(menu=export_menu)
         export_button.pack(side='right', padx=(8, 0))
         ttk.Button(actions, text='仿真配置中心', style='Banner.TButton',
@@ -1662,6 +1665,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         cfg['parasitic_config']=__import__('copy').deepcopy(self._parasitic_config)
         cfg['engineering_acceptance']=copy.deepcopy(self._engineering_acceptance)
         cfg['__tolerance'] = self._tolerance_panel.project_profile()
+        cfg['external_limits'] = cfg['__tolerance'].pop('external_limits')
         cfg.update(self._capacitor_parameters())
         for key in ('Rd_diode','Rd_din','Rd_dout'):cfg[key]=dict(v=0.,u='')
         cfg['mos_manual_events']=self._manual_events_value(strict=False)
@@ -1723,6 +1727,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(self._config_dict(), f, ensure_ascii=False, indent=2)
             from pathlib import Path
+            self._report_source_name = Path(path).stem
             if self._geometry_source is None:
                 self._geometry_source=(Path(path).name,Path(path).read_bytes())
             self.status_var.set(f'配置已保存: {os.path.basename(path)}')
@@ -1765,26 +1770,31 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                              fc_target=self.get_param('fc_target'),
                              pm_target=self.params['pm_target'].get())
         report_params['engineering_acceptance'] = copy.deepcopy(self._engineering_acceptance)
+        report_params['external_limits'] = copy.deepcopy(self._tolerance_panel.external_limits)
         return report_params
 
     def export_report(self, recompute=True, efficiency_curve=None, range_result=None):
-        """Export both endpoints as Word, modular Excel or Markdown."""
+        """Export both endpoints from one prepared calculation."""
         if (recompute and not self.update_all()) or not self._snapshot_valid:
             messagebox.showerror('Export report', '当前设计尚未成功计算，请先检查输入参数。')
             return
+        from design_report_identity import design_report_title, report_file_stem
+        power_supply_name = getattr(self, 'power_supply_name', None) or getattr(self, '_report_source_name', None)
+        report_spec = range_result['base_spec'] if range_result is not None else self._last['p']
+        report_title = design_report_title(report_spec, power_supply_name)
         report_filetype = tk.StringVar(value='Word 工程报告')
         path = filedialog.asksaveasfilename(
             defaultextension='.docx',
             filetypes=[('Word 工程报告', '*.docx'), ('Excel 模块对照报告', '*.xlsx'),
-                       ('Markdown 摘要', '*.md')],
+                       ('HTML 交互报告', '*.html'), ('Markdown 摘要', '*.md')],
             typevariable=report_filetype,
-            initialfile='开关电源设计评审报告_Vinmin_Vinmax.docx',
+            initialfile=report_file_stem(report_title)+'.docx',
             title='导出设计报告 (Export design report)')
         if not path:
             return
-        # Some native save dialogs keep the initial .docx suffix after the
-        # user selects Excel. Respect the chosen format in that case.
-        selected_suffix = {'Excel 模块对照报告':'.xlsx','Markdown 摘要':'.md'}.get(report_filetype.get())
+        # Some save dialogs retain the initial .docx suffix across format changes.
+        selected_suffix = {'Excel 模块对照报告':'.xlsx', 'HTML 交互报告':'.html',
+                           'Markdown 摘要':'.md'}.get(report_filetype.get())
         if selected_suffix and os.path.splitext(path)[1].lower() in ('','.docx'):
             corrected = os.path.splitext(path)[0]+selected_suffix
             if os.path.exists(corrected) and not messagebox.askyesno(
@@ -1803,7 +1813,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 # Explicit synchronous API/batch callers retain their behavior;
                 # all GUI buttons prepare this data through the worker first.
                 range_result = _calculate_input_report(dict(p=report_params), lambda: False)
-            range_result = dict(range_result,
+            range_result = dict(range_result, power_supply_name=power_supply_name,
+                base_spec=dict(range_result['base_spec'], external_limits=copy.deepcopy(self._tolerance_panel.external_limits)),
                 engineering_acceptance_evidence=self._acceptance_get_spice_evidence())
             for case in range_result['cases']:
                 if case.get('p') is not None:
@@ -1814,7 +1825,20 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             if os.path.splitext(path)[1].lower() == '.md':
                 from report_architecture import report_cases
                 cases = report_cases(range_result)
-                sections = ['# 开关电源设计报告']
+                from base64 import b64decode
+                from pathlib import Path
+                from urllib.parse import quote
+                from transformer_report_image import transformer_report_image
+
+                sections = ['# ' + report_title]
+                if picture := transformer_report_image(range_result):
+                    sections.append('\n## 变压器 3D 结构\n')
+                    if picture['image_png']:
+                        image_path = Path(path).with_name(Path(path).stem + '_变压器3D.png')
+                        image_path.write_bytes(b64decode(picture['image_png']))
+                        sections.extend([f"![变压器 3D 结构]({quote(image_path.name)})",
+                                         '\n' + picture['caption']])
+                    sections.extend('\n' + note for note in picture.get('notes', []))
                 for case in cases:
                     label = '固定输入' if len(cases) == 1 else case['id']
                     sections.append(f"\n## {label} {case['voltage']:.6g} V\n")
@@ -1827,13 +1851,18 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 with open(path, 'w', encoding='utf-8-sig', newline='\n') as f:
                     f.write(report)
             else:
-                excel = os.path.splitext(path)[1].lower() == '.xlsx'
-                if not excel and os.path.splitext(path)[1].lower() != '.docx':
-                    path += '.docx'
-                if excel:
+                suffix = os.path.splitext(path)[1].lower()
+                if suffix == '.xlsx':
                     from report_xlsx import export_input_range_xlsx as export_design_report
+                    format_name = 'Excel'
+                elif suffix in ('.html', '.htm'):
+                    from report_html import export_input_range_html as export_design_report
+                    format_name = 'HTML'
                 else:
                     from input_range_report import export_input_range_docx as export_design_report
+                    if suffix != '.docx':
+                        path += '.docx'
+                    format_name = 'Word'
                 tolerance_panel = getattr(self, '_tolerance_panel', None)
                 tolerance = tolerance_panel.current_result(report_params) if tolerance_panel is not None else None
                 tolerance_options = {'tolerance_result': tolerance} if tolerance is not None else {}
@@ -1843,15 +1872,19 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 failures = result['failed_cases']
                 failure_count = len(failures) if isinstance(failures, (list, tuple)) else failures
                 displayed = result.get('displayed_case_count', len(range_result['cases']))
-                extra = (f"{result['sheet_count']} 个工作表。\n" if excel else '')
+                extra = ''
+                if format_name == 'Excel':
+                    extra = f"{result['sheet_count']} 个工作表。\n"
+                elif format_name == 'HTML':
+                    extra = f"{result['chart_count']} 项可交互曲线。双击 HTML 文件离线查看。\n"
                 cross = range_result.get('cross_regulation')
                 if cross:
                     extra += (f"交叉调整率：{cross.get('successful_cases',0)} / {cross.get('total_cases',0)} 个负载角点有效。\n"
                               if cross.get('supported') else '交叉调整率：当前模型不支持，报告已列出原因。\n')
-                messagebox.showinfo('Excel 设计报告' if excel else 'Word 设计报告',
+                messagebox.showinfo(f'{format_name} 设计报告',
                     f"报告展示 {displayed} 个输入工况，{failure_count} 个工况失败。\n"
                     + extra +
-                    f"共 {result['figure_count']} 张图表、{result['check_count']} 项核查；"
+                    f"共 {result['figure_count']} 张图表、{result['check_count']} 项核查。"
                     f"{'报告不完整，请查看失败工况。' if result['incomplete'] else '请查看总览对比与各工况详情。'}\n\n{path}")
             self.status_var.set(f'设计报告已导出: {os.path.basename(path)}')
         except Exception as e:
@@ -1865,6 +1898,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         cfg = dict(cfg)
         from tolerance_ui import normalize_profile
         tolerance_profile = normalize_profile(cfg.get('__tolerance'))
+        if 'external_limits' in cfg:
+            tolerance_profile['external_limits'] = copy.deepcopy(cfg['external_limits'])
         from inductor_selection import DEFAULTS as INDUCTOR_DEFAULTS
         for key, default in INDUCTOR_DEFAULTS.items():
             cfg.setdefault(key, default)
@@ -2026,6 +2061,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             raw=Path(path).read_bytes()
             cfg=json.loads(raw.decode('utf-8-sig'))
             self._apply_config(cfg)
+            self._report_source_name = Path(path).stem
             self._geometry_source=(Path(path).name,raw)
             self.status_var.set(f'配置已加载: {os.path.basename(path)}')
         except Exception as e:
@@ -2036,6 +2072,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         try:
             with open(path, encoding='utf-8') as f:
                 self._apply_config(json.load(f))
+            self._report_source_name = None
             self.request_update()
             self.status_var.set('已加载 40W 有源钳位正激: 30V → 30V, 250kHz；L 为独立输出电感')
         except Exception as e:
@@ -3152,9 +3189,18 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 ('漏极电流峰值', fmt_eng(stress['switch']['I_pk'], 'A')),
                 ('漏极电流平均值', fmt_eng(stress['switch']['I_avg'], 'A')),
             ])
-            self._fill_tree(self.di_tree, [
-                ('反向电压峰值 Vr', fmt_eng(stress['diode']['V_max'], 'V')),
-                ('稳态反向阻断电压', fmt_eng(stress['diode']['V_block'], 'V')),
+            if op['topology'] == 'QR-FLYBACK':
+                from switching_stress import rectifier_prediction
+
+                prediction = rectifier_prediction(op,op.get('feedback_output',1))
+                plateau = prediction.get('plateau_V',stress['diode']['V_block'])
+                peak = prediction.get('peak_V')
+                voltage_rows = [('反向阻断平台',fmt_eng(plateau,'V')),
+                                ('开通换流反压首峰',fmt_eng(peak,'V') if peak is not None else '待补计算')]
+            else:
+                voltage_rows = [('反向电压峰值 Vr',fmt_eng(stress['diode']['V_max'],'V')),
+                                ('稳态反向阻断电压',fmt_eng(stress['diode']['V_block'],'V'))]
+            self._fill_tree(self.di_tree, voltage_rows + [
                 ('正向电流有效值', fmt_eng(stress['diode']['I_rms'], 'A')),
                 ('正向电流峰值', fmt_eng(stress['diode']['I_pk'], 'A')),
                 ('正向电流平均值', fmt_eng(stress['diode']['I_avg'], 'A')),
@@ -3225,9 +3271,11 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
 
             ns = res['semi']['n_switches']
             nd = res['semi']['n_diodes']
-            from stress_notes import DIODE_STRESS_NOTE
+            from stress_notes import DIODE_STRESS_NOTE, QR_DIODE_SCOPE
+            diode_note = (QR_DIODE_SCOPE if op['topology']=='QR-FLYBACK' else
+                          stress['diode'].get('note') or DIODE_STRESS_NOTE)
             notes = [self._multi_stress_note(res) if res.get('outputs') else f'{ns} 颗开关管 · {nd} 颗整流器件',
-                     note_sw.strip(), stress['diode'].get('note', ''), DIODE_STRESS_NOTE]
+                     note_sw.strip(), diode_note]
             self.stress_note.set('\n'.join(filter(None, notes)))
             self._update_output_result_cards('stress', op, res)
         except Exception as e:
@@ -4624,6 +4672,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 names[5], vals[5] = '钳位电容 ESR', res.get('P_clamp', 0)
             if res.get('psr'):
                 names.append('MP6005 静态/分压'); vals.append(res['P_controller'])
+            if op.get('qr_bias'):
+                names.append('QR VCC 偏置与启动'); vals.append(res['P_controller'])
             if res.get('P_parasitic',0):
                 names.append('布线 / RC 吸收电阻'); vals.append(res['P_parasitic'])
             _loss_bars(ax1, names, vals, f'损耗分解 · 合计 {res["P_total"]:.3f} W',

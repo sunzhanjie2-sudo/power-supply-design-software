@@ -86,6 +86,29 @@ class ReviewSummary(unittest.TestCase):
   case.update(extra)
   return case
 
+ def test_dense_rectifier_limit_uses_the_voltage_that_triggered_it(self):
+  row=dict(ref='D_O2',event='diode_reverse',prediction={},observed=dict(peak_V=72.),
+           comparison=dict(status='缺少可比较的计算峰值'),rating_V=200.,limit_V=170.,
+           dense_local_peak=dict(event='turn_off',peak_reverse_V=200.206))
+  summary=simulation_summary(dict(topology='QR-FLYBACK',cases=[self.nominal(voltage=252,
+      switching_stress=dict(rows=[row]))]))
+  issue=next(message for title,message in summary['findings'] if 'D_O2' in title)
+  self.assertIn('200.2',issue)
+  self.assertIn('超过额定',issue)
+  self.assertNotIn('72 V',issue)
+
+ def test_main_rectifier_reports_startup_limit_and_quick_overshoot_separately(self):
+  row=dict(ref='D_O1',event='diode_reverse',prediction=dict(peak_V=246.,plateau_V=186.),
+           observed=dict(peak_V=249.),comparison=dict(delta_V=3.,status='偏差在提示阈值内'),
+           blocking_plateau=dict(worst_V=184.),steady_peak_V=250.,rating_V=320.,limit_V=270.,
+           dense_first_crests=[dict(first_crest_V=249.4,plateau_V=184.)])
+  startup=dict(complete_window=True,rows=[dict(ref='D_O1',kind='diode',channel='voltage',simulation=300.)])
+  summary=simulation_summary(dict(topology='QR-FLYBACK',cases=[self.nominal(voltage=252,
+      switching_stress=dict(rows=[row]),white_box_startup=startup)]))
+  findings=dict(summary['findings'])
+  self.assertIn('300 V · 启动观察窗',findings['Vinmin 252 V · 标称负载 · D_O1 最大观测电压'])
+  self.assertIn('+9.00%',findings['Vinmin 252 V · 标称负载 · D_O1 首峰超出平台量'])
+
  def test_declared_second_endpoint_without_evidence_is_pending(self):
   summary=simulation_summary({'cases':[self.nominal()], 'plan':{'voltages':[30,50]}})
   self.assertEqual(summary['state'],'undefined')

@@ -225,14 +225,21 @@ def project_files(project,*,cancelled=lambda:False,progress=None):
             pg=f'(V({ready})>.5)&(V({age})>={_f(row["pg_delay_s"])})'
         if row['ready_conditions']:manifest['limitations'].append(identity+'多轨就绪为外部电压监控AND/迟滞/连续达标延时，不等于真实芯片PG开漏引脚或其上拉电源。')
         lines.append(f'B{name}_EN {en} 0 V=if(({int(n["enabled"])})&(time>={_f(row["enable_s"])})&(time<{_f(row["disable_s"])})&(V({uv})>.5)&({pg}),1,0)')
-        vg=compiled['manifest']['sequence_unit']['thresholds'].get('nominal_vcc_v',spec.get('Vgs',10.))
-        if row['vcc_mode']=='ideal':lines.append(f'V{name}_VCC {vcc} 0 {_f(vg)}')
-        else:lines.append(f'B{name}_VCC {vcc} 0 V={_f(vg)}*V({en})')
+        unit_meta=compiled['manifest']['sequence_unit']
+        bias=unit_meta.get('vcc_supply')
+        vg=unit_meta['thresholds'].get('nominal_vcc_v',spec.get('Vgs',10.))
+        if not bias:
+            if row['vcc_mode']=='ideal':lines.append(f'V{name}_VCC {vcc} 0 {_f(vg)}')
+            else:lines.append(f'B{name}_VCC {vcc} 0 V={_f(vg)}*V({en})')
+        elif bias['estimated_charge_s']>=min(s['stop_s'],row['disable_s']):
+            manifest['limitations'].append(identity+f'：启机观察时间短于低线 VCC 充电预算 {bias["estimated_charge_s"]*1000:.1f} ms。'
+                                           '首脉冲及接管可能落在观察窗外。')
         outputs=[]
         for k,(local,o) in enumerate(zip(output_internal,compiled['outputs']),1):
             port=identity+'/OUT'+str(k);node=port_nodes[port];sensor='V'+name+f'_OUT{k}'
             lines.append(f'{sensor} {local} {node} 0')
-            outputs.append(dict(id=k,name=o['name'],reference_V=o['V_out'],voltage_probe=probe(node),current_probe=current(sensor)))
+            outputs.append(dict(id=k,name=o['name'],reference_V=o['V_out'],voltage_probe=probe(node),
+                                current_probe=current(sensor),internal_supply=o.get('internal_supply',False)))
         manifest['units'][identity]=dict(name=n['name'],instance='X'+name,compiled_manifest=compiled['manifest'],probes=pp,
             input_current_probe=current('V'+name+'_IN'),en_probe=probe(en),uvlo_probe=probe(uv),outputs=outputs,config=copy.deepcopy(row))
         if row['vin_on_V'] is None:manifest['limitations'].append(identity+'输入启停门限未配置：EN仅按时间/PG，本轮不判实际输入UVLO正确。')
@@ -312,6 +319,9 @@ def project_files(project,*,cancelled=lambda:False,progress=None):
             f'TEXT {x+12} {y+10} Left 2 ;{n["id"]} / {kind.upper()}',
             f'TEXT {x+12} {y+44} Left 2 ;'+('X'+unit_names[n['id']] if kind=='unit' else port_nodes.get(n['id'],''))]
     files['SystemSequence.asc']=('\n'.join(asc)+'\n').encode('ascii')
+    from spice_schematic_analysis import expose_analysis
+    files = expose_analysis(files, schematic='SystemSequence.asc', include='SystemNetwork.inc',
+                            netlists=('Flyback.cir', 'SystemSequence.cir'))
     manifest.update(max_step_s=maxstep,common_return='0',schematic_scope='annotated overview; included cards are authoritative',
         source_project_sha256=hashlib.sha256(json.dumps(p,sort_keys=True,ensure_ascii=False,allow_nan=False).encode('utf8')).hexdigest())
     manifest['files']={k:dict(bytes=len(v),sha256=hashlib.sha256(v).hexdigest()) for k,v in files.items()}

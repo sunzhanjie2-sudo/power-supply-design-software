@@ -54,17 +54,21 @@ def add_report(doc,p,res):
         if row['feedback']:continue
         for kind,key in (('最低','min_case'),('最高','max_case')):
             case=lookup.get(row[key])
-            if case:extremes.append((f'OUT{row["id"]} {kind}',case['id'],value(case['V_in'],'V'),
-                                    ' / '.join(f'{v:g}' for v in case['powers'])))
-    paragraph(doc,'下表负载向量与电压向量均按 OUT1 至 OUT'+str(len(data['rails']))+' 的顺序排列。')
-    if extremes:table(doc,['极值','角点','输入电压','负载向量 / W'],extremes,[1.,.7,.9,4.5])
+            if case:
+                extremes.append((case['id'],f'OUT{row["id"]} {kind}',*(f'{v:g}' for v in case['powers'])))
+    load_columns=[f"OUT{r['id']} 负载 / W" for r in data['rails']]
+    if extremes:
+        table(doc,['极值对应角点','被观察输出',*load_columns],extremes)
     doc.add_heading('1.3.1 负载组合扫描明细',2)
-    table(doc,['角点 / Vin','负载向量 / W','直流电压向量 / V','实际频率 / Hz','状态'],[
-        (c['id']+' / '+value(c['V_in'],'V'),' / '.join(f'{v:g}' for v in c['powers']),
-         ' / '.join(f'{v:.5g}' for v in c['voltages']) if c['voltages'] is not None else '未求解',
-         f'{c["f_sw"]:.6g}' if c.get('f_sw') else '—',
-         ('已求解；频率超过设计上限' if (c.get('qr_timing') or {}).get('design_frequency_limit_exceeded') else '已求解') if c['status']=='ok' else c['error']) for c in data['cases']],
-        [.85,1.55,1.55,.9,2.25])
+    table(doc,['错载角点','输入 / V',*load_columns],
+          [(c['id'],f"{c['V_in']:g}",*(f'{v:g}' for v in c['powers'])) for c in data['cases']])
+    table(doc,['角点输出电压',*(f"OUT{r['id']} 直流 / V" for r in data['rails'])],
+          [(c['id'],*(['未求解']*len(load_columns) if c['voltages'] is None else
+                       [f'{v:.5g}' for v in c['voltages']])) for c in data['cases']])
+    table(doc,['角点求解状态','实际频率 / Hz','状态'],[
+        (c['id'],f'{c["f_sw"]:.6g}' if c.get('f_sw') else '—',
+         ('频率超过设计上限' if (c.get('qr_timing') or {}).get('design_frequency_limit_exceeded') else '已求解')
+         if c['status']=='ok' else c['error']) for c in data['cases']])
     qr_cases=[c for c in data['cases'] if (c.get('qr_timing') or {}).get('rcd_hardware')]
     if qr_cases:
         hardware=qr_cases[0]['qr_timing']['rcd_hardware']

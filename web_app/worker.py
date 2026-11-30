@@ -108,7 +108,21 @@ def worker_main(inbox, outbox, generation, operation_cancellations, folder):
                              media_type='application/zip',geometry=geometry)))
                         continue
                     real = bool(command.get('mos_real_time', False))
-                    path = directory/('design-report-'+('real' if real else 'staged')+'.'+suffix)
+                    title_stem = None
+                    name_key = ''
+                    if suffix in ('docx','xlsx','html'):
+                        from hashlib import sha256
+                        from design_report_identity import design_report_title, report_file_stem
+                        from design_engine.specification import load_spec
+
+                        name = command.get('power_supply_name')
+                        if name is None:
+                            name = current_name
+                        report_name(name)
+                        title = design_report_title(load_spec(current_config), name)
+                        title_stem = report_file_stem(title)
+                        name_key = '-' + sha256(title.encode('utf-8')).hexdigest()[:16]
+                    path = directory/('design-report-'+('real' if real else 'staged')+name_key+'.'+suffix)
                     # Immutable per-run files: concurrent downloads never see a
                     # report ZIP being overwritten. Failed authoring isn't cached.
                     if not path.is_file():
@@ -121,14 +135,17 @@ def worker_main(inbox, outbox, generation, operation_cancellations, folder):
                                 prepared=current.runtime_bundle()
                                 export_project(pending,prepared['base_spec'],bundle=prepared)
                             else:
-                                export_report(current, pending, compensation_state=compensation, mos_real_time=real)
+                                export_report(current, pending, compensation_state=compensation,
+                                              mos_real_time=real, power_supply_name=name)
                             pending.replace(path)
                         finally:
                             pending.unlink(missing_ok=True)
-                    media_types = dict(json='application/json', zip='application/zip',
+                    media_types = dict(json='application/json', zip='application/zip', html='text/html',
                         xlsx='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                         docx='application/vnd.openxmlformats-officedocument.wordprocessingml.document')
                     result = dict(path=str(path),media_type=media_types[suffix])
+                    if title_stem is not None:
+                        result['download_name'] = title_stem
                 elif command['kind'] == 'action':
                     from web_app.actions import execute
                     path = directory/('action-'+identity+'.png')

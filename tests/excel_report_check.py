@@ -84,6 +84,12 @@ class ExcelReportCheck(unittest.TestCase):
             export_input_range_docx(word, self.snapshot, tolerance_result=evidence)
             export_input_range_xlsx(excel, self.snapshot, tolerance_result=evidence)
             doc = Document(word)
+            chapters = [p.text for p in doc.paragraphs if p.style.name == 'Heading 1']
+            acceptance = next(i for i, p in enumerate(doc.paragraphs)
+                              if p.style.name == 'Heading 1' and '工程验收与证据' in p.text)
+            self.assertFalse(any('模型边界与待闭合事项' in title for title in chapters))
+            self.assertFalse(any('应力与降额' in p.text for p in doc.paragraphs[:acceptance]))
+            self.assertEqual(sum(p.text == 'MOS 应力与降额' for p in doc.paragraphs[acceptance:]), 1)
             self.assertEqual(1, sum(p.style.name == 'Heading 1' and TITLE in p.text
                                     for p in doc.paragraphs))
             doc_rows = [tuple(c.text for c in r.cells) for t in doc.tables for r in t.rows]
@@ -115,9 +121,10 @@ class ExcelReportCheck(unittest.TestCase):
             parts,names,xml=read_workbook(path)
             self.assertEqual(snapshot['base_spec'],original)
             self.assertEqual(result['successful_cases'],2)
-            self.assertEqual(result['sheet_count'],13)
+            self.assertEqual(result['sheet_count'],11)
             self.assertEqual(names[0],'00 工程验收')
-            self.assertIn('14 关键器件BOM与降额',names)
+            self.assertNotIn('14 关键器件BOM与降额',names)
+            self.assertNotIn('11 模型与评审',names)
             self.assertFalse(result['incomplete'])
             self.assertIn('06 磁件与绕制',names)
             self.assertIn('07 环路与补偿电路',names)
@@ -129,6 +136,10 @@ class ExcelReportCheck(unittest.TestCase):
                 self.assertIn('Vinmax',ET.tostring(cells['J4'],encoding='unicode'))
                 self.assertEqual(root.find('.//{'+S+'}pane').get('ySplit'),'4')
             summary=xml['xl/worksheets/sheet1.xml']
+            summary_text=ET.tostring(summary,encoding='unicode')
+            self.assertIn('MOS 应力与降额',summary_text)
+            self.assertIn('额定条件与资料',summary_text)
+            self.assertIn('降额因数',summary_text)
             headline=summary.find('.//{'+S+'}c[@r="A5"]')
             self.assertIn(headline.get('s'),('8','10','11'))
             locations=[link.get('location') for link in summary.findall('.//{'+S+'}hyperlink')]

@@ -28,7 +28,7 @@ def _limit(value, label, *, nonnegative=False):
 
 def resolve_external_limits(p, overrides=None):
     """Resolve SI limits once on nominal hardware, before any sample is perturbed."""
-    overrides = {} if overrides is None else overrides
+    overrides = p.get('external_limits', {}) if overrides is None else overrides
     if not isinstance(overrides, dict) or not isinstance(overrides.get('outputs', {}), dict):
         raise ValueError('容差外特性规格及其各路输出应为对象')
     inputs = {str(index): row for index, row in overrides.get('outputs', {}).items()}
@@ -86,16 +86,17 @@ def _component_measurements(snapshot, group, add):
                 group=group, strict=row.get('comparison') == '<', reason=row.get('note', ''))
 
 
-def _step_extrema(response, dc, port_voltages, case_currents, rated_currents):
+def _step_extrema(response, dc, port_voltages, case_currents, rated_currents, *, evidence=None, time=None, excitation_labels=None):
     """Apply each 10↔90% rated load step and shared simultaneous step when modeled."""
     inputs = len(rated_currents)
     extrema = np.full((len(port_voltages), 3), (np.inf, -np.inf, 0.))
     excitations = np.eye(inputs)
     if inputs > 1:
         excitations = np.vstack((excitations, np.ones(inputs)))
-    for active in excitations:
+    for excitation, active in enumerate(excitations):
         pair_lows = np.full(len(port_voltages), np.inf)
         pair_highs = np.full(len(port_voltages), -np.inf)
+        traces = []
         for start, stop in ((.1, .9), (.9, .1)):
             baseline = port_voltages + dc @ (active*(start*rated_currents - case_currents))
             increment = active * (stop-start) * rated_currents
@@ -105,13 +106,27 @@ def _step_extrema(response, dc, port_voltages, case_currents, rated_currents):
             high = np.maximum(np.maximum(trace.max(axis=0), baseline), final)
             pair_lows = np.minimum(pair_lows, low)
             pair_highs = np.maximum(pair_highs, high)
+            if evidence is not None:
+                traces.append(trace)
+        if evidence is not None:
+            label = excitation_labels[excitation] if excitation_labels else (
+                '各路同时' if active.sum() > 1 else f'OUT{int(np.argmax(active))+1}')
+            for index, port in enumerate(evidence):
+                changes = (pair_lows[index] < extrema[index, 0], pair_highs[index] > extrema[index, 1],
+                           not port or pair_highs[index] - pair_lows[index] > extrema[index, 2])
+                if any(changes):
+                    trace = dict(excitation=label, time_s=time, rise_V=traces[0][:, index],
+                                 fall_V=traces[1][:, index])
+                    for key, changed in zip(('voltage_low', 'voltage_high', 'transient'), changes):
+                        if changed:
+                            port[key] = trace
         extrema[:, 0] = np.minimum(extrema[:, 0], pair_lows)
         extrema[:, 1] = np.maximum(extrema[:, 1], pair_highs)
         extrema[:, 2] = np.maximum(extrema[:, 2], pair_highs-pair_lows)
     return [tuple(row) if np.all(np.isfinite(row)) else None for row in extrema]
 
 
-def _transient_extrema(snapshot, rails, context):
+def _transient_extrema(snapshot, rails, context, evidence=None):
     loop = snapshot['res'].get('loop') or {}
     step = loop.get('load_step') or {}
     missing = [None] * len(rails)
@@ -138,14 +153,18 @@ def _transient_extrema(snapshot, rails, context):
         operating_volts = np.asarray([rail.get('V_out') for rail in rails], dtype=float)
         operating_currents = np.asarray([rail.get('I_out') for rail in rails], dtype=float)
         try:
-            _, response, dc = _step_samples(*closed_loop_load_ports(full, ct.ss(models[1]), feedback),
+            time, response, dc = _step_samples(*closed_loop_load_ports(full, ct.ss(models[1]), feedback),
                                             snapshot['op']['f_sw'])
         except (ValueError, np.linalg.LinAlgError) as exc:
             return missing, str(exc)
-        return _step_extrema(response, dc, operating_volts, operating_currents, rated), (
+        return _step_extrema(response, dc, operating_volts, operating_currents, rated, evidence=evidence, time=time), (
             '各路负载分别及同时施加额定电流的 10%↔90% 阶跃。沿用工作点的低频线性模型。')
     if not step.get('available'):
         return missing, step.get('reason') or snapshot.get('loop_error') or '该工况无闭环端口负载模型。'
+    required = ('feedback_output','current_high_A','current_low_A','rise_delta_V',
+                'rise','output_voltage_V','rated_current_A')
+    if any(step.get(key) is None for key in required):
+        return missing, '此记录未保存完整的闭环阶跃波形。'
     index = int(step['feedback_output']) - 1
     delta = step['current_high_A'] - step['current_low_A']
     if not 0 <= index < len(rails) or delta <= 0 or rated[index] <= 0:
@@ -154,7 +173,9 @@ def _transient_extrema(snapshot, rails, context):
     rise = step['rise']
     dc = np.asarray([[(rise['final_voltage_V'] - rise['start_voltage_V'])/delta]])
     missing[index] = _step_extrema(response, dc, np.asarray([step['output_voltage_V']]),
-                                   np.asarray([step['rated_current_A']]), rated[[index]])[0]
+                                   np.asarray([step['rated_current_A']]), rated[[index]],
+                                   evidence=[evidence[index]] if evidence is not None else None,
+                                   time=step.get('time_s'), excitation_labels=[f'OUT{index+1}'])[0]
     return missing, ('10%↔90% 双向额定电流阶跃；沿用当前低频线性模型。' if len(rails) == 1 else
                      '当前低频模型只提供主反馈路的负载动态，其他输出暂无独立端口响应。')
 
@@ -169,12 +190,23 @@ def measurements(snapshot, external_limits, *, context=None):
                             group=group, complete=complete, reason=reason)
 
     _component_measurements(snapshot, 'components', add)
+    results.update(output_measurements(snapshot, external_limits, context=context))
+    return results
+
+
+def output_measurements(snapshot, external_limits, *, context=None, evidence=None):
+    """Steady and paired load-step readings shared by tolerance and final acceptance."""
+    results = {}
+    def add(key, name, unit, direction, value, limit, *, strict=False, complete=True, reason=''):
+        results[key] = dict(id=key, name=name, unit=unit, direction=direction, value=_number(value),
+                            limit=_number(limit), strict=strict, group='external', complete=complete, reason=reason)
+
     op, res = snapshot['op'], snapshot['res']
     rails = op.get('output_ops') or [op]
     outputs = res.get('outputs') or []
     waveform = res.get('wf') or {}
     waves = waveform.get('outputs') or [waveform]
-    transients, transient_scope = _transient_extrema(snapshot, rails, context or {})
+    transients, transient_scope = _transient_extrema(snapshot, rails, context or {}, evidence=evidence)
     polarity = -1. if snapshot['p'].get('topology') == 'BUCK-BOOST' else 1.
     for index, (rail, transient) in enumerate(zip(rails, transients), 1):
         limits = external_limits['outputs'][str(index)]
@@ -192,6 +224,11 @@ def measurements(snapshot, external_limits, *, context=None):
         low, high = voltage, voltage
         if voltage is not None:
             if transient:
+                if evidence is not None:
+                    if voltage <= transient[0]:
+                        evidence[index-1].pop('voltage_low', None)
+                    if voltage >= transient[1]:
+                        evidence[index-1].pop('voltage_high', None)
                 low, high = min(low, transient[0]), max(high, transient[1])
             if ripple_available:
                 low += float(np.min(ripple_trace))

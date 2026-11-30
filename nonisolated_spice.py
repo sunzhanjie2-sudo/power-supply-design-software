@@ -4,7 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
-MODEL_VERSION='GenericBuckBoostPWM-1.3'
+MODEL_VERSION='GenericBuckBoostPWM-1.4'
 
 def project_files(parameters,*,bundle=None):
     from app_resources import resource_path
@@ -12,7 +12,7 @@ def project_files(parameters,*,bundle=None):
     from spice_circuit import CONTROL_KEYS,support_cards
     from nonisolated import profile,preset,effective,slope,is_enabled
     from plants import resolve_controller_type
-    from capacitor_banks import normalize
+    from capacitor_banks import bank, normalize
     p=normalize(parameters);d=profile(p)
     if not is_enabled(p):
         raise ValueError('请先选择并应用 Buck/Boost 控制器参考配置，再重新计算。仿真与主界面必须使用同一物理模型。')
@@ -24,6 +24,8 @@ def project_files(parameters,*,bundle=None):
     if not cases or any(c.get('error') or not c.get('result') for c in cases):raise ValueError('Buck/Boost 两端工况未计算成功')
     if any(not c['result']['op'].get('niso_model') for c in cases):raise ValueError('请先应用 Buck/Boost 控制器参考配置并重新计算，再导出仿真')
     q=effective(cases[0]['p']);op=cases[0]['result']['op'];m=op['niso_model'];buck=q['topology']=='BUCK'
+    boost_esl = (not buck and bool(settings['include_cap_esl']) and
+                 any(value['ESL']>0. for value in bank(q)))
     if q['Rs']<=0:raise ValueError('Buck/Boost 仿真电流保护与测量需要正的采样电阻 Rs')
     vmin=min(c['voltage'] for c in cases);vmax=max(c['voltage'] for c in cases)
     if vmin<d['vmin'] or vmax>d['vmax']:raise ValueError(f'{d["name"]} 输入电压超出本原型范围 {d["vmin"]:g}–{d["vmax"]:g} V')
@@ -90,12 +92,29 @@ def project_files(parameters,*,bundle=None):
     from spice_circuit import extra_capacitor_cards
     support+=extra_capacitor_cards(q,[q],settings)
     # The steady window is measured independently of plotting decimation.
-    analysis=[f'.options threads={int(settings["simulation_threads"])} method=gear reltol=0.003 plotwinsize=300 plotreltol=1e-4',
+    finite_startup = False
+    if settings['niso_edge_model']:
+        from niso_boost_startup_edges import matches
+        finite_startup = matches(q,settings,values)
+    # The finite model resolves the rectifier's milliohm knee during transfer
+    # from Coss. Loose integration can create a sub-nanosecond false peak.
+    precision = 'reltol=0.003 plotwinsize=300 plotreltol=1e-4'
+    if finite_startup and d['id']==1:
+        precision = 'reltol=1e-4 abstol=1e-10 vntol=1e-7 trtol=1 plotwinsize=300 plotreltol=1e-5'
+    elif finite_startup:
+        precision = 'reltol=1e-5 abstol=1e-10 vntol=1e-7 trtol=1 plotwinsize=0'
+    analysis=[f'.options threads={int(settings["simulation_threads"])} method=gear {precision}',
         '.tran 0 {TSTOP} 0 {1/FSW/60}',
         '.save V(input) V(vin_bus) V(sw) V(rect1) V(qsource) V(gate_pin) V(comp_pin) V(drain) V(sense) V(gate) V(comp) V(ramp) V(ss) V(fault) V(duty_mon) I(L1) I(V_D1) V(out1) V(cap1) V(sgnd)',
         '.meas tran fault_max MAX V(fault) FROM 0 TO {TSTOP}',
         '.meas tran switching_period TRIG V(gate,sense) VAL={VG/2} RISE=2 TD={TLOAD-200/FSW} TARG V(gate,sense) VAL={VG/2} RISE=3 TD={TLOAD-200/FSW}',
         '.meas tran frequency_actual PARAM 1/switching_period']
+    if boost_esl:
+        # Isolated observer nodes limit steps only during real fast changes.
+        # They neither load the observed terminals nor alter the controller.
+        analysis[0] = analysis[0].replace('plotwinsize=300 plotreltol=1e-4','plotwinsize=0')
+        analysis += ['Bedge_gate n_gate_raw 0 V=V(gate_pin,sense) tripdv=.10 tripdt=0.1n',
+                     'Bedge_cap n_cap_raw 0 V=V(cap1,sgnd) tripdv=.10 tripdt=0.1n']
     quantities={'duty_avg':('AVG','V(duty_mon)'),'input_voltage':('AVG','V(input)'),
         'primary_rms':('RMS','I(L1)'),'primary_avg':('AVG','I(L1)'),'primary_peak':('MAX','I(L1)'),
         'vcs_peak':('MAX','V(sense)'),'vds_peak':('MAX','V(drain,sense)'),
@@ -117,6 +136,11 @@ def project_files(parameters,*,bundle=None):
     inc.append('.param VM={RAMP_RATIO*(VIN-D_IN_EN*D_IN_VF)}' if d['id']==1 else f'.param VM={_number(q["Vm"])}')
     if vmax!=vmin:inc.append(f'.step param VIN list {vmin:.12g} {vmax:.12g}')
     library=resource_path('resources/spice/GenericFlybackPWM.lib').read_bytes()
+    if boost_esl:
+        from boost_esl import CAP_PARALLEL_RATIO
+        library = library.replace(
+            b'Lser={ESL} Rpar=1e12 m={ACT}',
+            f'Lser={{ESL}} Rpar=1e12 Cpar={{if(ESL>0,{CAP_PARALLEL_RATIO:.12g}*C,0)}} m={{ACT}}'.encode('ascii'))
     extra=resource_path('resources/spice/GenericBuckBoostPWM.lib').read_bytes()
     extra=extra.replace(b'GNISO_CTRL_FULL' if settings['short_mode'] else b'GNISO_CTRL_FAST',b'GNISO_CTRL')
     notes=[d['name']+'：原创可配置行为模型；未包含或验证独立原厂模型。',
@@ -132,10 +156,20 @@ def project_files(parameters,*,bundle=None):
         'Boost 关闭 MOS 后输入仍会经电感、二极管给输出供电；短路保护不等于输入断路。',
         '电感为线性模型，不含饱和和磁芯损耗；电容 ESL 可选；二极管未建反向恢复；单路不适用交叉调整率，报告保留负载阶跃与输入两端对比。']
     notes.append('当前为快速闭环模式：Coss、Cj、等效栅电容关闭，不用于开关尖峰或器件动态损耗验证。' if not settings['niso_edge_model'] else '当前为常数结电容边沿模式，求解较慢；仍未包含电压相关电容与二极管恢复。')
+    if finite_startup:
+        sampling = '保留高精度波形压缩' if d['id']==1 else '保存未压缩样点'
+        notes.append('常数 Coss/Cj 启动采用加严 Gear 积分容差，'+sampling+'。'
+                     '按实际 MOS 沟道、整流导通支路及端子电压核对启动极值和波形。')
+    if boost_esl:
+        notes.append('Boost 有 ESL 的每颗电容显式保留 1 ppm 标称电容的并联求解支路。'
+                     '电容端与栅极用高分辨率原始样点检查。同一通用器件模型用于独立端口计算，'
+                     '板级实际尖峰需匹配真实寄生与器件。')
     if m['inductor'].get('design_enabled') is False:
         notes.append('当前使用外购成品电感：L 和主界面的 DCR 同时用于计算与导出，控制器窗口的自制 DCR 覆盖不生效。用户附加损耗仅进入设计损耗汇总，不伪造对应的 SPICE 磁芯/交流损耗；未验证 L(I)、饱和或温升。')
     hardware=dict(kind='single-inductor',inductor=m['inductor'],L=q['L'],R_dc_p=m['dcr'],windings=[dict(id=1,Ns=0,R_dc=0,role='output-no-transformer')])
     meta=dict(schema='powerdesign-ltspice-1',model_version=MODEL_VERSION,topology=q['topology'],niso=d,
+        boost_esl=boost_esl, boost_finite_startup=finite_startup and not buck,
+        niso_finite_startup=finite_startup,
         mos_transition=dict(kind='generic-continuous-conductance',center_Vg_ratio=.5,half_width_Vg_ratio=.2,
             actual_gate_charge_model=False,switching_loss_validation=False),
         diode_transition=dict(kind='quadratic-continuous-knee',epsilon_V=1e-6,

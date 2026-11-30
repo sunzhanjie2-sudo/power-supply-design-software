@@ -68,6 +68,7 @@ HELP = {
     'simulation_threads': ('test','设置每个 LTspice 工况的求解线程上限。','软件按本机可用逻辑处理器数量安排高低压端点。提高单工况上限会占用并行预算。'),
     'simulation_reuse': ('test','复用同一设计已通过检查的标称仿真，减少重复运行。','电路、计算结果、后处理版本或检查阈值变化会重新运行。FRA、交叉负载和短路测试仍实际执行；报告保留来源时间。'),
     'comparison_tolerance_pct': ('test','给设计计算与实测仿真差异设置提示阈值。','只改变报告判读，不会调整电路参数或强迫结果一致。'),
+    'line_load_enabled': ('test','计算输入端点切换与多路负载重复跳变下的动态表现。','外部负载按其额定比例变化；QR 的内部 VCC 支路随实际芯片耗流变化。'),
     'cycle_tolerance_pct': ('test','判别稳态相邻开关周期是否足够重复。','用于发现大小波或未稳态；超限时报告需复核，而不是把不同周期平均成合格结果。'),
     'fra_enabled': ('test','开启实际开关闭环频率响应测量。','FRA属于仿真试验，不是芯片内部功能；报告可与设计环路对照。'),
     'fra_start_hz': ('test','FRA扫描的最低注入频率。','应低于结束频率；低频点需要更长的收敛与采样时间。'),
@@ -88,7 +89,7 @@ SHORT_LABELS.update(qr_cds_pf='Cds',qr_aux_ratio='Naux/Np',qr_zcd_winding='检�
     qr_off_light_us='轻载Toff',qr_starter_us='启动',qr_vcc_v='VCC',qr_uvlo_on_v='UVon',
     qr_uvlo_off_v='UVoff',qr_vff_v='VFF',qr_cs_clamp_v='CS0',qr_ocp_v='OCP',qr_max_on_us='Tonmax')
 for _key, (_default,_lo,_hi,_label,_unit) in QR_SETTINGS.items():
-    _node=('power' if _key=='qr_cds_pf' else 'sense' if _key.startswith(('qr_zcd','qr_aux')) else 'start' if _key.startswith(('qr_vcc','qr_uvlo')) else 'protect' if _key=='qr_ocp_v' else 'clock')
+    _node=('power' if _key in ('qr_cds_pf','qr_coss_energy_pf') else 'sense' if _key.startswith(('qr_zcd','qr_aux')) else 'start' if _key.startswith(('qr_vcc','qr_uvlo')) else 'protect' if _key=='qr_ocp_v' else 'clock')
     HELP[_key]=(_node,_label+'用于准谐振事件触发控制。','QR 专用参数；不作用于固定频率 PWM。阈值参考 L6565；检测与寄生仍须实测。')
 HELP.update({
     **{k:('power' if k in ('niso_inductor_dcr','niso_edge_model') else 'pwm',v[3],
@@ -213,7 +214,7 @@ def qr_definition():
     overrides={
         'feedback':('外部 SSR 等效补偿与电流命令',['防反管前取样；采用计算器 KP 与零极点','外部参考缓升，不是芯片内置软启动'],['kp','soft_start_ms']),
         'clock':('退磁事件与关断消隐',['ZCD 下降沿置位；无固定频率时钟','COMP 降低时延长关断消隐，可跳谷'],['qr_off_min_us','qr_starter_us']),
-        'start':('VCC 欠压迟滞与启动许可',['13.5 V 启动 / 9.5 V 关断','外部理想 VCC；不模拟辅助供电'],['qr_vcc_v','qr_uvlo_on_v']),
+        'start':('VCC 偏置、欠压迟滞与启动',['启动支路充电，OUT2 可接管运行供电','VCC 跌到关断阈值时停止驱动并复位'],['qr_vcc_mode','qr_uvlo_on_v','qr_uvlo_off_v']),
         'sense':('辅助绕组电压到 ZCD',['所选绕组 → RC / 钳位 → 边沿检测','附加延时用于靠近谷底，须核对波形'],['qr_zcd_winding','qr_zcd_delay_ns']),
         'protect':('异常 CS 关断锁存',['CS 超限关断；VCC 欠压复位','不使用 MP6005 定时打嗝逻辑'],['qr_ocp_v','cs_filter_ns']),
         'pwm':('CS 比较关断与 VFF 限流',['CS×增益 与 COMP 命令比较','COMP 为软件量纲；芯片电压另行换算'],['qr_cs_clamp_v','qr_vff_v']),
@@ -241,8 +242,16 @@ def qr_definition():
                            '消隐随等效芯片 COMP 电压变化，可跳过较早的谷底。'),
         'qr_starter_us':('关断时间超过此值时，可在没有 ZCD 有效边沿的情况下置位。',
                          '仍要求 RUN 有效且 COMP 请求导通。'),
+        'qr_vcc_mode':('选择控制器 VCC 的实际接法。',
+                       '辅助供电模式由母线预充 VCC 电容，随后由 OUT2 接管。OUT2 回原边地。'),
         'qr_vcc_v':('外部理想电源施加在 VCC 节点的电压。',
-                    '决定欠压许可，供电耗尽和辅助绕组回供需独立建模。'),
+                    '仅外部供电模式使用此值。辅助绕组供电时，VCC 由整流、储能和芯片耗流决定。'),
+        'qr_vcc_start_r':('母线到 VCC 的总启动电阻。',
+                          '与 VCC 电容及芯片启动静态电流共同决定预充时间。'),
+        'qr_vcc_aux_r':('第二绕组整流后串到 VCC 的限流电阻。',
+                         '影响接管速度、二极管峰值及 VCC 稳态压降。'),
+        'qr_coss_energy_pf':('用能量等效电容估算谷底残压对应的储能。',
+                             '填写厂家给出的 Co(er)。网表谷底谐振继续使用有效谐振电容。'),
         'qr_uvlo_on_v':('VCC 上升到该阈值后才允许启动。',
                         '与下行关断阈值组成欠压迟滞。'),
         'qr_uvlo_off_v':('VCC 下降低于该阈值后停止驱动并清除异常 CS 锁存。',

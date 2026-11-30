@@ -901,6 +901,7 @@ async function exportReport(format: string) {
     const operation = await post(`/jobs/${job.value.id}/export`, {
       format,
       mos_real_time: mosRealTime.value,
+      ...(['docx', 'xlsx', 'html'].includes(format) ? { power_supply_name: String(projectTitle.value).slice(0, 150) } : {}),
       ...(format==='geometry' && geometrySource?{original_name:geometrySource.name,original_text:geometrySource.text}:{}),
     });
     exportOperation.value = operation.id;
@@ -921,7 +922,7 @@ async function exportReport(format: string) {
       if (state.state === "succeeded") {
         if (generation !== revision.value)
           throw new Error("报告已生成，但参数已变化；请重新计算后导出当前设计");
-        const name = projectTitle.value + (format === 'geometry' ? '_变压器三维建模' : format === 'comparison' ? '_仿真与设计计算对比报告' : format === 'zip' ? '_LTspice闭环' : "_Vinmin-Vinmax");
+        const name = state.result?.download_name || projectTitle.value + (format === 'geometry' ? '_变压器三维建模' : format === 'comparison' ? '_仿真与设计计算对比报告' : format === 'zip' ? '_LTspice闭环' : "_Vinmin-Vinmax");
         download(
           await getBlob(
             `/files/${operation.id}?filename=${encodeURIComponent(name)}`,
@@ -2659,7 +2660,7 @@ onBeforeUnmount(() => {
                 <p v-if="exporting"><span class="spinner" /> {{ exportProgress }} · 已用时 {{ exportElapsed }} s。仿真可能需要较长时间。<button class="button" @click="cancelExport">取消本次导出与仿真</button></p>
                 <div class="report-actions">
                   <button
-                    v-for="format in ['xlsx', 'docx', 'json', ...(['FLYBACK','QR-FLYBACK','ACF-FORWARD','BUCK','BOOST'].includes(spec.topology) && spec.feedback_mode === 'SSR' ? (meta?.native?['zip']:['zip','comparison']) : [])]"
+                    v-for="format in ['xlsx', 'docx', ...(!meta?.native ? ['html'] : []), 'json', ...(['FLYBACK','QR-FLYBACK','ACF-FORWARD','BUCK','BOOST'].includes(spec.topology) && spec.feedback_mode === 'SSR' ? (meta?.native?['zip']:['zip','comparison']) : [])]"
                     class="card report-option"
                     :disabled="dirty || !!exporting || (format === 'zip' && (!['FLYBACK','QR-FLYBACK','ACF-FORWARD','BUCK','BOOST'].includes(spec.topology) || spec.feedback_mode !== 'SSR'))"
                     @click="exportReport(format)"
@@ -2672,7 +2673,7 @@ onBeforeUnmount(() => {
                         ? "Excel 模块对照报告"
                         : format === "docx"
                           ? "Word 完整工程报告"
-                          : format === 'comparison' ? '仿真与设计计算对比报告' : format === 'zip' ? '离线 SPICE 工程（ASC / CIR）' : "JSON 审计快照"
+                          : format === 'html' ? 'HTML 交互设计报告' : format === 'comparison' ? '仿真与设计计算对比报告' : format === 'zip' ? '离线 SPICE 工程（ASC / CIR）' : "JSON 审计快照"
                     }}</strong>
                     <p>
                       {{
@@ -2680,6 +2681,7 @@ onBeforeUnmount(() => {
                           ? "每个模块一个 Sheet，左右对照 Vinmin / Vinmax"
                           : format === "docx"
                             ? "总览对照 + 两端完整核算，保留原生数学公式"
+                            : format === 'html' ? '双击离线查看，支持筛选验收指标和放大波形读点'
                             : format === 'comparison' ? '实际运行 LTspice：逐周期检查、原副边电流、逐路纹波、原生 FRA、交叉负载角点。后台耗时较长，可取消；下载 Word 与工程日志 ZIP。' : format === 'zip' ? '原生可读 ASC / 可配置控制器 / 多绕组 / 双工况 / 保护测试' : "包含版本、曲线来源与计算结果，不是运行时对象"
                       }}
                     </p>

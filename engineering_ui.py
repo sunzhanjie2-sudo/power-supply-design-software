@@ -264,6 +264,8 @@ class EngineeringUI:
             on_apply=self._acceptance_apply,
             on_refresh=self._acceptance_refresh_endpoints,
             on_import_evidence=self._acceptance_import_evidence,
+            on_edit_limits=self._edit_acceptance_limits,
+            on_view_component=self._view_bom_ref,
             get_range_result=self._acceptance_get_range_result,
             get_joint_record=self._acceptance_get_joint_record,
             get_spice_evidence=self._acceptance_get_spice_evidence,
@@ -273,8 +275,17 @@ class EngineeringUI:
     def _refresh_acceptance(self):
         self.acceptance_panel.refresh()
 
-    def _current_spec(self):
-        p = self.get_params()
+    def _edit_acceptance_limits(self, index):
+        panel = self._tolerance_panel
+        if panel.running:
+            self.acceptance_panel.message.set('容差分析运行中，结束后可修改输出规格。')
+            return
+        panel._render_limits(self._current_spec())
+        panel.limit_tree.selection_set(str(index))
+        panel.edit_limits(on_applied=self._refresh_acceptance)
+
+    def _current_spec(self, *, check_curve_sources=True):
+        p = self.get_params(check_curve_sources=check_curve_sources)
         p.update(self._rcd_parameters())
         if hasattr(self, '_winding_config'):
             winding = self._winding_config().get('winding_config') or {}

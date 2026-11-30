@@ -75,7 +75,8 @@ def excitation_ramps(switching, controller):
     return dict(result,available=True,peak_A=max(seg['peak_A'] for seg in result['segments']))
 
 
-def cycle_current_statistics(raw, quality, output_count, *, current_observation=None):
+def cycle_current_statistics(raw, quality, output_count, *, current_observation=None, vendor_models=None,
+                             white_box_probes=()):
     """Unfiltered current evidence on complete observed gate periods.
 
     Adaptive RAW samples describe piecewise-linear waveforms. Integrate their
@@ -127,29 +128,57 @@ def cycle_current_statistics(raw, quality, output_count, *, current_observation=
         return y
     primary=add('i(lp)','原边绕组 LP','winding',('v(vin_bus)','v(drain)'),keys=('primary_avg','primary_rms','primary_peak'))
     observation=current_observation or {}
-    add('i(xq1:smain)','Q1 沟道 D→S','conduction',('v(drain)','v(sense)'),
-        ('switch_avg','switch_rms','switch_peak'),
-        direction_scale=observation.get('mos_channel_direction_scale'),
-        direction_note=observation.get('mos_channel_direction_note'))
-    add('i(xq1:coss)','Q1 Coss 位移电流','displacement',('v(drain)','v(sense)'))
-    add('i(xq1:xbody:dmain)','Q1 体二极管导通','conduction',('v(sense)','v(drain)'))
-    add('i(xq1:cgate)','Q1 栅电容电流','gate')
+    vendors=vendor_models or {}
+    if 'Q1' in vendors:
+        add('i(xq1:vprobe)','Q1 漏极端子 D→S','terminal',('v(drain)','v(sense)'),
+            direction_note='原厂模型封装漏极端子总电流')
+    else:
+        add('i(xq1:smain)','Q1 沟道 D→S','conduction',('v(drain)','v(sense)'),
+            ('switch_avg','switch_rms','switch_peak'),
+            direction_scale=observation.get('mos_channel_direction_scale'),
+            direction_note=observation.get('mos_channel_direction_note'))
+        add('i(xq1:coss)','Q1 Coss 位移电流','displacement',('v(drain)','v(sense)'))
+        add('i(xq1:xbody:dmain)','Q1 体二极管导通','conduction',('v(sense)','v(drain)'))
+        add('i(xq1:cgate)','Q1 栅电容电流','gate')
     add('i(rs1)','采样电阻总电流','sense_total')
     add('i(xd_sn1:dmain)','RCD 钳位二极管导通','clamp')
     add('i(xd_sn1:cj)','RCD 二极管 Cj 位移电流','displacement')
     add('i(c_par_p)','原边绕组电容位移电流','displacement')
     add('i(r_par_q1)','Q1 外接 RC 支路','snubber')
+    if 'i(v_vcc_rect)' in getattr(raw,'names',{}):
+        add('i(v_vcc_rect)','OUT2 整流进入 VCC 储能电容','bias',keys=('vcc_rectifier_mean',))
+        add('i(v_vcc_feed)','OUT2 储能电容向 VCC 净供流','bias',keys=('vcc_demand_mean',))
     outputs=[]
     for n in range(1,output_count+1):
         add(f'i(ls{n})',f'OUT{n} 绕组 LS{n}','winding',('v(sgnd)',f'v(rect{n})'),keys=(f'out{n}_winding_avg',f'out{n}_winding_rms',f'out{n}_winding_peak'))
-        add(f'i(xd_o{n}:dmain)',f'OUT{n} 整流管导通','conduction',(f'v(rect{n})',f'v(cap{n})'),
-            (f'out{n}_rectifier_avg',f'out{n}_rectifier_rms',f'out{n}_rectifier_peak'))
-        add(f'i(xd_o{n}:cj)',f'OUT{n} 整流管 Cj 位移电流','displacement',(f'v(rect{n})',f'v(cap{n})'))
+        if f'D_O{n}' in vendors:
+            add(f'i(xd_o{n}:vprobe)',f'OUT{n} 整流管端子 A→K','terminal',(f'v(rect{n})',f'v(cap{n})'))
+        else:
+            add(f'i(xd_o{n}:dmain)',f'OUT{n} 整流管导通','conduction',(f'v(rect{n})',f'v(cap{n})'),
+                (f'out{n}_rectifier_avg',f'out{n}_rectifier_rms',f'out{n}_rectifier_peak'))
+            add(f'i(xd_o{n}:cj)',f'OUT{n} 整流管 Cj 位移电流','displacement',(f'v(rect{n})',f'v(cap{n})'))
         add(f'i(c_par_s{n})',f'OUT{n} 绕组电容位移电流','displacement')
         add(f'i(r_par_d{n})',f'OUT{n} 整流 RC 支路','snubber')
         vo,sg=trace(f'v(out{n})'),trace('v(sgnd)')
-        outputs.append(dict(id=n,mean_voltage_V=(float(np.sum(dt*((vo-sg)[:-1]+(vo-sg)[1:])/2)/span)
-            if vo is not None and sg is not None else None)))
+        output = dict(id=n,mean_voltage_V=(float(np.sum(dt*((vo-sg)[:-1]+(vo-sg)[1:])/2)/span)
+            if vo is not None and sg is not None else None))
+        branches = [p for p in white_box_probes if p.get('kind')=='capacitor' and p.get('positive')==f'cap{n}']
+        cap_terminal = trace(f'v(cap{n})') if branches else None
+        if cap_terminal is not None and sg is not None and all(
+                (probe.get('storage_model') or {}).get('ESL')==0. for probe in branches):
+            endpoint_charge = integrated_charge = 0.
+            for branch in branches:
+                current = trace(branch['trace'])
+                if current is None:
+                    break
+                values = branch['storage_model']
+                dielectric = cap_terminal-sg-values['ESR']*current
+                endpoint_charge += values['C']*(dielectric[-1]-dielectric[0])
+                integrated_charge += float(np.dot(dt,(current[:-1]+current[1:])*.5))
+            else:
+                output['storage_charge'] = dict(capacitors=len(branches),endpoint_C=float(endpoint_charge),
+                    integrated_C=integrated_charge,sampling_residual_C=integrated_charge-float(endpoint_charge))
+        outputs.append(output)
     return dict(available=primary is not None,start_s=start,end_s=end,periods=len(cycles),
         frequency_hz=len(cycles)/span,measurements=measurements,signals=signals,outputs=outputs,
         scope='完整实际门极周期；原始自适应采样分段线性积分，保留全部峰值和负电流。绕组、沟道导通和电容位移电流分别统计；电容支路有功可正可负。')
@@ -163,6 +192,7 @@ def charge_balance(audit, case, relative_limit=.01, absolute_limit_A=1e-6):
     Parallel parasitic capacitors carry zero mean current in periodic state.
     """
     result=case['result'];ops=[o['op'] for o in result.get('outputs') or []] or [result['op']]
+    from qr_bias import internal_port
     rows=[]
     for voltage,op in zip(audit.get('outputs') or [],ops):
         n=voltage['id'];v=voltage['mean_voltage_V'];r=op.get('R')
@@ -171,9 +201,31 @@ def charge_balance(audit, case, relative_limit=.01, absolute_limit_A=1e-6):
         load=v/r if valid else None
         residual=current-load if valid else None
         limit=max(absolute_limit_A,abs(load)*relative_limit) if valid else None
-        rows.append(dict(id=n,winding_mean_A=current,load_mean_A=load,charging_mean_A=residual,
+        row = dict(id=n,winding_mean_A=current,load_mean_A=load,charging_mean_A=residual,
             limit_A=limit,relative_percent=100*abs(residual)/max(abs(load),absolute_limit_A) if valid else None,
-            passed=bool(valid and abs(residual)<=limit)))
+            passed=bool(valid and abs(residual)<=limit))
+        if internal_port(case.get('p',{}),n):
+            current=audit['measurements'].get('vcc_rectifier_mean')
+            load=audit['measurements'].get('vcc_demand_mean')
+            valid=current is not None and load is not None
+            residual=current-load if valid else None
+            limit=max(absolute_limit_A,abs(load)*relative_limit) if valid else None
+            row.update(winding_mean_A=current,load_mean_A=load,charging_mean_A=residual,limit_A=limit,
+                relative_percent=100*abs(residual)/max(abs(load),absolute_limit_A) if valid else None,
+                passed=bool(valid and abs(residual)<=limit),measurement='OUT2 整流与 VCC 储能节点的净供流')
+        if storage := voltage.get('storage_charge'):
+            elapsed = audit['end_s']-audit['start_s']
+            base_charge = max(absolute_limit_A,abs(row['load_mean_A'] or 0.))*elapsed
+            row['storage_charge'] = dict(storage,endpoint_percent=storage['endpoint_C']/base_charge*100)
+            if internal_port(case.get('p',{}),n) and valid:
+                # For the reservoir's small residual, subtracting two
+                # downsampled mA currents is sensitive to narrow charge pulses.
+                # C*delta(Vdielectric) is the net charge over the same full cycles.
+                charging=storage['endpoint_C']/elapsed
+                row.update(terminal_current_residual_A=row['charging_mean_A'],
+                    charging_mean_A=charging,relative_percent=100*abs(charging)/max(abs(row['load_mean_A']),absolute_limit_A),
+                    passed=abs(charging)<=limit,measurement='同周期开关相位的 VCC 电容储能变化')
+        rows.append(row)
     passed=len(rows)==len(ops) and all(r['passed'] for r in rows)
     return dict(passed=passed,rows=rows,relative_limit_percent=relative_limit*100,absolute_limit_A=absolute_limit_A,
                 reason='逐路周期电荷平衡通过' if passed else '输出电容仍有净充放电或缺少电荷证据，电流稳态对比待完成')
@@ -308,3 +360,34 @@ def cycle_quality(raw,frequency,start,end,gate_voltage=10,cycles=64,tolerance_pc
         frequency_max_hz=float(max(freq)),turnon_vds_mean_v=observed_mean('turnon_vds_v'),
         valley_vds_mean_v=observed_mean('valley_vds_v'),valley_window='off_tail_gate_low',
         note='QR 周期取实际门极上升沿；变频或跳谷并不直接等于环路不稳定。')
+
+
+def turn_on_energy_comparison(switch, periodicity):
+    """Evaluate the same capacitor-energy approximation at measured gate timing."""
+    estimate=switch.get('qr_turn_on')
+    if not estimate:
+        return None
+    cycles=[row for row in periodicity.get('cycles', ()) if row.get('turnon_vds_v') is not None]
+    observed={}
+    if cycles:
+        voltages=np.array([row['turnon_vds_v'] for row in cycles])
+        energies=.5*estimate['capacitance_F']*np.maximum(voltages,0.)**2
+        observed=dict(voltage_V=float(np.mean(voltages)), energy_J=float(np.mean(energies)),
+                      power_W=float(energies.sum()/sum(row['period_s'] for row in cycles)))
+    return dict(source=estimate['source'], capacitance_F=estimate['capacitance_F'], cycles=len(cycles),
+                design=dict(voltage_V=estimate['valley_V'],energy_J=estimate['energy_J'],
+                            power_W=switch['P_coss']), observation=observed)
+
+
+def turn_on_energy_rows(comparison):
+    for label,key,scale in (('开通前漏源电压 / V','voltage_V',1.),
+                            ('单周期剩余电容能量 / μJ','energy_J',1e6),
+                            ('剩余电容能量折合功率 / W','power_W',1.)):
+        measured=comparison['observation'].get(key)
+        yield label,comparison['design'][key]*scale,measured*scale if measured is not None else None
+
+
+def turn_on_energy_note(comparison):
+    return (f"同用 {comparison['source']}（{comparison['capacitance_F']*1e12:.4g} pF）。"
+            f"波形侧取 {comparison['cycles']} 个有效周期门极阈值前 50 ns 的 VDS，以 E＝½CV² 逐周期估算。"
+            'C 为能量等效电容，V 为开通前漏源电压，E 为单周期储能。芯片耗散还需用器件模型或台架功率核对。')

@@ -8,6 +8,7 @@ import copy
 import math
 
 ISOLATED = ('FLYBACK', 'QR-FLYBACK', 'ACF-FORWARD')
+STRESS_FIELDS = ('switching_stress', 'vendor_models')
 FIELDS = {
     'coss': ('Q1 有效输出电容，0=沿用器件 Coss', 'pF', 1e12, 0.),
     'coss_aux': ('Q2 有效输出电容，0=沿用器件 Coss', 'pF', 1e12, 0.),
@@ -33,12 +34,21 @@ NOTE = ('寄生参数均为工作电压附近的集中等效值。独立二极�
         '反激局部振铃估算不替代多绕组完整瞬态，平均工作点和低频环路沿用原模型。')
 
 
-def normalize(raw=None):
+def normalize(raw=None, *, expand_legacy=False):
     if raw is None: raw = {}
     if not isinstance(raw, dict): raise ValueError('parasitic_config 必须为字典')
-    allowed = set(FIELDS) | {'mode', 'rails'}
-    unknown = set(raw)-allowed
+    legacy_fields = set(FIELDS) | {'mode', 'rails'}
+    unknown = set(raw) - legacy_fields - set(STRESS_FIELDS)
     if unknown: raise ValueError('未知寄生参数：'+', '.join(sorted(unknown)))
+    stress_fields = {}
+    if 'switching_stress' in raw:
+        from switching_stress import normalize as normalize_stress
+        stress_fields['switching_stress'] = normalize_stress(raw['switching_stress'])
+    if 'vendor_models' in raw:
+        from vendor_spice_models import normalize_models
+        stress_fields['vendor_models'] = normalize_models(raw['vendor_models'])
+    if stress_fields and not expand_legacy and not legacy_fields.intersection(raw):
+        return stress_fields
     result = {'mode': raw.get('mode', 'fast')}
     if result['mode'] not in ('fast', 'transient'): raise ValueError('寄生计算模式必须为 fast 或 transient')
     def number(value, name):
@@ -59,12 +69,12 @@ def normalize(raw=None):
         if entry.get('snub_c',0)>0 and entry.get('snub_r',10)<=0: raise ValueError(ref+' 吸收电阻必须大于 0')
         result['rails'][ref] = entry
     if result['snub_c_primary']>0 and result['snub_r_primary']<=0: raise ValueError('Q1 吸收电阻必须大于 0')
-    return result
+    return dict(result, **stress_fields)
 
 
 def resolved(p, count=1):
     raw = p.get('parasitic_config') or {}
-    cfg = normalize(raw)
+    cfg = normalize(raw, expand_legacy=True)
     # Explicit settings win. Legacy settings are migrated only at this boundary.
     old = p.get('spice_config') or {}
     if 'cj_default' not in raw: cfg['cj_default'] = float(old.get('diode_cj_pf',20))*1e-12
@@ -85,7 +95,8 @@ def effective_parameters(p):
     if p['topology'] not in ISOLATED: return p
     cfg = resolved(p, len(p.get('outputs') or [None]))
     # No implicit legacy migration changes fast-mode calculations.
-    if not p.get('parasitic_config'): return p
+    raw = p.get('parasitic_config') or {}
+    if not set(raw).difference(STRESS_FIELDS): return p
     return dict(p, Coss=cfg['coss'], Coss_aux=cfg['coss_aux'])
 
 

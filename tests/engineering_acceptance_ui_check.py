@@ -98,7 +98,8 @@ class AcceptanceUIChecks(unittest.TestCase):
         _, top, _, height = components.bbox(component_rows[8])
         self.assertLessEqual(top + height, components.winfo_height())
         self.assertEqual(performance.get_children(),
-                         tuple(f'out{index}_ripple' for index in range(1, 7)) + ('phase_margin', 'eta'))
+                         tuple(f'out{index}_{kind}' for index in range(1, 7) for kind in
+                               ('voltage_low','voltage_high','ripple','transient')) + ('phase_margin', 'eta'))
         self.assertEqual(performance.yview(), (0., 1.))
 
         canvas = panel.scroll.canvas
@@ -191,16 +192,17 @@ class AcceptanceUIChecks(unittest.TestCase):
         self.assertEqual(imports, [True])
 
     def test_case_limit_detail_uses_each_endpoint(self):
-        self.bundle['cases'][0]['checks'].append(dict(id='ripple', limit=.09))
-        self.bundle['cases'][1]['checks'].append(dict(id='ripple', limit=.07))
+        for case, limit in zip(self.bundle['cases'], (60.,50.)):
+            case['checks'].append(dict(id='bom_D1_voltage', value=58., limit=limit))
         self.panel.refresh()
-        tree = self.select('out1_ripple')
-        self.assertEqual(tree.set('out1_ripple', 'target'), '按工况')
-        self.assertEqual(tree.set('out1_ripple', 'Vinmin_state'), '满足')
-        self.assertEqual(tree.set('out1_ripple', 'Vinmax_state'), '超限')
+        tree = self.select('bom_D1_voltage')
+        self.assertEqual(tree.set('bom_D1_voltage', 'target'), '按工况')
+        self.assertEqual(tree.set('bom_D1_voltage', 'Vinmin_state'), '满足')
+        self.assertEqual(tree.set('bom_D1_voltage', 'Vinmax_state'), '超限')
         self.panel.open_evidence()
-        self.assertIn('≤ 0.09', self.panel.case_detail['Vinmin'].cget('text'))
-        self.assertIn('≤ 0.07', self.panel.case_detail['Vinmax'].cget('text'))
+        self.assertEqual(self.panel.evidence_tabs.index('current'), 1)
+        self.assertIn('≤ 60', self.panel.case_detail['Vinmin'].cget('text'))
+        self.assertIn('≤ 50', self.panel.case_detail['Vinmax'].cget('text'))
 
     def test_evidence_draft_survives_data_refresh_but_input_changes_require_reentry(self):
         self.select('phase_margin')

@@ -2,7 +2,7 @@
 * NOT a manufacturer silicon model. External ideal SSR compensation/reference SS.
 * COMP/RAMP are in the calculator amplified-CS domain; chip COMP is reconstructed
 * internally: 2.5+3*COMP/(A_CS*CS0). FSW is not a clock in this model.
-.subckt GQR_CTRL FB CS EN VCC GATE COMP RAMP SS FAULT COM ZCD params: A_CS=11 CS0=1.4 VFF=0 VSET=60 TSS=20m TYPE=3 KP=100 FZ1=1k FP1=100k FZ2=10k FP2=500k RDRV=3 VG=10 UVON=13.5 UVOFF=9.5 TLEB=50n TONMIN=100n TPROP=200n CS_TAU=200n ZARM=2.1 ZTRIG=1.6 ZDELAY=0 TOFFMIN=3.5u TOFFLIGHT=18u TSTART=400u OCP=2 TONMAX=100u
+.subckt GQR_CTRL FB CS EN VCC GATE COMP RAMP SS FAULT COM ZCD params: A_CS=11 CS0=1.4 VFF=0 VSET=60 TSS=20m TYPE=3 KP=100 FZ1=1k FP1=100k FZ2=10k FP2=500k RDRV=3 VG=10 UVON=13.5 UVOFF=9.5 TLEB=50n TONMIN=100n TPROP=200n CS_TAU=200n ZARM=2.1 ZTRIG=1.6 ZDELAY=0 TOFFMIN=3.5u TOFFLIGHT=18u TSTART=400u OCP=2 TONMAX=100u AUXVCC=0 VCC_I_START=45u VCC_I_RUN=1.6m VCC_ZENER=18.5 VCC_RZ=20 VCC_GD_DROP=.7
 Auvlo VCC COM COM COM COM COM uv COM SCHMITT Vt={(UVON+UVOFF)/2} Vh={(UVON-UVOFF)/2} Vhigh=1 Vlow=0 Td=10n Trise=10n Tfall=10n
 Bactive active COM V=if((V(uv,COM)>.5)&(V(EN,COM)>.5)&(V(FAULT,COM)<.5),1,0)
 Bss SS COM V=limit(idt(1/{TSS},0,V(active,COM)<.5),0,1)
@@ -28,9 +28,13 @@ Afault trip clear COM COM COM COM FAULT COM SRFLOP Vhigh=1 Vlow=0 Td=20n Trise=5
 Breset reset COM V=if((V(active,COM)<.5)|((V(q,COM)>.5)&((V(onage,COM)>{TONMAX})|((V(onage,COM)>{max(TLEB,TONMIN)})&(V(RAMP,COM)>=V(COMP,COM))))),1,0)
 Bset set COM V=if((V(active,COM)>.5)&(V(q,COM)<.5)&(V(reset,COM)<.5)&(V(COMP,COM)>.001)&((V(offage,COM)>{TSTART})|((V(offage,COM)>V(blank_time,COM))&(V(armed,COM)>.5)&(V(edge,COM)>.5))),1,0)
 Alatch set reset COM COM COM COM q COM SRFLOP Vhigh=1 Vlow=0 Td={TPROP} Trise=5n Tfall=5n
-Bdrive drive COM V=if(V(active,COM)>.5,{VG}*V(q,COM),0)
+Bdrive drive COM V=if(V(active,COM)>.5,if({AUXVCC},limit(V(VCC,COM)-{VCC_GD_DROP},0,{VG}),{VG})*V(q,COM),0)
 Rdriver drive GATE {RDRV}
 Rgate GATE COM 1e9
+* Draw quiescent, charge and clamp currents from the actual bias reservoir.
+Bvccquiet VCC COM I={AUXVCC}*if(V(uv,COM)>.5,{VCC_I_RUN},{VCC_I_START})*limit(V(VCC,COM)/.5,0,1)
+Bvccdrive VCC COM I={AUXVCC}*if(V(drive,COM)>.1,max(V(drive,GATE)/{RDRV},0),0)
+Bvccclamp VCC COM I={AUXVCC}*max(0,(V(VCC,COM)-{VCC_ZENER})/{VCC_RZ})
 .ends GQR_CTRL
 
 * Unloaded auxiliary-winding voltage replica with explicit RC and pin clamps.

@@ -8,7 +8,7 @@ from pathlib import Path
 from capacitor_banks import bank
 
 
-MODEL_VERSION = 'GenericLLCSwitched-1.0'
+MODEL_VERSION = 'GenericLLCSwitched-1.1'
 MODEL_SCOPE = (
     '全桥整流、隔离理想匝比和独立励磁支路。每个半周期由两颗整流二极管导通。',
     '桥臂采用平滑受控电阻、等效栅极充放电、体二极管和等效 Coss。整流 Cj 可选。开通尖峰用于比较趋势，器件反向恢复、非线性电荷及布局寄生应结合器件模型复核。',
@@ -190,7 +190,10 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
     gate_tau=max(3e-9,float(p.get('Qg',30e-9))*4.7/max(1.,float(p.get('Vgs',10.))))
     from llc_settings import SOURCE_RESISTANCE as bus_r, SOURCE_INDUCTANCE as bus_l
     threads=min(8,max(1,int((p.get('spice_config') or {}).get('simulation_threads',2))))
-    method = 'gear' if bridge=='full' else 'trap'
+    # Trapezoidal integration rings in the small film branches of the half
+    # bridge even when the maximum step is reduced. The Gear result converges
+    # under step refinement at the same circuit parameters.
+    method = 'gear'
     fhi=p['llc_fmax']; flo=p['llc_fmin']
     threshold_margin=max(abs(seed),p['llc_hhc_ramp']/(2*flo),.1)*4
     vbias = (p['V_in']-din)*.5 if bridge == 'half' else 0.
@@ -302,13 +305,14 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
                 llc_kp=kp,llc_ki=ki,V_in=p['V_in'], V_out=p['V_out'], P_out=p['P_out'])
     netlist = 'LLC switching verification\n.include llc_stage.inc\n.end\n'
     guide = '打开 LLC.asc 可在 LTspice 中执行本工况。\n\n'+'\n'.join('- '+x for x in MODEL_SCOPE)+'\n'
-    return {
+    from spice_schematic_analysis import expose_analysis
+    return expose_analysis({
         'Flyback.cir': netlist.encode('ascii'),
         'LLC.asc': _asc(bridge,control).encode('ascii'),
         'llc_stage.inc': ('\n'.join(lines)+'\n').encode('ascii'),
         'manifest.json': (json.dumps(meta,ensure_ascii=False,indent=2)+'\n').encode('utf-8'),
         'README.md': guide.encode('utf-8'),
-    }
+    }, schematic='LLC.asc', include='llc_stage.inc')
 
 
 def write_project(directory, p, op, **options):
@@ -319,6 +323,27 @@ def write_project(directory, p, op, **options):
         (directory/name).write_bytes(data)
     return dict(cir=directory/'Flyback.cir',asc=directory/'LLC.asc',files=files,
                 manifest=json.loads(files['manifest.json']))
+
+
+def _modeled_gate_waveforms(model):
+    """Use the modeled positive gate turn-on as the phase origin, as in RAW."""
+    import numpy as np
+
+    time = np.asarray(model['time_s'])
+    gate_on = np.flatnonzero(np.asarray(model['gate_state']) > 0)
+    if not gate_on.size:
+        return []
+    period = 1/model['frequency_Hz']
+    # The periodic tank state starts at the previous gate turn-off, before
+    # dead time. Move the entire waveform by that one physical event, with
+    # no individual signal phase fitting.
+    phase = np.linspace(0.,period,len(time))
+    sample = phase + time[gate_on[0]]
+    return [(label,phase,np.interp(sample,time,model[key],period=period),probe,None)
+            for label,key,probe in (
+                ('谐振电感电流','i_res_A','i(lr)'), ('励磁电流','i_mag_A','i(lm)'),
+                ('谐振电容电压','v_cr_V','v(vcr)'), ('整流汇流电流','i_rect_A','i(vrect)'),
+                ('输出端口纹波','v_out_V','v(out)'))]
 
 
 def measure_raw(raw_path, p, op, *, load_step=False, fra_hz=None):
@@ -412,6 +437,7 @@ def measure_raw(raw_path, p, op, *, load_step=False, fra_hz=None):
         fault_active = float(np.max(raw.trace('v(fault)')))>.5
         settled= abs(mean_first-mean_last)<max(.002*p['V_out'],1e-3) and frequency_spread<.06
         result.update(frequency_Hz=f, V_out_V=out_mean,ripple_Vpp=out_pp,
+                    output_min_V=float(np.min(v)), output_max_V=float(np.max(v)),
                     I_res_rms_A=rms('i(lr)'),I_res_peak_A=peak('i(lr)'),
                     V_cr_peak_V=peak('v(vcr)'), I_mag_rms_A=rms('i(lm)'),
                     I_rect_rms_A=rms('i(vrect)'),I_rect_peak_A=peak('i(vrect)'),
@@ -441,6 +467,14 @@ def measure_raw(raw_path, p, op, *, load_step=False, fra_hz=None):
         evidence_start=float(t[rises[-5]])
         evidence_end=float(ts[-1])
         result['steady']=raw.plot_samples(signal_map,evidence_start,evidence_end,bins=240)
+        if result['ready'] and result['no_gate_overlap']:
+            from spice_accuracy import cycle_trends
+            edges = rises[-6:]
+            gate_time = t[edges-1]+(.5-gp[edges-1])*(t[edges]-t[edges-1])/(gp[edges]-gp[edges-1])
+            model = op.get('llc',op)
+            channels = _modeled_gate_waveforms(model)
+            result['waveform_trends'] = cycle_trends(raw,list(zip(gate_time[:-1],gate_time[1:])),
+                                                       channels,1/model['frequency_Hz'])
         stress_probes = ([probe for pair in switch_probes for probe in pair[:2]] +
                          [f'v(vr{i})' for i in range(1,5)] + [f'i(dr{i})' for i in range(1,5)] +
                          cap_probes['input']+cap_probes['output'])

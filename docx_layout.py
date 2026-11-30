@@ -157,7 +157,7 @@ def finalize_book_report(doc, *, nested_chapters_under=None):
                 before = Paragraph(block, doc)
                 break
     directory = before.insert_paragraph_before('目录', 'Report Contents Title')
-    directory.paragraph_format.page_break_before = len(chapters) >= 5
+    directory.paragraph_format.page_break_before = len(chapters) >= 5 and not getattr(doc,'_compact_design_tables',False)
     sec = doc.sections[0]
     width = sec.page_width - sec.left_margin - sec.right_margin - Mm(2)
     for title, anchor, nested in links:
@@ -316,7 +316,8 @@ def table(doc, headers, rows, widths=None, math_columns=(), *, column_groups=())
                    else ('F3F6FA' if pcs and i%2 else 'FFFFFF'))
             cp.append(sh)
             margins = OxmlElement('w:tcMar')
-            for edge,amount in [('top',65),('bottom',65),('left',90),('right',90)]:
+            vertical = 40 if getattr(doc,'_compact_design_tables',False) else 65
+            for edge,amount in [('top',vertical),('bottom',vertical),('left',90),('right',90)]:
                 e=OxmlElement('w:'+edge); e.set(qn('w:w'),str(amount)); e.set(qn('w:type'),'dxa'); margins.append(e)
             cp.append(margins)
             p = cell.paragraphs[0]
@@ -371,6 +372,17 @@ def figure(doc, blob, caption, width=7.1):
         alt[0].set('descr',caption)
     p = doc.add_paragraph(caption,'Caption')
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+
+
+def transformer_figure(doc, picture, label, *, width=6.2):
+    """Add a static structural view and retain any geometry limitations."""
+    from base64 import b64decode
+
+    if picture['image_png']:
+        figure(doc, b64decode(picture['image_png']), label + '  ' + picture['caption'], width=width)
+    for note in picture.get('notes', []):
+        paragraph(doc, note, True)
+    return int(bool(picture['image_png']))
 
 
 def figure_pair(doc,left,right,caption):

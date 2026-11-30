@@ -32,6 +32,11 @@ def prepare_line_load(files, rails, voltages, settings, frequency, *, input_hold
     measures = []
     schedule = []
     for index, rail in enumerate(rails, 1):
+        if index==2 and re.search(r'(?im)^V_VCC_FEED ',stage):
+            probes.append('V(out2)')
+            for suffix,operation in [('min','MIN'),('max','MAX')]:
+                measures.append(f'.meas TRAN port2_{suffix} {operation} V(out2) FROM {start:.12g} TO {stop:.12g}')
+            continue
         power = float(rail['P_out'])
         lower, upper, _ = load_fractions(rail,settings) if power else (0.,0.,'')
         dwell = .009 + .001*index
@@ -77,7 +82,9 @@ def run_line_load(files, rails, voltages, settings, frequency, folder, execute, 
         result['elapsed_s'] = execute(folder,settings['cross_timeout_s'])
         values, _, errors, _ = read_log(folder/'Flyback.log')
         has_fault = bool(re.search(rb'(?im)^\.meas\s+tran\s+fault_max\b',prepared['analysis.inc']))
-        required = ['line_low','line_high','line_end'] + (['fault_max'] if has_fault else []) + [f'{prefix}{index}_{suffix}' for prefix in ('port','patt') for index in range(1,len(rails)+1) for suffix in ('min','max')]
+        required = ['line_low','line_high','line_end'] + (['fault_max'] if has_fault else [])
+        required += [f'port{index}_{suffix}' for index in range(1,len(rails)+1) for suffix in ('min','max')]
+        required += [f'patt{row["rail"]}_{suffix}' for row in result['schedule'] for suffix in ('min','max')]
         if errors or not all(math.isfinite(values.get(key,float('nan'))) for key in required):
             raise ValueError('；'.join(errors[:2]) or '缺少完整观察窗口的测量值')
         finish = partial_transient_time(folder/'Flyback.raw')
@@ -103,11 +110,12 @@ def run_line_load(files, rails, voltages, settings, frequency, folder, execute, 
                 reference = 'v(sgnd)' if 'v(sgnd)' in raw.names else None
                 signals = {'input_V':('v(input)',None)}
                 signals.update({f'out{i}':(f'v(out{i})',reference) for i in range(1,len(rails)+1)})
-                signals.update({f'load{i}':(f'v(lpatt{i})',None) for i in range(1,len(rails)+1)})
+                signals.update({f'load{i}':(f'v(lpatt{i})',None) for i in range(1,len(rails)+1)
+                                if f'v(lpatt{i})' in raw.names})
                 plot = raw.plot_samples(signals,start,finish,markers=[first_edge,first_edge+1e-6,second_edge,second_edge+1e-6])
                 result['waveform'] = dict(time=plot['time'],input_V=plot['input_V'],
                     ports={str(i):plot[f'out{i}'] for i in range(1,len(rails)+1)},
-                    load_fraction={str(i):plot[f'load{i}'] for i in range(1,len(rails)+1)})
+                    load_fraction={str(i):plot[f'load{i}'] for i in range(1,len(rails)+1) if f'load{i}' in plot})
             finally:
                 raw.close()
         except (KeyError, ValueError, OSError) as exc:

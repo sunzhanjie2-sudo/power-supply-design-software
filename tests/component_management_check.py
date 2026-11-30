@@ -58,6 +58,17 @@ class ComponentChecks(unittest.TestCase):
         self.assertEqual(a['bom_Q1_peak']['state'],'undefined')
         self.assertEqual(a['bom_D1_voltage']['state'],'undefined')
 
+    def test_independent_rectifier_crest_sets_voltage_derating_basis(self):
+        from component_management import stress_map
+
+        result = copy.deepcopy(self.res)
+        base = stress_map(self.p,result)[('D1','voltage')][0]
+        prediction = dict(ref='D_O1',peak_V=base+20.,status='estimated')
+        result['op']['switching_stress'] = dict(rows=[prediction])
+        self.assertEqual(stress_map(self.p,result)[('D1','voltage')][0],base+20.)
+        prediction['status'] = 'conditional_recovery'
+        self.assertEqual(stress_map(self.p,result)[('D1','voltage')][0],base)
+
     def test_no_fabricated_identity_or_default_ratings(self):
         # Shipped examples now deliberately carry real part identities.  This
         # test owns an explicitly unknown metadata fixture instead of assuming

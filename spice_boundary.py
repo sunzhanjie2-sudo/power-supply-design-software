@@ -73,7 +73,8 @@ def prepare_load_deck(files, definition, *, cot=False, slew_s=1e-6):
     return result
 
 
-def run_load_transient(files, case, settings, folder, execute, *, cot=False, frequency_hz=None):
+def run_load_transient(files, case, settings, folder, execute, *, cot=False, frequency_hz=None,
+                       cancelled=lambda:False, progress=None):
     from calculation_scheduler import CalculationCancelled
     from spice_runtime import TransientRaw, read_log
     from spice_studies import write_study
@@ -84,6 +85,9 @@ def run_load_transient(files, case, settings, folder, execute, *, cot=False, fre
     slew = max(float(config.get('load_rise_s', 1e-6)),1e-9)
     definition.update(slew_s=slew, load_model='恒流' if config.get('load_mode')=='current' else '恒阻',
                       other_outputs='其余输出保持各自满载')
+    from qr_bias import uses_auxiliary
+    if uses_auxiliary(parameters):
+        definition['other_outputs']='其余外部端口保持满载。OUT2 由控制器实际耗流决定。'
     result = dict(definition, complete=False, available=False, events=[])
     try:
         prepared = prepare_load_deck(files,definition,cot=cot,slew_s=slew)
@@ -132,6 +136,14 @@ def run_load_transient(files, case, settings, folder, execute, *, cot=False, fre
             result['complete'] = bool(result['available'])
             if not result['complete']:
                 result['error'] = result.get('reason') or '未取得两次有效的负载边沿'
+            if not cot and parameters.get('topology') in ('BUCK','BOOST') and case['result']['op'].get('niso_model'):
+                from niso_load_transient import compare
+                try:
+                    controller=json.loads(files['manifest.json'])['resolved_controller']
+                    result['transient_accuracy']=compare(case,controller,result,settings,raw,
+                                                         cancelled=cancelled,progress=progress)
+                except (ValueError,KeyError,RuntimeError,ArithmeticError) as error:
+                    result['transient_accuracy']=dict(available=False,reason=str(error))
         finally:
             raw.close()
     except CalculationCancelled:

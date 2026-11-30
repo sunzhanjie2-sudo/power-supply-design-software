@@ -3,7 +3,6 @@ import asyncio
 from contextlib import asynccontextmanager
 import ipaddress
 from pathlib import Path
-import re
 import secrets
 import threading
 from urllib.parse import urlsplit
@@ -43,10 +42,11 @@ class CurveApply(CurveRequest):
 
 
 class ExportRequest(StrictModel):
-    format: Literal['xlsx','docx','json','zip','comparison','geometry']
+    format: Literal['xlsx','docx','html','json','zip','comparison','geometry']
     mos_real_time: bool = False
     original_text: str | None = Field(default=None,max_length=16*1024*1024)
     original_name: str | None = Field(default=None,max_length=255)
+    power_supply_name: str | None = Field(default=None,max_length=150)
 
 
 class ActionRequest(StrictModel):
@@ -298,6 +298,8 @@ def create_app(*, testing=False, pcs_root=None):
         options=dict(format=body.format,mos_real_time=body.mos_real_time)
         if body.format=='geometry':
             options.update(original_text=body.original_text,original_name=body.original_name)
+        if body.format in ('docx','xlsx','html'):
+            options['power_supply_name'] = body.power_supply_name
         operation,_=request.app.state.jobs.operate(identity,'export',**options)
         return dict(id=operation,state='queued')
 
@@ -323,9 +325,15 @@ def create_app(*, testing=False, pcs_root=None):
         return row
 
     @app.get('/api/files/{identity}')
-    async def download(identity: str,request: Request,filename: str='电源设计报告'):
-        path,media_type=request.app.state.jobs.file(identity)
-        safe=re.sub(r'[<>:"/\\|?*\x00-\x1f]','_',filename)[:100].strip(' .') or '电源设计报告'
+    async def download(identity: str,request: Request,filename: str | None=None):
+        from design_report_identity import report_file_stem
+
+        manager=request.app.state.jobs
+        path,media_type=manager.file(identity)
+        if filename is None:
+            row=manager.operation(identity)
+            filename=(row.get('result') or {}).get('download_name') or '电源设计报告'
+        safe=report_file_stem(filename)
         return FileResponse(path,media_type=media_type,filename=safe+path.suffix)
 
     @app.post('/api/workspace/validate')

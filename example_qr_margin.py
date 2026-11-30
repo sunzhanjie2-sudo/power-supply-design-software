@@ -61,6 +61,7 @@ def personal_qr_with_margin(config):
                             f"栅电荷典型值条件为 {source['gate_charge_condition']}。")
         q1['note'] = part['note'] + ' ' + part['source_url']
         updated.setdefault('spice_config', {})['qr_cds_pf'] = params['Coss'] * 1e12
+        updated['spice_config']['qr_coss_energy_pf'] = 38.  # ST DS9942, Table 5, 0–760 V
         if isinstance(updated.get('parasitic_config'), dict):
             updated['parasitic_config']['coss'] = params['Coss']
         updated.get('__real_parts', {}).get('selections', {}).get('Q1', {}).update(key=part['model'])

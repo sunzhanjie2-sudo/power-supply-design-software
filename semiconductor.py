@@ -226,12 +226,17 @@ def mosfet_loss(op, dev, sw_stress=None):
 
     P_cond = Rds * I_rms ** 2
     if topo == TOPO_QRFLYBACK:
-        # valley switching: Eon ~ 0, Coss recovered; turn-off is hard at I_pk
+        # First-valley low-damping approximation from ST AN1326, eq. (5).
+        # Positive residual drain voltage still stores energy at turn-on.
+        valley = max(float(op.get('V_in_bus',op['V_in']))-float(op['V_r']),0.)
+        energy_cap = dev.get('qr_energy_cap_F') or Coss
+        turn_on_energy = .5 * energy_cap * valley ** 2
+        Ids_on = gate['I_on']
         Ids_off = gate['I_off']
         times = gate_times()
-        P_sw_on = 0.0
+        P_sw_on = k * valley * Ids_on * (times['t2'] + times['t3']) * f
         P_sw_off = k * V_ds * Ids_off * (times['t6'] + times['t7']) * f
-        P_coss = 0.0
+        P_coss = turn_on_energy * f
     else:
         Ids_on, Ids_off = gate['I_on'], gate['I_off']
         times = gate_times()
@@ -239,13 +244,17 @@ def mosfet_loss(op, dev, sw_stress=None):
         P_sw_off = k * V_ds * Ids_off * (times['t6'] + times['t7']) * f
         P_coss = 0.5 * Coss * V_ds ** 2 * f        # hard-switching Coss loss
 
-    P_gate = Qg * Vgs * f
+    P_gate = Qg * (op.get('qr_bias', {}).get('vcc_V', Vgs)) * f
     P_total = P_cond + P_sw_on + P_sw_off + P_coss + P_gate
-    return dict(P_cond=P_cond, P_sw_on=P_sw_on, P_sw_off=P_sw_off,
+    losses = dict(P_cond=P_cond, P_sw_on=P_sw_on, P_sw_off=P_sw_off,
                 P_coss=P_coss, P_gate=P_gate, P_total=P_total,
                 Ptr=P_sw_on, Ptf=P_sw_off, gate=gate,
                 t1=times['t1'], t2=times['t2'], t3=times['t3'],
                 t6=times['t6'], t7=times['t7'], t8=times['t8'])
+    if topo == TOPO_QRFLYBACK:
+        losses['qr_turn_on'] = dict(valley_V=valley, energy_J=turn_on_energy,
+            capacitance_F=energy_cap, source='Co(er)' if dev.get('qr_energy_cap_F') else 'Coss 恒容近似')
+    return losses
 
 
 def diode_loss(op, dev, di_stress=None, current=None, curve_key='diode_curve'):

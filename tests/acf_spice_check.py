@@ -4,12 +4,15 @@ import json
 from pathlib import Path
 import sys
 import unittest
+import numpy as np
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT))
 from design_engine.service import calculate_parameters
 from design_engine.specification import load_spec
 from spice_export import project_files,normalize_settings
 from spice_studies import prepare_fra
 from acf_cross import estimate
+from acf_input_boundary import predict as input_boundary
+from acf_spice import nominal_cycle_ripple
 from controller_logic import acf_definition
 from qr_spice_settings import applicable_keys
 
@@ -81,6 +84,44 @@ class ACFChecks(unittest.TestCase):
         result=dict(elapsed_s=1800.,records=[record]);execute=Mock()
         retry_cross_corners(result,{},self.meta,settings,ROOT/'artifacts/qa/acf/unstarted',execute,[])
         execute.assert_not_called();self.assertIn('预算',record['retry_error'])
+
+
+    def test_cycle_ripple_uses_capacitor_return_and_retains_distribution(self):
+        class Raw:
+            time=np.linspace(0,12e-5,1201)
+
+            def trace(self,key):
+                phase=self.time/1e-5
+                ground=.1*np.sin(phase)
+                ripple=.002*np.sin(2*np.pi*phase)
+                return {'v(sgnd)':ground, 'v(cap1)':30+ground+ripple,
+                        'v(out1)':29+ground+.5*ripple}[key]
+        cycles=[dict(clock=i,pulses=1,gate_rise_s=i*1e-5) for i in range(1,12)]
+        result=nominal_cycle_ripple(Raw(),dict(stable=True,cycles=cycles),1)
+        self.assertTrue(result['available'])
+        out=result['outputs'][0]
+        self.assertEqual(out['measure_node'],'V(cap1,sgnd)')
+        self.assertEqual(out['cycles'],10)
+        for key in ('p50_V','p95_V','max_V'):
+            self.assertAlmostEqual(out[key],.004,places=10)
+        self.assertFalse(nominal_cycle_ripple(Raw(),dict(stable=True,cycles=cycles[:8]),1)['available'])
+        self.assertFalse(nominal_cycle_ripple(Raw(),dict(stable=True,cycles=cycles),2)['available'])
+
+    def test_fixed_input_boundary_matches_linear_capacitor_division(self):
+        frequency=100e3
+        cap=dict(C=100e-6,ESR=.02,ESL=5e-9)
+        p=dict(V_in=20.,Vf_din=.8,d_in_enable=True,f_sw=frequency,input_capacitors=[cap])
+        t=np.linspace(0,1/frequency,1001)
+        winding=2.+np.sin(2*np.pi*frequency*t)
+        op=dict(acf_model={'current_mesh_verified':True},acf_solution={'t':t,'i_primary':winding})
+        result=input_boundary(p,op,dict(frequency_hz=frequency,include_cap_esl=0))
+        self.assertTrue(result['available'])
+        impedance=cap['ESR']+1/(2j*np.pi*frequency*cap['C'])
+        ripple=.001/abs(.001+impedance)/np.sqrt(2)
+        self.assertAlmostEqual(result['cap_rms_A'][0],ripple,places=6)
+        self.assertLess(result['charge_residual_eq_A'],1e-8)
+        self.assertFalse(input_boundary(p,op,dict(include_cap_esl=1))['available'])
+        self.assertFalse(input_boundary(p,op,dict(frequency_hz=2*frequency))['available'])
 
 
 if __name__=='__main__':unittest.main()

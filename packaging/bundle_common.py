@@ -4,6 +4,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DATA = [(str(ROOT/'resources/comp_images'),'comp_images'),
         (str(ROOT/'resources/components'),'resources/components'),
+        (str(ROOT/'resources/design_report'),'resources/design_report'),
         (str(ROOT/'resources/spice'),'resources/spice'),
         (str(ROOT/'resources/icons/icon.png'),'.'),
         (str(ROOT/'docs/MANUAL_ZH.md'),'.'),

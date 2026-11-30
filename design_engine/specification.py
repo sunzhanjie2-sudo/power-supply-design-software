@@ -61,6 +61,9 @@ def load_spec(spec):
         raise ValueError('invalid spec: ' + '; '.join(errors))
     from engineering_acceptance import normalize as normalize_acceptance
     p['engineering_acceptance'] = normalize_acceptance(p.get('engineering_acceptance'))
+    if p.get('external_limits'):
+        from tolerance_metrics import resolve_external_limits
+        resolve_external_limits(p)
     from component_management import normalize_management
     from parasitics import normalize as normalize_parasitics
     if p.get('parasitic_config'):

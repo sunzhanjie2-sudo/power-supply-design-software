@@ -262,6 +262,7 @@ def stress_map(p, res):
     """(designator,metric) -> model value/note, no fabricated missing stress."""
     import numpy as np
     from semiconductor import device_stress
+    from switching_stress import rectifier_prediction
     op = res['op']
     data = {}
     def put(ref, key, val, note=''):
@@ -366,8 +367,13 @@ def stress_map(p, res):
         reverse_basis = ('含局部换流峰值' if rect in edges else
                          '周期模型峰值' if op.get('acf_solution') else '未考虑寄生尖峰')
         if 'diode' in rs:
-            put(rect, 'voltage', rs['diode']['V_max'],
-                reverse_basis + '，样机复测。')
+            estimate = rectifier_prediction(op,i)
+            peak = _finite(estimate.get('peak_V')) if estimate.get('status') == 'estimated' else None
+            if peak is not None:
+                put(rect, 'voltage', max(rs['diode']['V_max'],peak),
+                    '局部换流首峰与功率级包络取较高值。启动、负载阶跃及其余峰值按开关仿真核对。')
+            else:
+                put(rect, 'voltage', rs['diode']['V_max'], reverse_basis + '，样机复测。')
             diode_current(rect, rs['diode']['I_avg'], rs['diode']['I_pk'], '本路整流/续流二极管的稳态正向电流。')
         if 'freewheel' in rs:
             freewheel = f'D_F{i}' if multi else 'D2'

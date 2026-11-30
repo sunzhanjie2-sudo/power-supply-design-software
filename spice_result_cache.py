@@ -16,7 +16,7 @@ import types
 import uuid
 import zipfile
 
-SCHEMA = 3
+SCHEMA = 10
 MAX_ENTRIES = 6
 MAX_BYTES = 64 * 1024 * 1024
 MAX_ENTRY_BYTES = 16 * 1024 * 1024
@@ -36,6 +36,8 @@ def cache_key(files, case, settings, executable, processors):
     # the comparison even if the physical netlist remains identical.
     payload = dict(parameters=parameters, result=case['result'], voltage=case['voltage'],
                    tolerance=settings['comparison_tolerance_pct'], cycle=settings['cycle_tolerance_pct'])
+    if parameters.get('topology')=='QR-FLYBACK':
+        payload['dense_replay'] = settings.get('qr_dense_replay',0)
     def without_execution_config(value):
         if isinstance(value,dict):
             return {k:without_execution_config(v) for k,v in value.items() if k!='spice_config'}
@@ -59,11 +61,17 @@ def cache_key(files, case, settings, executable, processors):
     # Include helper implementations as well as the top-level functions. Load
     # code through the module loader so source and frozen PyInstaller builds
     # both invalidate evidence when RAW parsing or quality checks change.
-    modules = ['spice_runtime', 'spice_analysis', 'spice_white_box', 'spice_black_box']
+    modules = ['spice_runtime', 'spice_analysis', 'spice_white_box', 'spice_black_box', 'spice_accuracy', 'capripple']
     topology = parameters.get('topology')
     if topology == 'FLYBACK':modules.append('flyback_cap_boundary')
     if topology in ('QR-FLYBACK','FLYBACK'):modules.append('qr_spice_analysis')
-    if topology == 'ACF-FORWARD':modules.append('acf_spice')
+    if topology == 'QR-FLYBACK':modules.extend(('qr_stress_evidence','switching_stress','qr_miller_drive',
+                                                 'qr_dense_replay','qr_rectifier_pairing'))
+    if topology == 'ACF-FORWARD':modules.extend(('acf_spice','acf_input_boundary','acf_startup','acf_periodic',
+                                                  'acf_port_evidence'))
+    if topology in ('BUCK','BOOST'):modules.append('niso_load_transient')
+    if topology == 'BOOST':modules.append('niso_boost_startup_edges')
+    if topology == 'BOOST' and settings.get('include_cap_esl'):modules.append('boost_esl')
     for name in modules:
         spec = importlib.util.find_spec(name)
         loader = getattr(spec, 'loader', None)
@@ -111,8 +119,9 @@ class NominalCache:
             with pending.open('xb') as stream:
                 with zipfile.ZipFile(stream, 'w', zipfile.ZIP_DEFLATED) as archive:
                     archive.writestr('evidence.json', payload);archive.writestr('Flyback.log', log)
-            os.replace(pending, self.root / (key + '.zip'));pending = None
-            entries = sorted(self.root.glob('*.zip'), key=lambda p:p.stat().st_mtime, reverse=True)
+            destination = self.root / (key + '.zip')
+            os.replace(pending, destination);pending = None
+            entries = sorted(self.root.glob('*.zip'), key=lambda p:(p==destination,p.stat().st_mtime_ns), reverse=True)
             total = 0
             for index, path in enumerate(entries):
                 total += path.stat().st_size

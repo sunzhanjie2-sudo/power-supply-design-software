@@ -6,6 +6,9 @@ import tempfile
 import time
 import zipfile
 
+_RECTIFIER_CHARGE_TOLERANCE = .0025
+_MODEL_VERSION = 'llc-switched-1.1'
+
 
 def _cases(bundle):
     return bundle['cases'][:1] if bundle.get('same_voltage') else bundle['cases']
@@ -27,7 +30,7 @@ def export_files(p, bundle=None):
         files.update({folder+'/'+name:blob for name,blob in case_files.items()})
         models.append(dict(id=case['id'],voltage=case['voltage'],project=folder+'/LLC.asc'))
     notes = ['每个输入端点有自己的可运行 ASC 和 CIR。两端采用同一套磁件、器件和 PI 增益。']
-    files['manifest.json'] = _json(dict(model_version='llc-switched-1',topology='LLC',cases=models,
+    files['manifest.json'] = _json(dict(model_version=_MODEL_VERSION,topology='LLC',cases=models,
                                        approximation_notes=notes)).encode('utf-8')
     files['README.md'] = ('# LLC 开关仿真\n\n'+'\n'.join(f"- {row['id']} {row['voltage']:g} V，打开 `{row['project']}`。"
                           for row in models)+'\n\n'+notes[0]+'\n').encode('utf-8')
@@ -84,6 +87,32 @@ def _fra_grid(settings, fmax):
                   | {hi})
 
 
+def _steady_calculation(p, result):
+    """Use the frozen hardware and declared rectifier junction capacitance."""
+    from llc_design import operating_point
+    from llc_settings import effective
+    from waveforms import make_waveforms
+
+    op = result['op']
+    cfg = effective(p)
+    if not cfg['llc_diode_cj']:
+        return op, result, dict(status='已计算', model='affine-diode')
+    try:
+        detailed = operating_point(p, charge_reference=op['llc'])
+        tank = detailed['llc']
+        if not tank['regulation_ok'] or not cfg['llc_fmin'] < detailed['f_sw'] < cfg['llc_fmax']:
+            raise ValueError('同一频率分支未找到内部稳压工作点或触发保护')
+        charge_error = tank['output_charge_balance_rel']
+        if not math.isfinite(charge_error) or charge_error > _RECTIFIER_CHARGE_TOLERANCE:
+            raise ValueError(f'整流电荷与负载电荷偏差 {charge_error:.3%}，超过 {_RECTIFIER_CHARGE_TOLERANCE:.2%}')
+    except ValueError as error:
+        return None, None, dict(status='待复核', model='bridge-junction-charge', reason=str(error))
+    model = dict(status='已计算', model='bridge-junction-charge',
+                 reflected_Cj_F=tank['rectifier_capacitance_primary_F'],
+                 output_charge_balance_rel=charge_error, periodic_residual=tank['residual'])
+    return detailed, {'wf': make_waveforms(detailed)}, model
+
+
 def compare_design(bundle, destination, *, executable, cancelled, progress, parallel=True):
     from calculation_scheduler import CalculationCancelled
     from llc_report import export_comparison
@@ -122,7 +151,7 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
     with tempfile.TemporaryDirectory(prefix='llc-spice-',dir=destination.parent) as directory:
         root=Path(directory)
 
-        def one_stage(folder,p,op,label,**opts):
+        def one_stage(folder,p,op,label,*,measurement_op=None,**opts):
             status(label)
             project=write_project(folder,p,op,**opts)
             try:
@@ -130,7 +159,8 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
                 _run(executable, folder, timeout, cancelled,
                      progress=lambda msg:status(label+' · '+msg),
                      simulation_end=project['manifest']['schedule']['stop_s'])
-                return measure_raw(folder/'Flyback.raw',p,op,load_step=opts.get('load_step',False),fra_hz=opts.get('fra_hz'))
+                return measure_raw(folder/'Flyback.raw',p,measurement_op or op,
+                                   load_step=opts.get('load_step',False),fra_hz=opts.get('fra_hz'))
             finally:
                 status(label,advance=True)
 
@@ -147,14 +177,26 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
             base=root/case['id']
             row['notes']=list(op['llc']['notes'])
             try:
-                row['measured']=steady=one_stage(base/'steady',p,op,label+' · 满载与启动')
-                row['metrics']=_measurements(op,result,steady,p,settings)
+                match_op, match_result, model = _steady_calculation(p, result)
+                row['comparison_model'] = model
+                row['measured']=steady=one_stage(base/'steady',p,op,label+' · 满载与启动',measurement_op=match_op)
+                if match_op is None:
+                    row['notes'].append(f"含整流结电容的独立周期解待复核：{model['reason']}。保留仿真结果。")
+                    row['metrics'] = _measurements(op,result,steady,p,settings)
+                    for metric in row['metrics']:
+                        metric.update(expected=None, error_pct=None)
+                    steady.pop('waveform_trends', None)
+                else:
+                    row['metrics']=_measurements(match_op,match_result,steady,p,settings)
+                    row['waveform_trends'] = steady.get('waveform_trends', [])
+                    if model.get('reflected_Cj_F'):
+                        row['notes'].append('稳态对比计算按整流结电容换流求解，电路采用 Gear 积分。')
                 row['out_of_tolerance']=sum(
                     item['error_pct'] is not None and abs(item['error_pct'])>settings['comparison_tolerance_pct']
                     for item in row['metrics'])
-                row['status']='完成' if steady['ready'] and steady['no_gate_overlap'] else '需复核'
+                row['status']='完成' if match_op is not None and steady['ready'] and steady['no_gate_overlap'] else '需复核'
                 if row['status']!='完成':
-                    row['error']='满载输出、周期收敛或保护检查需复核。'
+                    row['error']=model.get('reason','满载输出、周期收敛或保护检查需复核。')
             except CalculationCancelled:
                 raise
             except Exception as error:
@@ -212,8 +254,13 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
         if cancelled():
             raise CalculationCancelled()
         evidence=dict(schema='powerdesign-spice-comparison-2',topology='LLC',
-                      model='llc-switched-1', input_fingerprint=input_fingerprint(bundle['base_spec']),
+                      model=_MODEL_VERSION, input_fingerprint=input_fingerprint(bundle['base_spec']),
+                      electrical_fingerprint=input_fingerprint(bundle['base_spec'],electrical_only=True),
                       settings=settings,cases=results)
+        from spice_accuracy import build_accuracy
+        from acceptance_ports import attach_simulation_verdicts
+        attach_simulation_verdicts(evidence, bundle['base_spec'])
+        evidence['accuracy'] = build_accuracy(evidence)
         pending_zip,pending_word,pending_xlsx = (root/'comparison.zip',root/'comparison.docx',root/'comparison.xlsx')
         with zipfile.ZipFile(pending_zip,'w',zipfile.ZIP_DEFLATED) as output:
             output.writestr('comparison.json',_json(evidence))
@@ -222,7 +269,7 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
                     if file.is_file() and file.suffix.lower() not in ('.raw','.op.raw'):
                         output.write(file,file.relative_to(root).as_posix())
         try:
-            export_comparison(pending_word,results)
+            export_comparison(pending_word,results,accuracy=evidence['accuracy'])
             write_llc_comparison_xlsx(pending_xlsx,evidence)
         except Exception as error:
             recovery=destination.with_name(f'{destination.stem}-evidence-{time.time_ns()}.zip')
@@ -240,7 +287,7 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
     fra_good=sum(row['fra_status']=='完成' for row in results)
     fra_count=len(cases) if settings['fra_enabled'] else 0
     return dict(path=str(report_file),report_path=str(report_file),xlsx_path=str(xlsx_file),zip_path=str(zip_file),
-                successful=good,total=len(results),
+                successful=good,total=len(results),accuracy_status=evidence['accuracy']['status'],
                 incomplete=good<len(results) or any(row['dynamic_status']!='完成' for row in results)
                            or fra_good<fra_count,
                 fra_successful=fra_good,fra_total=fra_count,cross_successful=0,cross_total=0)

@@ -38,6 +38,28 @@ def _payload(source):
         raise ValueError('无法读取验收证据ZIP') from exc
 
 
+def _electrical_identity_from_legacy_zip(source, record):
+    """Migrate only a design snapshot proven by the archived input digest."""
+    from engineering_acceptance import input_fingerprint
+    from transformer_geometry import strict_json
+
+    if source.suffix.lower() != '.zip' or not isinstance(record.get('settings'), dict):
+        return None
+    with ZipFile(source) as archive:
+        snapshots = [entry for entry in archive.infolist()
+                     if entry.filename.endswith('/design.json') and entry.file_size <= 2**20]
+        for entry in snapshots[:12]:
+            try:
+                configuration = strict_json(archive.read(entry))
+                candidate = dict(configuration,spice_config=record['settings'])
+                identity = record['input_fingerprint']
+                if any(input_fingerprint(candidate,legacy=legacy)==identity for legacy in (False,True)):
+                    return input_fingerprint(candidate,electrical_only=True)
+            except (ValueError,TypeError):
+                continue
+    return None
+
+
 def load_evidence(path, *, reference=None):
     from transformer_geometry import strict_json
     from engineering_acceptance import input_fingerprint
@@ -56,14 +78,16 @@ def load_evidence(path, *, reference=None):
         if not isinstance(adopted, dict) or not isinstance(evidence, dict):
             raise ValueError('联合记录缺少采用后的输入或电路证据，不能绑定验收')
         fingerprint = input_fingerprint(adopted)
+        electrical = input_fingerprint(adopted,electrical_only=True)
         origin = '联合记录采用后的硬件'
     elif record.get('schema') == 'powerdesign-spice-comparison-2':
         evidence, fingerprint = record, record.get('input_fingerprint')
         if not isinstance(fingerprint, str) or len(fingerprint) != 64:
             raise ValueError('旧版比较证据缺少输入指纹；请通过同任务联合记录关联，或用新版重新导出')
+        electrical = record.get('electrical_fingerprint') or _electrical_identity_from_legacy_zip(source, record)
         origin = '本轮输入绑定的电路比较证据'
     else:
         raise ValueError('文件不是受支持的电路比较或联合任务记录')
     return (dict(version=1, path=str(source), payload_sha256=digest),
-            dict(input_fingerprint=fingerprint, evidence=evidence,
+            dict(input_fingerprint=fingerprint, electrical_fingerprint=electrical, evidence=evidence,
                  source=origin+' / '+str(source), evidence_payload_sha256=digest))

@@ -6,8 +6,9 @@ import queue
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from app_resources import resource_path
-from network_layout import diode_point, scene_bounds
+from network_layout import next_position, node_height
 from project_identity import GITHUB_LABEL, add_github_menu_item, open_github
+from system_canvas import CANVAS_BG, draw_grid, draw_network, draw_pending, update_drag, update_selection
 
 import system_workspace as model
 from config_io import decode_config
@@ -32,6 +33,10 @@ class SystemWorkspace:
         self.calculator = None
         self._editor = None
         self._editors = {}
+        self._retired_editors = []
+        self._unit_tokens = {}
+        from workspace_simulation_tasks import WorkspaceTasks
+        self.simulation_tasks = WorkspaceTasks(self)
         self._opening_unit = None
         self._unit_page_states = {}
         self._unit_detached = set()
@@ -42,6 +47,11 @@ class SystemWorkspace:
         self._draw_job=None
         self._drag_dirty=False
         self._review=None
+        from calculation_scheduler import LatestCalculationWorker
+        self._network_worker=LatestCalculationWorker(cache_size=2)
+        self._network_poll=None
+        self._network_review_window=None
+        root.bind('<Destroy>',lambda event:self._network_worker.close() if event.widget is root else None,add='+')
         self._edit_dirty=False
         self._commit_edit=None
         self._inspector_vars=[]
@@ -140,7 +150,7 @@ class SystemWorkspace:
         entry.bind('<Return>', lambda e: self.rename_project())
         self._projectbar=bar;self._project_filebar=filebar;self._project_utilities=utilities;self._project_toolbar_rows=None
         bar.columnconfigure(0,weight=1);bar.bind('<Configure>',self.layout_project_toolbar)
-        nodebar = ttk.Frame(self._architecture, style='System.TFrame', padding=(20, 0, 20, 10))
+        nodebar = ttk.Frame(self._architecture, style='System.TFrame', padding=(20, 0, 20, 7))
         nodebar.pack(fill='x')
         self._nodebar=nodebar;self._node_buttons=[];self._node_columns=0
         for text, command in [('增加输入源', self.add_bus), ('增加电源模块', self.add_unit),
@@ -153,8 +163,8 @@ class SystemWorkspace:
         split = ttk.Panedwindow(self._architecture, orient='horizontal')
         split.pack(fill='both', expand=True, padx=22)
         board = ttk.Frame(split,style='SystemCard.TFrame')
-        split.add(board, weight=4)
-        tools = tk.Frame(board, bg='white', padx=14, pady=10)
+        split.add(board, weight=1)
+        tools = tk.Frame(board, bg='white', padx=14, pady=8)
         tools.grid(row=0, column=0, columnspan=2, sticky='ew')
         board_title = tk.Frame(tools, bg='white')
         board_title.pack(side='left', fill='x', expand=True)
@@ -166,21 +176,28 @@ class SystemWorkspace:
         board_title.bind('<Configure>', lambda event: conclusion.configure(wraplength=max(120, event.width)))
         tk.Label(board_title, textvariable=self.metrics, bg='white', fg=MUTED, font=('Microsoft YaHei UI', -12),
                  anchor='w').pack(fill='x')
-        for text,command in [('适应画布',self.fit_canvas),('＋',lambda:self.set_zoom(self.zoom*1.2)),('－',lambda:self.set_zoom(self.zoom/1.2))]:
-            ttk.Button(tools,text=text,command=command,style='SystemMini.TButton').pack(side='right',padx=3)
+        ttk.Button(tools, text='适应画布', command=self.fit_canvas, style='SystemMini.TButton').pack(side='right', padx=(7, 0))
+        for label, factor in (('+', 1.2), ('−', 1/1.2)):
+            ttk.Button(tools, text=label, width=3, style='SystemMini.TButton',
+                       command=lambda multiplier=factor: self.set_zoom(self.zoom * multiplier)).pack(side='right', padx=2)
         self.zoom_text=tk.StringVar(value='100%')
         tk.Label(tools,textvariable=self.zoom_text,bg='white',fg=MUTED,font=('Segoe UI',-13)).pack(side='right',padx=10)
-        self.canvas = tk.Canvas(board, bg='#f9fbfe', highlightthickness=1, highlightbackground='#dce5ef')
-        sx = ttk.Scrollbar(board, orient='horizontal', command=self.canvas.xview)
-        sy = ttk.Scrollbar(board, orient='vertical', command=self.canvas.yview)
+        self.canvas = tk.Canvas(board, bg=CANVAS_BG, highlightthickness=1, highlightbackground='#dce5ef')
+
+        def scroll_board(view, *args):
+            view(*args)
+            self.request_draw()
+
+        sx = ttk.Scrollbar(board, orient='horizontal', command=lambda *args: scroll_board(self.canvas.xview, *args))
+        sy = ttk.Scrollbar(board, orient='vertical', command=lambda *args: scroll_board(self.canvas.yview, *args))
         self.canvas.configure(xscrollcommand=sx.set, yscrollcommand=sy.set)
         self.canvas.grid(row=1, column=0, sticky='nsew')
         sy.grid(row=1, column=1, sticky='ns')
         sx.grid(row=2, column=0, sticky='ew')
         board.rowconfigure(1, weight=1)
         board.columnconfigure(0, weight=1)
-        side = ttk.Frame(split, width=340,style='SystemCard.TFrame')
-        split.add(side, weight=1)
+        side = ttk.Frame(split, width=310,style='SystemCard.TFrame')
+        split.add(side, weight=0)
         tk.Label(side,text='节点与支路',bg='white',fg=INK,font=('Microsoft YaHei UI',-16,'bold'),anchor='w',padx=16,pady=12).pack(fill='x')
         ttk.Separator(side).pack(fill='x')
         footer=ttk.Frame(side,style='SystemCard.TFrame',padding=12);footer.pack(side='bottom',fill='x')
@@ -191,7 +208,7 @@ class SystemWorkspace:
         edit_hint.pack(fill='x', pady=(0, 8))
         self.inspector_save.pack(fill='x')
         footer.bind('<Configure>', lambda event: edit_hint.configure(wraplength=max(100, event.width-24)))
-        scroll = tk.Canvas(side, highlightthickness=0, bg='white', width=320)
+        scroll = tk.Canvas(side, highlightthickness=0, bg='white', width=292)
         self.inspector_scroll=scroll
         vs = ttk.Scrollbar(side, orient='vertical', command=scroll.yview)
         scroll.configure(yscrollcommand=vs.set)
@@ -217,6 +234,7 @@ class SystemWorkspace:
         self.canvas.bind('<B2-Motion>',self.pan_motion)
         self.canvas.bind('<ButtonRelease-2>',self.end_pan)
         self.canvas.bind('<Motion>',self.hover)
+        self.canvas.bind('<Configure>', lambda _event: self.request_draw())
         self.status = tk.StringVar(value='正在准备架构…')
         activity = ttk.Label(self._architecture, textvariable=self.status, style='System.TLabel', padding=(24, 9))
         activity.pack(fill='x')
@@ -226,7 +244,7 @@ class SystemWorkspace:
         root.bind('<Control-s>', lambda _event: self.save())
         root.bind('<Control-o>', lambda _event: self.open_current_config())
         root.bind('<Control-e>', lambda _event: self.export_current_report())
-        root.bind('<Destroy>',self.cancel_toolbar_layout,add='+')
+        root.bind('<Destroy>',self._cancel_view_jobs,add='+')
         root.after(30, self.initialize)
 
     def _build_workbench_header(self):
@@ -283,6 +301,10 @@ class SystemWorkspace:
         self._github_button = ttk.Button(actions, text=GITHUB_LABEL, style='WorkbenchLink.TButton',
                                          command=lambda: open_github(self.root))
         self._github_button.grid(row=0, column=5, padx=(8, 0), sticky='ew')
+        self._tasks_button = ttk.Button(actions, textvariable=self.simulation_tasks.caption,
+                                        style='Workbench.TButton', command=self.simulation_tasks.show)
+        self._tasks_button.grid(row=0, column=6, padx=(8, 0))
+        self._tasks_button.grid_remove()
         self._style_workbench_font(font_size())
         head.bind('<Configure>', self._layout_workbench_header)
         location.bind('<Configure>', self._wrap_workbench_location)
@@ -304,7 +326,8 @@ class SystemWorkspace:
         self._header_status.configure(wraplength=wrap)
 
     def _layout_workbench_header(self, _event=None):
-        stacked = self._header_actions.winfo_reqwidth() + 400 > self._header.winfo_width()
+        location_width = 400 if self.calculator is not None else 245
+        stacked = self._header_actions.winfo_reqwidth() + location_width > self._header.winfo_width()
         if stacked == self._header_stacked:
             return
         self._header_stacked = stacked
@@ -367,27 +390,51 @@ class SystemWorkspace:
             model.auto_layout(self.project)
             positions = self.project['layout']['nodes']
         self.nodes = {}
-        for kind, collection in model.COLLECTIONS.items():
-            for i, item in enumerate(self.project[collection]):
-                key = kind + ':' + item['id']
-                if key not in positions:
-                    point=dict(x={'bus':40,'unit':425,'junction':810,'load':1195}[kind],y=50+i*240)
-                    while any(abs(p['x']-point['x'])<320 and abs(p['y']-point['y'])<210 for p in positions.values()):
-                        point['y']+=240
-                    positions[key]=point
-                self.nodes[key] = (kind, item, positions[key])
+        entries = [(kind + ':' + node['id'], kind, node) for kind, node in model.all_nodes(self.project)]
+        placed = [(positions[key], node_height(node)) for key, _, node in entries if key in positions]
+        for key, kind, node in entries:
+            if key not in positions:
+                positions[key] = next_position(kind, node, placed)
+                placed.append((positions[key], node_height(node)))
+            self.nodes[key] = (kind, node, positions[key])
         self.metrics.set(f"{len(self.project['sources'])} 个输入源 · {len(self.project['units'])} 个模块 · "
                          f"{len(self.project['loads'])} 个负载 · {len(self.project['connections'])} 条供电支路")
-        try:
-            self._review = model.checks(self.project)
-            self.check_summary.set(self._check_status(self._review))
-        except Exception as error:
-            self.check_summary.set('系统检查未完成。' + str(error))
+        self.check_summary.set('正在核对供电预算与接口…')
+        payload=copy.deepcopy(self.project)
+        payload.pop('layout',None)  # Moving a node does not change the electrical inputs.
+        self._network_worker.submit('system-network',payload,self._review_network,cache=True)
+        if self._network_poll is None:
+            self._network_poll=self.root.after(40,self._poll_network)
         self.draw()
         self.show_inspector()
 
+    @staticmethod
+    def _review_network(project, cancelled):
+        from input_voltage_range import _cancellation_scope
+        with _cancellation_scope(cancelled):
+            return model.checks(project)
+
+    def _poll_network(self):
+        self._network_poll=None
+        try:
+            result=self._network_worker.results.get_nowait()
+        except queue.Empty:
+            self._network_poll=self.root.after(50,self._poll_network)
+            return
+        if not self._network_worker.is_current(result.generation):
+            self._network_poll=self.root.after(50,self._poll_network)
+            return
+        if result.error:
+            self.check_summary.set('系统检查未完成。'+str(result.error))
+        else:
+            self._review=result.value
+            self.check_summary.set(self._check_status(self._review))
+            if self.calculator is None and not self.drag:
+                self.draw()
+        if self._network_review_window is not None and self._network_review_window.winfo_exists():
+            self._populate_network_review(self._network_review_window)
+
     def draw(self):
-        from system_canvas import draw_network
         draw_network(self)
 
     def choose_font(self,value):
@@ -408,7 +455,7 @@ class SystemWorkspace:
         self.status.set(f'界面字号已设为 {value} px。图内文字随画布缩放。')
 
     def layout_node_toolbar(self,event=None):
-        minimum=max(140,max(b.winfo_reqwidth() for b in self._node_buttons))
+        minimum=max(116,max(b.winfo_reqwidth() for b in self._node_buttons))
         columns=next((n for n in (len(self._node_buttons),4,3,2) if self._nodebar.winfo_width()>=n*(minimum+8)+40),1)
         if columns==self._node_columns:return
         self._node_columns=columns
@@ -425,9 +472,12 @@ class SystemWorkspace:
         self._project_utilities.grid(row=1 if split else 0,column=0 if split else 1,columnspan=2 if split else 1,
                                      sticky='ew' if split else 'e',pady=(8,0) if split else 0)
 
-    def cancel_toolbar_layout(self,event):
-        if event.widget is self.root and self._toolbar_layout_job:
-            self.root.after_cancel(self._toolbar_layout_job);self._toolbar_layout_job=None
+    def _cancel_view_jobs(self, event):
+        if event.widget is self.root:
+            for name in ('_toolbar_layout_job', '_draw_job'):
+                if job := getattr(self, name):
+                    self.root.after_cancel(job)
+                    setattr(self, name, None)
 
     def mark_edit_dirty(self,*_):
         self._edit_dirty=True
@@ -448,35 +498,34 @@ class SystemWorkspace:
             except tk.TclError:pass
         self._draw_job=None
         if self._drag_dirty and self.drag:
-            from system_canvas import update_drag
             update_drag(self,self.drag['key'],self.drag['kind']);self._drag_dirty=False
-        else:self.draw()
+        else:
+            draw_grid(self)
 
     def world_point(self,e):
         return self.canvas.canvasx(e.x)/self.zoom,self.canvas.canvasy(e.y)/self.zoom
+
+    def _position_view(self, x, y):
+        left, top, right, bottom = map(float, self.canvas.cget('scrollregion').split())
+        self.canvas.xview_moveto((x-left) / max(1., right-left))
+        self.canvas.yview_moveto((y-top) / max(1., bottom-top))
+        draw_grid(self)
 
     def set_zoom(self,value,anchor=None):
         x,y=anchor or (self.canvas.winfo_width()/2,self.canvas.winfo_height()/2)
         wx,wy=self.canvas.canvasx(x)/self.zoom,self.canvas.canvasy(y)/self.zoom
         self.zoom=max(.35,min(2.2,value));self.zoom_text.set(f'{self.zoom:.0%}')
         self.draw()
-        region=self.canvas.bbox('all')
-        scroll=self.canvas.cget('scrollregion').split()
-        if region and len(scroll)==4:
-            self.canvas.xview_moveto(max(0,(wx*self.zoom-x)/float(scroll[2])))
-            self.canvas.yview_moveto(max(0,(wy*self.zoom-y)/float(scroll[3])))
-        self.draw()
+        self._position_view(wx*self.zoom-x, wy*self.zoom-y)
 
     def fit_canvas(self):
-        if not self.initialized:return
-        self.canvas.update_idletasks()
-        left,top,right,bottom=scene_bounds(self.project)
-        z=min((self.canvas.winfo_width()-60)/max(1,right-left+70),(self.canvas.winfo_height()-60)/max(1,bottom-top+70),1.25)
+        width, height = self.canvas.winfo_width(), self.canvas.winfo_height()
+        if not self.initialized or width < 80 or height < 80:
+            return
+        left, top, right, bottom = self._canvas_bounds
+        z = min((width-38)/max(1, right-left+52), (height-38)/max(1, bottom-top+52), 1.25)
         self.zoom=max(.35,z);self.zoom_text.set(f'{self.zoom:.0%}');self.draw()
-        scroll=self.canvas.cget('scrollregion').split()
-        self.canvas.xview_moveto(max(0,(left-35)*self.zoom/float(scroll[2])))
-        self.canvas.yview_moveto(max(0,(top-35)*self.zoom/float(scroll[3])))
-        self.draw()
+        self._position_view((left-24)*self.zoom, (top-24)*self.zoom)
 
     def wheel(self,e):
         if e.state & 4:self.set_zoom(self.zoom*(1.12 if e.delta>0 else 1/1.12),(e.x,e.y))
@@ -492,7 +541,8 @@ class SystemWorkspace:
         if self._panning:self.canvas.scan_dragto(e.x,e.y,gain=1)
 
     def end_pan(self,e=None):
-        self._panning=False;self.draw()
+        self._panning=False
+        draw_grid(self)
 
     def hover(self,e):
         if self.drag or self._panning:return
@@ -502,8 +552,12 @@ class SystemWorkspace:
 
     def hit(self, e):
         x, y = self.canvas.canvasx(e.x), self.canvas.canvasy(e.y)
-        items = self.canvas.find_overlapping(x - 5, y - 5, x + 5, y + 5)
-        return next((self.hits[i] for i in reversed(items) if i in self.hits), None)
+        for radius in (1, 4):
+            items = self.canvas.find_overlapping(x-radius, y-radius, x+radius, y+radius)
+            hit = next((self.hits[i] for i in reversed(items) if i in self.hits), None)
+            if hit:
+                return hit
+        return None
 
     def press(self, e):
         self.canvas.focus_set()
@@ -511,10 +565,12 @@ class SystemWorkspace:
         hit = self.hit(e)
         if self._edit_dirty:
             if not self.save_inspector():return
+        previous = self.selected
         if not hit:
             self.selected = None
             self.pan_start(e)
-            self.draw();self.show_inspector()
+            update_selection(self, previous)
+            self.show_inspector()
             return
         kind, identity = hit
         if kind == 'delete':
@@ -531,16 +587,17 @@ class SystemWorkspace:
         elif kind=='diode':
             self.selected=('edge',identity)
             edge=next(v for v in self.project['connections'] if v['id']==identity)
-            p=diode_point(self.project,edge);x,y=self.world_point(e)
+            p=self._canvas_geometry.diode_point(edge);x,y=self.world_point(e)
             self.drag=dict(key=identity,kind='diode',x=x,y=y,original=p,moved=False)
-            self.draw();self.show_inspector()
+            update_selection(self, previous)
+            self.show_inspector()
         else:
             self.selected = hit
             if kind in model.COLLECTIONS:
                 p = self.project['layout']['nodes'][kind + ':' + identity]
                 x,y=self.world_point(e)
                 self.drag = dict(key=kind + ':' + identity,kind='node', x=x,y=y, original=dict(p), moved=False)
-            self.draw()
+            update_selection(self, previous)
             self.show_inspector()
 
     def motion(self, e):
@@ -553,10 +610,7 @@ class SystemWorkspace:
             self._drag_dirty=True
             self.request_draw()
         elif self.link:
-            self.canvas.delete('pending')
-            source = self.nodes[self.link['kind'] + ':' + self.link['id']][2]
-            yy = source['y'] + (102 if self.link['kind'] == 'bus' else 119 + 26 * (self.link['output'] - 1))
-            self.canvas.create_line((source['x']+288)*self.zoom, yy*self.zoom, x*self.zoom, y*self.zoom, width=2, dash=(6, 3), fill=BLUE, tags='pending')
+            draw_pending(self, (x, y))
         elif self._panning:self.pan_motion(e)
 
     def release(self, e):
@@ -567,7 +621,8 @@ class SystemWorkspace:
             self.changed('二极管位置已保存，连线随位置更新。' if self.drag['kind']=='diode' else '节点位置已保存。拖动不触发电源计算。')
         self.drag = None
         self._panning=False
-        if was_panning:self.draw()
+        if was_panning:
+            draw_grid(self)
         hit = self.hit(e)
         if self.link and hit and hit[0] == 'input':
             self.finish_link(hit[1])
@@ -718,6 +773,9 @@ class SystemWorkspace:
                             if unit['id'] == identity:
                                 continue
                             for i, rail in enumerate(unit['rails'], 1):
+                                from qr_bias import internal_port
+                                if internal_port(unit['spec'],i):
+                                    continue
                                 values.append(f"{unit['id']} · OUT{i} · {rail['V_out']:.4g} V")
                                 sources.append(dict(kind='unit', id=unit['id'], output=i))
                         for junction in self.project['junctions']:
@@ -759,10 +817,20 @@ class SystemWorkspace:
         return '已算稳态预算与电源接口满足当前配置'
 
     def show_checks(self):
-        try:check=model.checks(self.project)
-        except Exception as error:
-            messagebox.showerror('系统检查',str(error),parent=self.root);return
+        if self._network_review_window is not None and self._network_review_window.winfo_exists():
+            self._network_review_window.lift()
+            return
         window=tk.Toplevel(self.root);window.title('系统供电预算与接口检查');window.geometry('1000x620')
+        self._network_review_window=window
+        self._populate_network_review(window)
+
+    def _populate_network_review(self,window):
+        for child in window.winfo_children():
+            child.destroy()
+        check=self._review
+        if check is None:
+            ttk.Label(window,textvariable=self.check_summary,style='SystemConclusion.TLabel').pack(padx=16,pady=16)
+            return
         ttk.Label(window, text=self._check_status(check), style='SystemConclusion.TLabel').pack(
             fill='x', padx=16, pady=(16, 5))
         book=ttk.Notebook(window);book.pack(fill='both',expand=True,padx=16,pady=(0, 8))
@@ -776,9 +844,10 @@ class SystemWorkspace:
             for values,ok in rows:tree.insert('', 'end', values=values,tags=() if ok else ('warn',))
         page('功率预算',['端口','正常功率 / W','已算最大功率 / W','配置容量 / W','状态'],[
             ((r['port'],f"{r['normal']:.4g}",f"{r['allocated']:.4g}",f"{r['capacity']:.4g}",'满足容量' if r['ok'] else '待复核'),r['ok']) for r in check['capacity']])
-        page('电压与失电',['节点','可用电压 / V','允许范围 / V','状态'],[
-            ((r['name'],'无供电' if r['source_min'] is None else f"{r['source_min']:.4g}–{r['source_max']:.4g}",f"{r['design_min']:.4g}–{r['design_max']:.4g}",r['note']),r['ok'] and not r['unavailable']) for r in check['interfaces']])
-        ttk.Label(window,text='预算按固定二极管压降计算。OR 支路优先使用高压源，同压时分别检查供电容量。',
+        page('电压与失电',['节点','已确认电压 / V','允许范围 / V','状态'],[
+            ((r['name'],('待确认' if r['unverified'] else '无供电') if r['source_min'] is None else f"{r['source_min']:.4g}–{r['source_max']:.4g}",
+              f"{r['design_min']:.4g}–{r['design_max']:.4g}",r['note']),r['ok'] and not r['unavailable']) for r in check['interfaces']])
+        ttk.Label(window,text='反馈端口按设计设定值检查。非反馈端口使用同一硬件、同一场景负载的耦合工作点。',
                   style='System.TLabel', padding=(16, 8)).pack(fill='x')
 
     def choose_source(self, identity, source):
@@ -838,6 +907,9 @@ class SystemWorkspace:
         if kind == 'edge':
             return self.disconnect(identity)
         self.removal = model.remove_node(self.project, kind, identity)
+        if kind == 'unit':
+            self._unit_tokens.pop(identity, None)
+            self._release_editor(identity)
         self.selected = None
         self.changed('节点已删除，下级输入已断开。可撤销删除。')
         self.render()
@@ -853,9 +925,12 @@ class SystemWorkspace:
                 self.status.set(str(error))
 
     def arrange(self):
+        if not self.save_inspector():
+            return
         model.auto_layout(self.project)
-        self.changed('已按供电层级排列。')
+        self.changed('已按供电层级紧凑排列。')
         self.render()
+        self.fit_canvas()
 
     def new(self):
         self._reset_unit_views()
@@ -888,6 +963,7 @@ class SystemWorkspace:
         self._reset_unit_views()
         self._geometry_origin = None
         self.project = candidate
+        model.auto_layout(self.project)
         self.title.set(self.project['title'])
         self.path = self.selected = self.removal = self.link = self.drag = None
         self._drag_dirty = False
@@ -997,8 +1073,7 @@ class SystemWorkspace:
                 self._editors[identity] = editor
             else:
                 self._release_editor(identity)
-                if len(self._editors) >= self._MAX_EDITORS:
-                    self._release_editor(next(iter(self._editors)))
+                self._trim_editors(self._MAX_EDITORS - 1)
                 container = ttk.Frame(self._views, style='System.TFrame')
                 if is_ldo(unit['spec']):
                     from ldo_ui import LdoDesigner as Designer
@@ -1006,6 +1081,8 @@ class SystemWorkspace:
                     from main import PowerSupplyAnalyzer as Designer
                 app = Designer(self.root, initial_config=copy.deepcopy(unit['spec']), container=container,
                                on_return=self.back_to_architecture)
+                app._workspace_tasks = self.simulation_tasks
+                app._task_unit = (identity, self._unit_tokens.setdefault(identity, object()))
                 editor = {'id': identity, 'spec': copy.deepcopy(unit['spec']), 'app': app,
                           'font_size': size, 'applied_config': None}
                 self._editors[identity] = editor
@@ -1039,6 +1116,8 @@ class SystemWorkspace:
             self.root.configure(cursor='')
 
     def _show_unit_header(self, unit, app):
+        if hasattr(app, 'power_supply_name'):
+            app.power_supply_name = unit['name']
         self._back_button.pack(side='left', before=self._header_title.master, padx=(0, 12))
         self._context_title.set(unit['id'] + ' · ' + unit['name'])
         self._save_state.set('编辑单元参数 · 保存工程可写入文件')
@@ -1046,7 +1125,7 @@ class SystemWorkspace:
         self._calculate_button.grid(row=0, column=2, padx=(0, 8), sticky='ew')
         menu = tk.Menu(self._unit_report_button, tearoff=False)
         if hasattr(app, '_export_report_ui'):
-            menu.add_command(label='设计报告 · Word / Excel / Markdown', command=app._export_report_ui)
+            menu.add_command(label='设计报告 · Word / Excel / HTML / Markdown', command=app._export_report_ui)
         else:
             for kind in ('docx', 'xlsx', 'json'):
                 menu.add_command(label=kind.upper(), command=lambda fmt=kind: app.report(fmt))
@@ -1108,13 +1187,13 @@ class SystemWorkspace:
         if app is None or app is not self.calculator:
             return False
         center = getattr(app, '_simulation_center', None)
-        if center and not center.closed and center.running():
-            self._save_state.set('单元仿真运行中 · 完成或取消后可返回')
-            return False
         if not self._apply_unit_config(app):
             return False
         if center and not center.closed:
-            center.close()
+            if center.running():
+                center.window.withdraw()
+            else:
+                center.close()
         identity = self._editor['id']
         if hasattr(app, 'selected_result_page'):
             self._unit_page_states[identity] = app.selected_result_page()
@@ -1136,7 +1215,6 @@ class SystemWorkspace:
         if self._unit_graph_changed:
             self.render()
         elif previous_selection != self.selected:
-            from system_canvas import update_selection
             update_selection(self, previous_selection)
             self.show_inspector()
         for view, move, position in zip((self.canvas.xview, self.canvas.yview),
@@ -1145,9 +1223,10 @@ class SystemWorkspace:
             if view()[0] != position:
                 move(position)
         self.canvas.focus_set()
-        if self._system_simulation_return:
+        if self._system_simulation_return and not (center and not center.closed and center.running()):
             restore, self._system_simulation_return = self._system_simulation_return, None
             self.root.after_idle(restore)
+        self._system_simulation_return = None
         return True
 
     def _release_editor(self, identity):
@@ -1156,6 +1235,33 @@ class SystemWorkspace:
             return
         if editor is self._editor:
             self._editor = None
+        if self._editor_running(editor):
+            editor['app']._simulation_center.window.withdraw()
+            self._retired_editors.append(editor)
+            return
+        self._dispose_editor(editor)
+
+    @staticmethod
+    def _editor_running(editor):
+        center = getattr(editor['app'], '_simulation_center', None)
+        return bool(center and not center.closed and center.running())
+
+    def _trim_editors(self, limit):
+        for key, editor in list(self._editors.items()):
+            if len(self._editors) <= limit:
+                break
+            if self.calculator is not editor['app'] and not self._editor_running(editor):
+                self._release_editor(key)
+
+    def _collect_simulation_editors(self):
+        for editor in self._retired_editors[:]:
+            if not self._editor_running(editor):
+                self._retired_editors.remove(editor)
+                self._dispose_editor(editor)
+        self._trim_editors(self._MAX_EDITORS)
+
+    @staticmethod
+    def _dispose_editor(editor):
         app = editor['app']
         if hasattr(app, 'dispose'):
             app.dispose()
@@ -1165,6 +1271,7 @@ class SystemWorkspace:
         app.container.destroy()
 
     def _reset_unit_views(self):
+        self._unit_tokens.clear()
         if self._opening_unit is not None:
             self.root.after_cancel(self._opening_unit)
             self._opening_unit = None
@@ -1203,13 +1310,16 @@ class SystemWorkspace:
             self.calculator.report('docx')
 
     def close(self):
+        active = [e for e in (*self._editors.values(), *self._retired_editors) if self._editor_running(e)]
+        if active:
+            for editor in active:
+                center = editor['app']._simulation_center
+                if not center.close_pending:
+                    center.close()
+            self._save_state.set('正在停止后台仿真，等待运行记录保存。')
+            self.root.after(150, self.close)
+            return
         if self.calculator is not None:
-            center = getattr(self.calculator, '_simulation_center', None)
-            if center and not center.closed and center.running():
-                center.close()
-                self._save_state.set('正在停止仿真，运行日志会保留')
-                self.root.after(150, self.close)
-                return
             if not self.back_to_architecture():
                 return
         if not self.save_inspector():return
@@ -1223,6 +1333,8 @@ class SystemWorkspace:
             self.report_process.terminate()
             self.report_process.join(timeout=1)
         self.rename_project()
+        self.simulation_tasks.hide()
+        self._collect_simulation_editors()
         self._reset_unit_views()
         self.root.destroy()
 

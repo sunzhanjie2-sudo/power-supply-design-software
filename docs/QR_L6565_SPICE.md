@@ -44,6 +44,18 @@ QR计算使用无损恒定电容谷底等待和固定RCD的平均电压，不完
 
 ## 模型与芯片逻辑
 
+### OUT2 为控制器供电
+
+在仿真配置中心的「VCC 供电」页选择「启动电阻 + OUT2 辅助绕组」。第二绕组接原边返回，经过 D_O2 和串联限流电阻向 VCC 电容充电。启动前由直流母线通过高压启动电阻和阻断二极管充电。VCC 达到启动阈值后，控制器允许门极驱动，辅助绕组逐步接管。VCC 降到关断阈值时停止驱动并清除异常 CS 锁存。OUT2 为内部电源，在电源树、外部负载扫描和输出电压验收中按此用途处理。独立 SPICE 工程和系统启停均使用同一偏置电路。
+
+欠压关断、启动电流、运行电流、钳位拐点和动态阻抗可分别设置。标配 92 W 例程使用 330 kΩ 启动总阻、22 Ω 辅助整流串阻和 22 µF VCC 电容。按 L6565 规格书典型值初置静态电流，钳位为约 19 V @ 25 mA 的分段线性近似。启动电阻需要按整个电阻串的连续功耗、单颗工作电压及温升校核。栅极驱动的充电电流从 VCC 取用，放电经原边返回。电源树切断输入时，由储能放电过程决定驱动退出和能否重新启动。[ST L6565 数据手册](https://www.st.com/resource/en/datasheet/l6565.pdf)
+
+当输入母线 V<sub>bus</sub> 已建立，空 VCC 电容 C<sub>VCC</sub> 的预充极限为 V<sub>∞</sub> = V<sub>bus</sub> − V<sub>D,start</sub> − R<sub>start</sub>I<sub>CC,start</sub>。R<sub>start</sub> 为启动总阻，V<sub>D,start</sub> 为启动二极管压降，I<sub>CC,start</sub> 为芯片启动静态电流。当 V<sub>∞</sub> > V<sub>on</sub> 时，预估充电时间为 −R<sub>start</sub>C<sub>VCC</sub> ln(1 − V<sub>on</sub>/V<sub>∞</sub>)，其中 V<sub>on</sub> 为 UVLO 开启阈值。仿真按此扩展观察窗，从无预充状态运行并读取实际首脉冲、接管、运行后最低 VCC、欠压次数和钳位峰值。是否达到稳态仍由整周期电荷变化校核。[ST AN1326，第 19–20 页](https://www.st.com/resource/en/application_note/an1326-l6565-quasiresonant-controller-stmicroelectronics.pdf)
+
+对比报告并列设计谷底估算和实际开关时序下的开通前残压。波形侧以门极达到切换阈值前 50 ns 的漏源电压 V<sub>DS</sub> 计算各周期的电容能量 ½C<sub>o(er)</sub>V<sub>DS</sub>²，其中 C<sub>o(er)</sub> 为能量等效电容。累积能量除以观测周期总时长后得到 W。该列用于核对开通时序对能量预算的影响。950 V 示例的 Co(er) = 38 pF 为 0–760 V 的典型等效值，局部残压下采用同一等效值属于近似。器件开通总耗散可用器件模型或台架功率复核。[STP15N95K5 数据手册，表 5 与图 12](https://www.st.com/resource/en/datasheet/stp15n95k5.pdf)
+
+运行后的计算用周期平均电荷平衡。辅助整流平均电流等于芯片静态电流、Q<sub>g</sub>f<sub>s</sub> 栅极平均取流与钳位电流之和，再扣掉仍经启动支路流入的电流。Q<sub>g</sub> 是单周期栅电荷，f<sub>s</sub> 是该工作点的开关频率。效率仅计对外交付的功率，启动支路、串阻、钳位、静态电流与栅极充电进入损耗。
+
 使用原创 `GenericQR_L6565.lib`，参考 [ST L6565 官方数据手册](https://www.st.com/resource/en/datasheet/l6565.pdf) 的 ZCD、UVLO、电流限流、无 ZCD 启动定时器和关断消隐。用户参考库用于研究；其中自定义强拉 COMP 启动、部分硬编码定时器没有直接移植。这个模型不等同厂家认证的硅模型。
 
 没有固定频率开通时钟。辅助绕组电压通过无负载电压映射、RC 和钳位接到 ZCD；上升沿 2.1 V 预备，下降沿 1.6 V 触发，延时后置位开关锁存。CS 经滤波、导通消隐与比较关断。无触发超过 400 µs 时启动定时器补发脉冲。
@@ -52,9 +64,11 @@ QR计算使用无损恒定电容谷底等待和固定RCD的平均电压，不完
 
 软件 COMP/RAMP 保持放大后 CS 量纲，方便直接使用计算器补偿器；等效芯片 COMP 近似为 `2.5 + 3×COMP/(A_CS×CS0)`。CS 钳位近似 `CS0×(1−VFF/3)`，默认 CS0=1.4 V、VFF=0。VFF 为固定测试电压，尚未连接输入分压电路。普通二型/三型补偿是外部理想 SSR 等效，没有模拟内部 OTA 与真实光耦/TL431。
 
-UVLO 默认 13.5 V 启动、9.5 V 关闭。异常 CS 超过 2 V 后锁存，VCC 欠压复位。本例 VCC 是理想 15 V 供电，因此不会自行跌落形成供电打嗝。驱动高电平采用设计 Vgs=10 V，不把 VCC−驱动压降当作精确输出。外部参考缓升、最长导通看门狗属于通用验证假设，不宣称为 L6565 芯片内部功能。
+UVLO 默认 13.5 V 启动、9.5 V 关闭。异常 CS 超过 2 V 后锁存，VCC 欠压复位。「外部理想 VCC」可用于独立固定偏置和旧工程复现。「OUT2 辅助绕组」模式的驱动高电平受 VCC、设计驱动电压及驱动压降共同约束。外部参考缓升与最长导通看门狗属于通用验证模型。
 
 ## 谷底与实际频率检查
+
+效率核算使用第一谷底低阻尼近似 V<sub>DS,val</sub> ≈ max(V<sub>bus</sub> − V<sub>R</sub>, 0)。V<sub>R</sub> 为次级反射到原边的电压。剩余开通能量估计为 E<sub>oss</sub> ≈ C<sub>o(er)</sub>V<sub>DS,val</sub><sup>2</sup>/2，功耗为 E<sub>oss</sub>f<sub>s</sub>。C<sub>o(er)</sub> 为储能等效电容，ZCD 时序使用漏极谐振电容。只提供规格书区间的典型 C<sub>o(er)</sub> 时按恒容估计，衰减、跳谷及电压非线性用开通前原始波形和器件能量数据复核。[ST AN1326，式 (4)–(5)](https://www.st.com/resource/en/application_note/an1326-l6565-quasiresonant-controller-stmicroelectronics.pdf)
 
 主界面 f_sw 是设计频率上限；导出参数 FSW 仅用于步长、测量窗口及 FRA 频带，不是开关时钟。实际频率由输入、负载、励磁电感、谐振电容、检测延时与跳谷共同决定。
 

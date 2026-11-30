@@ -68,7 +68,7 @@ class AcceptanceChecks(unittest.TestCase):
         rows = {r['id']: r for r in snap['rows']}
         self.assertEqual([group['id'] for group in snap['groups']], ['components', 'performance'])
         self.assertEqual({key for key, row in rows.items() if row['group']=='performance'},
-                         {'eta', 'phase_margin', 'out1_ripple'})
+                         {'eta', 'phase_margin', 'out1_ripple', 'out1_transient', 'out1_voltage_low', 'out1_voltage_high'})
         self.assertEqual(rows['bom_C_O1_ripple']['cases']['Vinmax']['calculation'], .91)
         self.assertEqual(rows['bom_R_S1_power']['cases']['Vinmin']['calculation'], .13)
         self.assertEqual(rows['bom_D1_voltage']['cases']['Vinmin']['calculation'], 58.)
@@ -78,7 +78,9 @@ class AcceptanceChecks(unittest.TestCase):
         self.assertEqual((rows['phase_margin']['comparison'], rows['phase_margin']['limit']), ('>', 45.))
         self.assertNotIn('gain_margin', rows)
         self.assertNotIn('fc', rows)
-        self.assertEqual(snap['groups'][1]['summary']['state'], 'pass')
+        self.assertEqual(rows['out1_ripple']['cases']['Vinmin']['status'], 'pass')
+        self.assertIsNone(rows['out1_transient']['cases']['Vinmin']['calculation'])
+        self.assertEqual(snap['groups'][1]['summary']['state'], 'undefined')
         self.assertEqual(bundle, original)
         json.dumps(snap, allow_nan=False)
 
@@ -144,10 +146,12 @@ class AcceptanceChecks(unittest.TestCase):
         row = rows['B_sat']
         self.assertEqual(row['cases']['Vinmin']['status'], 'review')
         self.assertEqual(row['cases']['Vinmin']['margin'], 0.)
-        self.assertTrue(rows['out1_ripple']['limits_vary'])
-        self.assertIsNone(rows['out1_ripple']['limit'])
-        self.assertEqual(rows['out1_ripple']['cases']['Vinmax']['limit'], .07)
-        self.assertEqual(rows['out1_ripple']['cases']['Vinmax']['status'], 'review')
+        self.assertFalse(rows['out1_ripple']['limits_vary'])
+        self.assertEqual(rows['out1_ripple']['cases']['Vinmax']['limit'], .12)
+        p['external_limits'] = dict(outputs={'1': dict(ripple_pp=.07)})
+        ripple = next(row for row in report_snapshot(p, bundle)['rows'] if row['id'] == 'out1_ripple')
+        for cell in ripple['cases'].values():
+            self.assertEqual((cell['calculation'], cell['limit'], cell['status']), (.08,.07,'review'))
         with self.assertRaises(ValueError):
             normalize(dict(criteria=[dict(id='a', comparison='range', lower=2., upper=1.)]))
 
@@ -202,6 +206,20 @@ class AcceptanceChecks(unittest.TestCase):
         snap = report_snapshot(p, bundle, spice_evidence=self.spice(p))
         row = next(r for r in snap['rows'] if r['id'] == 'bom_Q1_voltage')
         self.assertEqual(row['cases']['Vinmax']['simulation'], 71.)
+
+    def test_verified_qr_dense_reverse_peak_feeds_engineering_acceptance(self):
+        from engineering_acceptance import _simulation_acceptance_values
+
+        case = dict(complete=True,nominal_comparable=True,periodicity=dict(stable=True),
+                    white_box=dict(available=True,rows=[dict(ref='D_O1',metric='D_O1 反向电压峰值',simulation=310.)]),
+                    switching_stress=dict(rows=[dict(ref='D_O1',observed=dict(peak_V=285.),
+                        dense_local_peak=dict(peak_reverse_V=360.,event='turn_off'))]))
+        key = 'bom_D_O1_voltage'
+        self.assertEqual(_simulation_acceptance_values(case,multi_output=True)[key],310.)
+        case['qr_dense_replay'] = dict(dense_verified=True)
+        self.assertEqual(_simulation_acceptance_values(case,multi_output=True)[key],360.)
+        case['nominal_comparable'] = False
+        self.assertNotIn(key,_simulation_acceptance_values(case,multi_output=True))
 
     def test_joint_adopted_hardware_match_and_issue_closure(self):
         p, bundle = fixture()

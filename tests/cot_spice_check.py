@@ -41,10 +41,29 @@ class CotSpiceTests(unittest.TestCase):
         self.assertEqual(sum(line.startswith(b'L') for line in body.splitlines()),16)
         self.assertIn(b'SH16 vbus sw16 gate16',body)
         self.assertIn(b'SL16 sw16 0 lo16',body)
-        self.assertEqual(control.count(b'delay(V(ticks),{TON})'),16)
+        self.assertEqual(control.count(b'delay(V(ticks),{EDGE})'),16)
+        self.assertEqual(control.count(b'1e6*{TON}'),16)
+        self.assertIn(b'A_Q16 set16 reset16 0 0 0 0 gate16 0 SRFLOP',control)
+        self.assertIn(b'B_LO16 lo16 0 V=if(time<TSTART,0,1-V(gate16))',control)
         self.assertNotIn('GenericBuckBoostPWM.lib',files)
         self.assertEqual(meta['settings']['fra_enabled'],0.)
         self.assertEqual(meta['settings']['short_test'],0.)
+
+    def test_legacy_line_load_retimes_pulse_timer_without_changing_trigger(self):
+        from cot_line_load import prepare_cot_line_load
+        self.design.pop('cot_config',None)
+        bundle = calculate(self.design, analysis='endpoints', include_loop=False,
+                           include_cross_regulation=False).runtime_bundle()
+        case = bundle['cases'][0]
+        files = cot_project_files(bundle['base_spec'],bundle=bundle,case=case)
+        settings = json.loads(files['manifest.json'])['settings']
+        prepared, _ = prepare_cot_line_load(files, [case['p']], [10.,14.], settings, case['result']['op']['f_sw'])
+        control = prepared['control.inc']
+        self.assertIn(b'V(age1)-1e6*V(baseton)', control)
+        self.assertIn(b'V(age4)-1e6*V(baseton)', control)
+        self.assertIn(b'VSET/(max(V(vbus),VSET+1m)*FREF)', control)
+        self.assertIn(b'delay(V(ticks),{EDGE})', control)
+        self.assertNotIn(b'1e6*{TON}', control)
 
     def test_cot_fra_preserves_pi_timing_and_feedback_injection_nodes(self):
         self.design.update(cot_kp_hz=1200., cot_ki_hz_per_s=560000.,

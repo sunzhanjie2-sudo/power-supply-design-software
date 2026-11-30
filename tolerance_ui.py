@@ -345,7 +345,7 @@ class TolerancePanel(ttk.Frame):
         if ids:
             self.limit_tree.selection_set(selected[0] if selected and selected[0] in ids else ids[0])
 
-    def edit_limits(self):
+    def edit_limits(self, *, on_applied=None):
         from tolerance_metrics import resolve_external_limits
 
         if self.running:
@@ -392,6 +392,8 @@ class TolerancePanel(ttk.Frame):
             self._render_limits(spec)
             self._clear_result('外特性规格已更新。')
             dialog.destroy()
+            if on_applied:
+                on_applied()
 
         actions = ttk.Frame(dialog)
         actions.grid(row=len(fields)+1, columnspan=2, sticky='e', padx=10, pady=8)

@@ -15,6 +15,33 @@ from controller_logic import qr_definition
 
 
 class QRChecks(unittest.TestCase):
+    def test_storage_charge_uses_dielectric_voltage_and_qualified_probe(self):
+        from types import SimpleNamespace
+        import numpy as np
+        from qr_spice_analysis import cycle_current_statistics, charge_balance
+
+        t = np.linspace(0.,.012,12001)
+        i = .01+2.*t
+        capacitance = .001
+        resistance = .05
+        dielectric = 12.+(.01*t+t*t)/capacitance
+        signals = {'i(lp)':i,'i(ls1)':1.+i,'v(out1)':t*0.+12.,'v(sgnd)':t*0.,
+                   'v(cap1)':dielectric+resistance*i,'i(xc_o1:cmain)':i}
+        raw = SimpleNamespace(time=t,trace=signals.__getitem__)
+        cycles = [dict(start_s=n/1000,end_s=(n+1)/1000) for n in range(1,11)]
+        probe = dict(kind='capacitor',positive='cap1',trace='i(xc_o1:cmain)',
+                     storage_model=dict(C=capacitance,ESR=resistance,ESL=0.))
+        result = cycle_current_statistics(raw,dict(cycles=cycles),1,white_box_probes=[probe])
+        balance = charge_balance(result,dict(result=dict(op=dict(R=12.))))
+        storage = balance['rows'][0]['storage_charge']
+        self.assertAlmostEqual(storage['endpoint_C'],.00022)
+        self.assertAlmostEqual(storage['integrated_C'],storage['endpoint_C'])
+        self.assertAlmostEqual(storage['endpoint_percent'],2.2)
+        self.assertFalse(balance['passed'])
+        probe['storage_model']['ESL'] = 1e-9
+        limited = cycle_current_statistics(raw,dict(cycles=cycles),1,white_box_probes=[probe])
+        self.assertNotIn('storage_charge',limited['outputs'][0])
+
     @classmethod
     def setUpClass(cls):
         cls.p=load_spec(json.loads((ROOT/'examples/90W_QR_L6565_300V_TUNED.json').read_text(encoding='utf-8')))
@@ -65,7 +92,7 @@ class QRChecks(unittest.TestCase):
         import re
         analysis=self.files['analysis.inc'].decode('ascii')
         probes=set(re.findall(r'V\(xu_ctrl:([^)]*)\)',analysis,re.I))
-        self.assertEqual(probes,{'filtered','trip'})
+        self.assertEqual(probes,{'filtered','trip','drive'})
         lib=self.files['GenericQR_L6565.lib'].decode('ascii')
         for name in probes:
             self.assertRegex(lib,rf'(?m)^\w+ {name} ')

@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 
 from docx_layout import finalize_book_report, new_document, paragraph, table
+from design_report_identity import design_report_title
 from report_docx import TOPOLOGY, export_design_docx, value
 
 
@@ -39,11 +40,14 @@ def _metrics(case):
     loop = result.get('loop') or {}
     caps = result.get('capacitors') or {}
     devices = _magnetic_devices(result)
+    from switching_stress import rectifier_prediction
+    rectifier = rectifier_prediction(op,op.get('feedback_output',1))
     return dict(eta=result.get('eta'), P_total=result.get('P_total'),
                 D=op.get('D'), f_sw=op.get('f_sw'),
                 I_L_pk=op.get('I_L_pk'), I_L_min=op.get('I_L_min'),
                 I_sw_rms=op.get('I_sw_rms'), V_sw_max=op.get('V_sw_max'),
-                V_d_max=op.get('V_d_max'), ripple_pp=wf.get('ripple_pp'),
+                V_d_max=op.get('V_d_max'), rectifier_crest=rectifier.get('peak_V'),
+                ripple_pp=wf.get('ripple_pp'),
                 cap_in_rms=caps.get('input', {}).get('total_bank'),
                 B_pk=max((dev['B_pk'] for dev in devices if dev.get('B_pk') is not None), default=None),
                 dT=max((dev['dT'] for dev in devices if dev.get('dT') is not None), default=None),
@@ -71,7 +75,8 @@ METRICS = (
     ('I_L_pk', '电感或原边峰值电流', 'A', 1, 'max'),
     ('I_sw_rms', '主开关有效值电流', 'A', 1, 'max'),
     ('V_sw_max', '主开关电压应力', 'V', 1, 'max'),
-    ('V_d_max', '所选路整流反压', 'V', 1, 'max'),
+    ('V_d_max', '所选路整流反压（功率级）', 'V', 1, 'max'),
+    ('rectifier_crest', '所选路开通换流反压首峰', 'V', 1, 'max'),
     ('ripple_pp', '主反馈路低频纹波', 'V', 1, 'max'),
     ('cap_in_rms', '输入电容组纹波 RMS', 'A', 1, 'max'),
     ('B_pk', '最高磁件峰值磁密', 'T', 1, 'max'),
@@ -94,6 +99,8 @@ def _metric_rows(cases, metric_keys=None):
         if key in ('B_pk','dT') and all(((_result(case) or {}).get('mag',{}).get('inductor') or {}).get('design_enabled') is False for case in cases):
             continue
         numbers = [m.get(key) for m in metrics]
+        if key == 'rectifier_crest' and all(number is None for number in numbers):
+            continue
         cells = [value(n*scale if _finite(n) else None, unit) for n in numbers]
         if len(cases) == 2:
             cells.append(_worse(*numbers, direction))
@@ -112,8 +119,11 @@ def _add_hardware(doc, range_result):
             rows.append((label, '外购成品电感', value(dev['L'], 'H'),
                          'DCR '+value(dev['inductor_dcr'], 'Ω')))
             continue
-        turns = (f"Np {dev['Np']} / Ns {dev['Ns']}" if key == 'transformer'
-                 else f"N {dev['N']}")
+        if key == 'transformer':
+            turns = f"Np {dev['Np']} / " + (' / '.join(f"OUT{w['id']} {w['Ns']}" for w in dev.get('windings',[]))
+                                             or f"Ns {dev['Ns']}")
+        else:
+            turns = f"N {dev['N']}"
         wire = (value(dev['d_wire_p'], 'm')+' / '+value(dev['d_wire_s'], 'm')
                 if key == 'transformer' else value(dev['d_wire'], 'm'))
         rows.append((label, str(dev.get('core', '未定义')), turns, wire))
@@ -145,7 +155,7 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
     from contextlib import nullcontext
     from report_architecture import (acceptance_group_line, add_acceptance_report, capture_document,
         comparison_charts, write_paired_modules, module_section, acceptance_snapshot,
-        report_cases, case_heading, review_findings, conclusion_line)
+        report_cases, case_heading, review_findings, conclusion_line, acceptance_columns, combined_bode)
     cases = report_cases(range_result)
     endpoints = range_result['cases']
     base=range_result['base_spec']
@@ -156,14 +166,16 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
     stamp=datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M %Z')
     subtitle=f"{TOPOLOGY.get(base['topology'],base['topology'])}  |  {stamp}"
     if document is None:
-        doc=new_document('开关电源设计评审报告',subtitle,'开关电源设计与环路分析  设计评审')
+        doc=new_document(design_report_title(base, range_result.get('power_supply_name')),
+                         subtitle,'开关电源设计与环路分析  设计评审')
+        doc._compact_design_tables=True
     else:
         doc=document
     acceptance=acceptance_snapshot(base,range_result) if include_conclusion or include_acceptance else None
     if include_conclusion:
         title = f'{chapter_prefix}1 计算评审结论' if chapter_prefix else '1 评审结论'
         module_section(doc, title, level=chapter_level, new_page=False)
-        findings, pending = review_findings(cases)
+        findings, _ = review_findings(cases)
         if failed:
             conclusion_line(doc,'计算不完整，'+'、'.join(failed)+' 求解失败','review')
         elif not fixed:
@@ -179,14 +191,15 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
             if group_line:
                 text += '。' + group_line
             conclusion_line(doc, text, summary['state'])
-        state = 'review' if findings else 'undefined' if pending else 'pass'
-        conclusion_line(doc, f"计算诊断 · 重点复核 {len(findings)} 项，待补数据 {pending} 项", state)
-        if findings:
-            table(doc, ['计算复核项', '当前值与要求'], findings[:5], [2.8, 4.3])
+            from report_acceptance_tables import word_summary
+            labels, _ = acceptance_columns(acceptance, range_result)
+            doc._design_evidence_keys = word_summary(doc, acceptance, labels)
         labels = [case_heading(case, len(cases)) for case in cases]
         table(doc,['关键指标',*labels,*(['较不利端'] if len(cases)==2 else [])],
               _metric_rows(cases,{'eta','I_L_pk','V_sw_max','ripple_pp','dT','min_pm'}),
               [2.35,1.6,1.6,1.55] if len(cases)==2 else [3.8,3.3])
+        if findings:
+            table(doc, ['计算模型复核项', '当前值与要求'], findings, [2.8, 4.3])
         module_section(doc, '共同磁件配置', level=chapter_level+1, size=13, new_page=False)
         _add_hardware(doc,range_result)
         if fixed and len(cases)==2:
@@ -199,8 +212,10 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
     # Keep the complete author as the single source for data, equations and
     # plots. The paired capture renders graphics at their final physical width.
     contents=[];details=[]
+    overlay = combined_bode(cases)
     for case in cases:
         temp=new_document('', '', '')
+        temp._compact_design_tables=True
         result=_result(case)
         if result is not None:
             # Use the portrait chart scale for a single displayed endpoint.
@@ -210,13 +225,17 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
                     corners=case.get('corners') or (corners if case['id']=='Vinmin' else None),
                     comparison=comparison if case['id']=='Vinmin' else None,
                     mos_real_time=mos_real_time,efficiency_curve=case.get('efficiency_curve'),
-                    compensation_state=compensation_state,document=temp,save=False,include_conclusion=False))
+                    compensation_state=compensation_state,document=temp,save=False,include_conclusion=False,
+                    loop_overview=overlay))
         # Temporary shell titles are for page geometry and style only.
         for item in temp.paragraphs[:2]:
             item._p.getparent().remove(item._p)
         contents.append(capture_document(temp))
+    from transformer_report_image import transformer_report_image
     structure=write_paired_modules(doc,contents,cases,chapter_start=chapter_start,
-                                  chapter_prefix=chapter_prefix,chapter_level=chapter_level)
+                                  chapter_prefix=chapter_prefix,chapter_level=chapter_level,
+                                  transformer_picture=transformer_report_image(range_result))
+    doc._has_design_bom = bool(details)
     if include_acceptance:
         add_acceptance_report(doc,base,range_result,title='工程验收与证据',snapshot=acceptance)
     if tolerance_result is not None:

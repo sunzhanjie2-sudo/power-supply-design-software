@@ -13,54 +13,56 @@ def architecture(project):
     from matplotlib.patches import FancyBboxPatch, FancyArrowPatch, Polygon
     from matplotlib import rc_context
     from system_workspace import auto_layout, all_nodes
-    from network_layout import diode_point
+    from network_layout import DIODE_HALF_HEIGHT, DIODE_HALF_WIDTH, NetworkGeometry, WIDTH, node_height, output_anchor
     p = copy.deepcopy(project)
     saved=copy.deepcopy(p.get('layout',{}));auto_layout(p)
     p['layout']['nodes'].update(saved.get('nodes',{}));p['layout']['diodes']=saved.get('diodes',{})
     positions=p['layout']['nodes']
     entries=list(all_nodes(p))
-    xy={n['id']:(positions.get(k+':'+n['id'],dict(x=40,y=50+i*220))['x']/100,
-                  -positions.get(k+':'+n['id'],dict(x=40,y=50+i*220))['y']/100) for i,(k,n) in enumerate(entries)}
-    dpoints={e['id']:diode_point(p,e) for e in p['connections'] if e['mode']=='diode'}
-    maxx=max([v[0]+3.2 for v in xy.values()]+[v['x']/100+.7 for v in dpoints.values()]+[4]);miny=min([v[1]-3.2 for v in xy.values()]+[-v['y']/100-.6 for v in dpoints.values()]+[-3])
-    ratio=(abs(miny)+1)/maxx
+    geometry = NetworkGeometry(p)
+    boxes = geometry.boxes()
+    paths = {edge['id']: geometry.routes(edge, boxes) for edge in p['connections']}
+    left, top, right, bottom = geometry.bounds(path for group in paths.values() for path in group)
+    xmin, xmax = (left-25)/100, (right+25)/100
+    ymin, ymax = (-bottom-27)/100, (-top+24)/100
+    ratio = (ymax-ymin)/(xmax-xmin)
     with rc_context({'font.sans-serif':['Microsoft YaHei','DejaVu Sans'],'axes.unicode_minus':False,'svg.fonttype':'none','svg.hashsalt':'power-network-layout'}):
         fig=Figure(figsize=(11,max(3,min(9,11*ratio))),layout='constrained');FigureCanvasAgg(fig)
         ax=fig.subplots();ax.set_axis_off()
         for e in p['connections']:
-            s=e['source'];a=xy[s['id']];b=xy[e['target']]
-            sy=a[1]-(1.02 if s['kind']=='bus' else 1.19+.26*(s['output']-1))
             color='#2376e5' if e['enabled'] else '#a3acba'
-            start,end=(a[0]+2.88,sy),(b[0],b[1]-.94)
-            mx,my=(start[0]+end[0])/2,(start[1]+end[1])/2
+            linestyle = '-' if e['enabled'] else '--'
+            for route in paths[e['id']]:
+                plot = [(x/100, -y/100) for x, y in route]
+                ax.plot(*zip(*plot), color=color, lw=1.2, linestyle=linestyle)
+                aa, bb = plot[-2:]
+                ax.add_patch(FancyArrowPatch(aa, bb, arrowstyle='-|>', mutation_scale=7, color=color,
+                                             lw=1.1, shrinkA=0, shrinkB=0, linestyle=linestyle, zorder=4))
             if e['mode']=='diode':
-                dp=dpoints[e['id']];mx,my=dp['x']/100,-dp['y']/100
-                segments=[(start,(mx-.44,my)),((mx+.44,my),end)]
-            else:segments=[(start,end)]
-            for aa,bb in segments:
-                ax.add_patch(FancyArrowPatch(aa,bb,arrowstyle='-|>',mutation_scale=10,color=color,lw=1.3,
-                                            linestyle='-' if e['enabled'] else '--',connectionstyle='arc3,rad=0.03'))
-            if e['mode']=='diode':
-                ax.add_patch(FancyBboxPatch((mx-.44,my-.25),.88,.5,boxstyle='round,pad=.01,rounding_size=.07',fc='white',ec='#9bb2cd',lw=1,zorder=5))
-                ax.text(mx,my+.13,e['id'],fontsize=5.5,ha='center',color='#677e9b',zorder=6)
-                ax.add_patch(Polygon([(mx-.23,my+.05),(mx-.1,my-.02),(mx-.23,my-.09)],fc='#edf3ff',ec=color,lw=1,zorder=6))
-                ax.plot([mx-.08,mx-.08],[my-.11,my+.07],color=color,lw=1,zorder=6)
-                ax.text(mx+.17,my-.05,f"{e['vf']:g}V",fontsize=6.5,ha='center',color='#294560',zorder=6)
-            else:ax.text(mx,my+.1,'OUT'+str(s['output']) if s['kind']=='unit' else 'DC',fontsize=6.5,ha='center',color='#7c91aa')
+                dp = geometry.diode_point(e)
+                mx, my = dp['x']/100, -dp['y']/100
+                dw, dh = DIODE_HALF_WIDTH/100, DIODE_HALF_HEIGHT/100
+                ax.add_patch(FancyBboxPatch((mx-dw,my-dh),2*dw,2*dh,boxstyle='round,pad=.01,rounding_size=.07',fc='white',ec='#9bb2cd',lw=1,zorder=5))
+                ax.add_patch(Polygon([(mx-.21,my+.05),(mx-.11,my),(mx-.21,my-.05)],fc='#edf3ff',ec=color,lw=1,zorder=6))
+                ax.plot([mx-.11,mx-.11],[my-.06,my+.06],color=color,lw=1,zorder=6)
+                ax.text(mx+.075,my,f"{e['vf']:g} V",fontsize=6,va='center',ha='center',color='#294560',zorder=6)
+                ax.text(mx,my+dh+.035,e['id'],fontsize=5.5,va='bottom',ha='center',color='#677e9b',zorder=6)
         for kind,n in entries:
-            x,y=xy[n['id']];height=1.58+.26*max(0,len(n.get('rails',[]))-1)
+            point = positions[kind+':'+n['id']]
+            x,y,height = point['x']/100, -point['y']/100, node_height(n)/100
             dark=kind=='bus';fc={'bus':'#10243b','unit':'#f4f7ff','junction':'#f4efff','load':'#eaf7f1'}[kind]
-            ax.add_patch(FancyBboxPatch((x,y-height),2.88,height,boxstyle='round,pad=.02,rounding_size=.08',fc=fc,ec='#94adc9',lw=1))
-            ax.text(x+.14,y-.27,n['id']+' · '+{'bus':'输入源','unit':'电源模块','junction':'二极管 OR','load':'负载'}[kind],fontsize=8,color='#78daeb' if dark else '#2376e5',weight='bold')
-            ax.text(x+.14,y-.58,n['name'][:17],fontsize=10,color='white' if dark else '#172c46',weight='bold')
+            ax.add_patch(FancyBboxPatch((x,y-height),WIDTH/100,height,boxstyle='round,pad=.01,rounding_size=.08',fc=fc,ec='#94adc9',lw=1,zorder=3))
+            ax.text(x+.14,y-.24,n['id']+' · '+{'bus':'输入源','unit':'电源模块','junction':'二极管 OR','load':'负载'}[kind],fontsize=8,color='#78daeb' if dark else '#2376e5',weight='bold',zorder=4)
+            ax.text(x+.14,y-.52,n['name'][:17],fontsize=10,color='white' if dark else '#172c46',weight='bold',zorder=4)
             text=(f"{n['min']:g}–{n['max']:g}V / {n['capacity']:g}W" if dark else
                   f"{n['power']:g}W 负载" if kind=='load' else f"OR 母线容量 {n['capacity']:g}W" if kind=='junction' else n['spec']['topology'])
-            ax.text(x+.14,y-.82,text,fontsize=8,color='#b8cbdc' if dark else '#6b7e94')
+            ax.text(x+.14,y-.80,text,fontsize=8,color='#b8cbdc' if dark else '#6b7e94',zorder=4)
             if kind=='unit':
                 for i,r in enumerate(n['rails'],1):
-                    ax.text(x+2.7,y-1.19-.26*(i-1),f"OUT{i} {r['V_out']:.4g}V",fontsize=7,ha='right',color='#15846d')
-            if not n['enabled']:ax.text(x+2.25,y-.58,'停用',fontsize=8,color='#b67726')
-        ax.set_xlim(0,maxx);ax.set_ylim(miny,.1)
+                    px, py = output_anchor(point, i)
+                    ax.text(px/100-.13,-py/100,f"OUT{i} {r['V_out']:.4g}V",fontsize=7,ha='right',va='center',color='#15846d',zorder=4)
+            if not n['enabled']:ax.text(x+2.52,y-.23,'停用',fontsize=8,color='#b67726',zorder=4)
+        ax.set_xlim(xmin,xmax);ax.set_ylim(ymin,ymax)
         if not entries:ax.text(.5,.5,'供电网络为空',transform=ax.transAxes,ha='center')
         png,svg=BytesIO(),BytesIO();fig.savefig(png,format='png',dpi=150);fig.savefig(svg,format='svg')
         return png.getvalue(),svg.getvalue()

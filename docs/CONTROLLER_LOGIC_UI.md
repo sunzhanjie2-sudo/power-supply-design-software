@@ -10,7 +10,7 @@
 
 ## 以 L6565 准谐振反激为例
 
-L6565 参考图按 ZCD、CS、COMP、VFF、VCC 和 GD 引脚组织。下表描述软件仿真模型中的动作，适用于外部隔离反馈和理想 VCC 供电配置。 [ST L6565 规格书，第 1 页功能框图](https://www.st.com/resource/en/datasheet/l6565.pdf)
+L6565 参考图按 ZCD、CS、COMP、VFF、VCC 和 GD 引脚组织。信号逻辑适用于外部隔离反馈。VCC 可由外部电源固定供电，也可通过启动电阻预充后由 OUT2 辅助绕组接管。 [ST L6565 规格书，第 1 页功能框图](https://www.st.com/resource/en/datasheet/l6565.pdf)
 
 | 信号 | 在仿真模型中的作用 |
 | --- | --- |

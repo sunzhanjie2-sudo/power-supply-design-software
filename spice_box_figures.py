@@ -6,12 +6,65 @@ import re
 import numpy as np
 
 
+def input_source_comparison(case):
+    """Scope and measured quantities of the independent input-source check."""
+    startup = case.get('startup_accuracy') or {}
+    steady = startup.get('steady_accuracy') or {}
+    boundary = steady.get('input_boundary') or {}
+    if not boundary.get('available'):
+        return '', ()
+    resistance = boundary['source_resistance_ohm']
+    scope = (f"输入源固定直流，导出防反旁路电阻为 {resistance*1e6:.4g} µΩ。"
+             +boundary['scope']+'输入分流按当前仿真源阻抗计算。')
+    rows = [row for row in [*startup['devices'],*steady['devices']] if row['ref']=='输入源']
+    return scope, rows
+
+
 def _finish_axes(axes, xlabel='时间 / ms'):
     for axis in np.atleast_1d(axes).ravel():
         axis.grid(alpha=.2)
         if axis.get_legend_handles_labels()[0]:
             axis.legend(fontsize=7, loc='best')
     np.atleast_1d(axes).ravel()[-1].set_xlabel(xlabel)
+
+
+def overlay_startup(axis, pair):
+    if not pair or not pair.get('available'):
+        return
+    for port in pair['ports']:
+        waveform = port['waveform']
+        axis.plot(np.asarray(waveform['time_s'])*1e3,waveform['design_voltage_V'],
+                  linestyle='--',linewidth=1.,label=f"OUT{port['rail']} 独立计算")
+
+
+def startup_current_channels(pair):
+    rows = [row for row in (pair or {}).get('devices', ()) if 'design_current_A' in (row.get('waveform') or {})]
+    source = [row for row in rows if row['ref']=='输入源']
+    phases = [row for row in rows if row['ref']!='输入源']
+    largest = [max(phases,key=lambda row:row['simulation'])] if phases else []
+    return largest+source
+
+
+def draw_startup_currents(fig, channels):
+    axes = np.atleast_1d(fig.subplots(len(channels),1,sharex=True))
+    for axis,row in zip(axes,channels,strict=True):
+        data = row['waveform']
+        time = np.asarray(data['time_s'])*1e3
+        axis.plot(time,data['simulation_current_A'],color='C0',label='LTspice')
+        axis.plot(time,data['design_current_A'],color='C1',linestyle='--',label='独立计算')
+        axis.set_ylabel(row['ref']+' / A')
+    _finish_axes(axes)
+
+
+def draw_startup_limit(fig, result):
+    wave = result['waveform']
+    time = np.asarray(wave['time_s'])*1e3
+    axis = fig.subplots()
+    axis.plot(time,wave['simulation_V'],color='C0',label='LTspice')
+    axis.plot(time,wave['design_V'],color='C1',linestyle='--',label='独立计算')
+    axis.axhline(result['threshold_V'],color='C3',linestyle=':',label='限流阈值')
+    axis.set_ylabel('比较器输入 / V')
+    _finish_axes(axis)
 
 
 def draw_load_step(fig, transient):
@@ -26,6 +79,15 @@ def draw_load_step(fig, transient):
     axes = np.atleast_1d(fig.subplots(1 + bool(others) + (load is not None), 1, sharex=True))
     output = axes[0]
     output.plot(time, data['voltage'], label=f'反馈端口 OUT{feedback}')
+    pair = transient.get('transient_accuracy') or {}
+    if pair.get('available'):
+        for index,(event,stimulus) in enumerate(zip(pair['events'],transient.get('stimulus', ()))):
+            if str(event['rail']) != feedback:
+                continue
+            waveform = event['waveform']
+            event_time = (np.asarray(waveform['time_s']) + stimulus['time_s'])*1e3
+            output.plot(event_time,waveform['design_voltage_V'],color='tab:orange',ls='--',lw=1.,
+                        label='同工况独立计算' if index==0 else None)
     reference = transient.get('reference_v')
     if reference is not None:
         radius = reference * transient.get('band_pct', 2.) / 100.

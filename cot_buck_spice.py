@@ -1,13 +1,13 @@
 """Original COT cadence model and synchronous 1–16 phase switching project."""
 from cot_settings import active as is_cot
 
-MODEL_VERSION = 'GenericInterleavedBuckCOT-1.1'
+MODEL_VERSION = 'GenericInterleavedBuckCOT-1.2'
 _FILES = ('design_params.inc', 'power_stage.inc', 'control.inc', 'analysis.inc')
 FRA_KEYS = ('fra_enabled', 'fra_start_hz', 'fra_stop_hz', 'fra_oct',
             'fra_amplitude_pct', 'fra_cycles', 'fra_timeout_s')
 _SCOPE = (
     '通用 COT 行为模型。电压误差通过有界 PI 改变触发间隔，相位顺序由共享相位累加器安排。'
-    '每次触发经独立延迟形成恒定导通脉冲。相同器件和均匀交错近似稳态均流。',
+    '每相由触发沿置位，通过独立的连续计时状态关断以保持设定导通时间。相同器件和均匀交错近似稳态均流。',
     '软启动为参考电压缓升。当前假定同步双向电感电流，未实现真实 D-CAP+ 内部纹波注入、'
     '自动均流补偿、减相、跳脉冲或逐周期保护。FRA 对应本通用模型的额定负载。',
     '功率管用可控电阻和体二极管代表。输出电容保留单颗 C/ESR 及已启用的 ESL。'
@@ -103,6 +103,7 @@ def project_files(parameters, *, bundle=None, case=None):
         '.param FF={FREF*(VSET+IREF*(RL+DCR))/VSET*VBUS/(VBUS-IREF*(RH-RL))}',
         '.param FBIAS={FF*VSET/(VBUS*FREF*TON)}',
         '.param FMAX={min(FREQCAP,1/(TON+max(TOFFMIN,OFF_FLOOR)))}',
+        '.param EDGE={min(TON/3,1/(PHASES*FMAX)/3)}',
         '.param MAXSTEP={min(TON,1/(PHASES*FMAX))/9}',
     ]
     voltages = list(dict.fromkeys(c['voltage'] for c in cases))
@@ -117,6 +118,7 @@ def project_files(parameters, *, bundle=None, case=None):
         'B_RATE rate 0 V=if(time<TSTART,0,limit(V(request),0,FMAX))',
         'C_TICKS ticks 0 1n ic=0',
         'B_TICKS 0 ticks I=1n*V(rate)',
+        '.model COT_RESET SW(Ron=1 Roff=1e12 Vt=.5 Vh=-.01)',
     ]
     power = [
         'VIN_SOURCE input 0 {VIN}',
@@ -128,8 +130,20 @@ def project_files(parameters, *, bundle=None, case=None):
     ]
     for i in range(1, phases+1):
         offset = (phases-i)/phases
+        # The comparison between the tick accumulator and its delayed copy
+        # only defines a trigger window. A separate continuous age ramp
+        # ends the pulse without rounding its width to the solver time grid.
         control += [
-            f'B_GATE{i} gate{i} 0 V=if(floor(V(ticks)+{offset:.12g})>floor(delay(V(ticks),{{TON}})+{offset:.12g}),1,0)',
+            f'B_EDGE{i} edge{i} 0 V=if(floor(V(ticks)+{offset:.12g})>floor(delay(V(ticks),{{EDGE}})+{offset:.12g}),1,0)',
+            f'C_AGE{i} age{i} 0 1n',
+            f'B_AGE{i} 0 age{i} I=if(V(gate{i})>.5,1m,0)',
+            f'B_AGERESET{i} agereset{i} 0 V=1-V(gate{i})',
+            f'S_AGERESET{i} age{i} 0 agereset{i} 0 COT_RESET',
+            f'B_RESET{i} reset{i} 0 V=if(time<TSTART,1,limit((V(age{i})-1e6*{{TON}})*1000+.5,0,1))',
+            f'B_EDGEOFF{i} edgeoff{i} 0 V=1-V(edge{i})',
+            f'A_USED{i} set{i} edgeoff{i} 0 0 0 0 used{i} 0 SRFLOP Vhigh=1 Vlow=0 Td=1n Trise=1n Tfall=1n',
+            f'B_SET{i} set{i} 0 V=if((V(edge{i})>.5)&(V(used{i})<.5)&(time>=TSTART)&(V(reset{i})<.5),1,0)',
+            f'A_Q{i} set{i} reset{i} 0 0 0 0 gate{i} 0 SRFLOP Vhigh=1 Vlow=0 Td=0 Trise=1p Tfall=1p',
             f'B_LO{i} lo{i} 0 V=if(time<TSTART,0,1-V(gate{i}))',
         ]
         power += [

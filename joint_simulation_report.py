@@ -12,7 +12,10 @@ import json
 import math
 from pathlib import Path
 from urllib.parse import unquote, urlparse
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
+
+
+REPORT_TITLE = '电磁仿真，电路仿真，设计计算联合报告'
 
 
 def _number(value, scale=1, suffix=''):
@@ -223,8 +226,7 @@ def _joint_review(record, design_spec, bundle, evidence, snapshot_issue):
                 exceeded=exceeded, review_rows=review_rows, unique_errors=unique_errors)
 
 
-def _key_results(doc, field, margin, metrics, voltage_observations):
-    from docx_layout import table
+def _key_result_rows(field, margin, metrics, voltage_observations):
     rows = []
     for key, name in (('primary_self_H', '场解原边开路自感 / µH'),
                       ('primary_short_H', '场解原边短路电感 / µH')):
@@ -251,8 +253,7 @@ def _key_results(doc, field, margin, metrics, voltage_observations):
             if len(voltage_observations) > 1:
                 value += f" ({case.get('id', '')})"
             rows.append((name, value))
-    if rows:
-        table(doc, ['关键指标', '本次值'], rows, [3.6, 3.5])
+    return rows
 
 
 def _matrices(doc, field, margin):
@@ -293,17 +294,17 @@ def _matrices(doc, field, margin):
                 paragraph(doc, '采用' + title + '待补。', True)
 
 
-def write_joint_report(path, record, *, design_run=None, spice_result=None, archive_directory=None):
-    """Consume the joint workflow record and optional in-memory design run.
+def _build_joint_document(record, *, design_run=None, spice_result=None, archive_directory=None,
+                          native_acceptance=True):
+    """Build the shared native chapter content from frozen joint evidence.
 
     ``record.field`` is the verified transformer comparison record. ``margin``
     keeps both matrix versions, achieved leakage and the engineering factor.
     An archived run uses its verified saved calculation. ``archive_directory``
     locates the snapshot after the joint run folder is moved. Partial and
     failed stages produce a useful report with explicit gaps.
-    Returns a rendering receipt; the caller owns cancellation / publication.
     """
-    from docx_layout import equation, figure, finalize_book_report, new_document, paragraph, table
+    from docx_layout import equation, figure, new_document, paragraph, table
     from report_architecture import (acceptance_group_line, add_acceptance_report,
                                      conclusion_line, missing_evidence_note, module_section)
     from transformer_sim_report import distinct_endpoint_metrics
@@ -311,11 +312,19 @@ def write_joint_report(path, record, *, design_run=None, spice_result=None, arch
         bundle, snapshot_issue = design_run.runtime_bundle(), None
     else:
         bundle, snapshot_issue = _archived_design_bundle(record, archive_directory)
+    if bundle is not None and not isinstance(bundle.get('base_spec'),dict):
+        bundle, snapshot_issue = None, '设计快照缺少冻结输入，本节保留已有端点摘要。'
     snapshot_source = ('live' if design_run is not None else 'archive') if bundle is not None else None
     from config_io import decode_config
     design_spec = (bundle or {}).get('base_spec') or record.get('adopted_config') or record.get('original_config')
     design_spec = decode_config(design_spec) if isinstance(design_spec, dict) else None
-    evidence = _evidence(record, spice_result)
+    circuit_issue = None
+    try:
+        evidence = _evidence(record, spice_result)
+    except (OSError,ValueError,BadZipFile):
+        evidence, circuit_issue = None, '开关证据文件无法读取。'
+    if evidence is not None and (not isinstance(evidence,dict) or not evidence.get('cases')):
+        evidence, circuit_issue = None, '开关证据缺少可读取的工况记录。'
     voltage_observations = _voltage_observations(evidence)
     transformer = record.get('field') or (record.get('transformer') or {}).get('record') or {}
     field = transformer.get('field') or {}
@@ -329,15 +338,15 @@ def write_joint_report(path, record, *, design_run=None, spice_result=None, arch
     case_label = _input_label(design_spec)
     stamp = datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m-%d %H:%M UTC+08:00')
     subtitle = '  |  '.join(filter(None, (TOPOLOGY.get(topology, topology), case_label, stamp)))
-    doc = new_document('电磁仿真，电路仿真，设计计算联合报告', subtitle,
-                       '开关电源设计与环路分析  联合评审')
+    doc = new_document(REPORT_TITLE, subtitle, '开关电源设计与环路分析  联合评审')
+    chapters = {}
     module_section(doc, '1 评审结论', new_page=False)
     stages = record.get('stages') or []
     review = _joint_review(record, design_spec, bundle, evidence, snapshot_issue)
     acceptance = review['acceptance']
     simulation = review['simulation']
     unique_errors, review_rows = review['unique_errors'], review['review_rows']
-    pending, state = review['pending'], review['state']
+    state = review['state']
     workflow, verdict = review['workflow'], review['verdict']
     workflow_incomplete = review['workflow_incomplete']
     lead = conclusion_line(doc, verdict, state)
@@ -345,12 +354,12 @@ def write_joint_report(path, record, *, design_run=None, spice_result=None, arch
     group_line = acceptance_group_line(acceptance or {})
     if group_line:
         paragraph(doc, group_line, True)
-    exceeded = review['exceeded']
-    paragraph(doc, f'验收超限 {len(exceeded)} 项，待补数据 {pending} 项。{workflow}。', True)
-    if exceeded:
-        table(doc, ['验收超限项', '当前值与限值'], exceeded[:4], [2.3, 4.8])
-        if len(exceeded) > 4:
-            paragraph(doc, f'其余 {len(exceeded) - 4} 项见第 6 章。', True)
+    paragraph(doc, workflow+'。', True)
+    if acceptance and native_acceptance:
+        from report_acceptance_tables import word_summary
+        from report_architecture import acceptance_columns
+        labels, _ = acceptance_columns(acceptance,bundle,design_spec)
+        doc._design_evidence_keys = word_summary(doc,acceptance,labels)
     if review_rows:
         table(doc, ['流程与仿真复核', '本次观察与要求'], review_rows[:4], [2.3, 4.8])
         if len(review_rows) > 4:
@@ -362,11 +371,14 @@ def write_joint_report(path, record, *, design_run=None, spice_result=None, arch
     missing = missing_evidence_note(acceptance or {})
     if missing:
         paragraph(doc, missing, True)
-    _key_results(doc, field, margin, metrics, voltage_observations)
+    key_results = _key_result_rows(field,margin,metrics,voltage_observations)
+    if key_results:
+        table(doc, ['关键指标', '本次值'], key_results, [3.6, 3.5])
     paragraph(doc, '从第 3 章的场解与采用矩阵追溯参数，再对读第 4 章的设计计算和第 5 章的电路仿真。'
               + ('第 6 章记录验收依据。' if acceptance is not None else '')
               + '第 7 章可定位原始证据。', True)
 
+    chapters['run'] = len(doc.element.body)-1
     module_section(doc, '2 共同需求与运行记录', new_page=False)
     if design_spec is not None and bundle is None:
         rails = design_spec.get('outputs') or [design_spec]
@@ -384,6 +396,7 @@ def write_joint_report(path, record, *, design_run=None, spice_result=None, arch
         paragraph(doc, error, True)
     if record.get('resumed_field'):
         paragraph(doc, '场解耗时为本次校验与衔接时间。', True)
+    chapters['field'] = len(doc.element.body)-1
     module_section(doc, '3 变压器场解与参数回填', new_page=False)
     if field:
         material, core, solver = (conditions.get(k) or {} for k in ('material', 'core', 'solver'))
@@ -432,6 +445,7 @@ def write_joint_report(path, record, *, design_run=None, spice_result=None, arch
         for note in image_notes:
             paragraph(doc, note, True)
 
+    chapters['calculation'] = len(doc.element.body)-1
     module_section(doc, '4 采用回填参数后的设计计算', new_page=bundle is not None)
     if snapshot_issue:
         paragraph(doc, snapshot_issue + (' 本节列出已保存的端点摘要。' if metrics else ''), True)
@@ -454,17 +468,19 @@ def write_joint_report(path, record, *, design_run=None, spice_result=None, arch
     else:
         paragraph(doc, '采用矩阵后的计算结果待补。')
 
+    chapters['circuit'] = len(doc.element.body)-1
     if evidence is not None:
         from spice_comparison_report import write_report
         write_report(None, evidence, document=doc, save=False, include_conclusion=False, section_number=5)
     else:
         module_section(doc, '5 电路仿真与设计对照', new_page=False)
-        paragraph(doc, '电路仿真数据待补。')
+        paragraph(doc, circuit_issue or '电路仿真数据待补。')
 
-    if acceptance is not None:
+    if acceptance is not None and native_acceptance:
         add_acceptance_report(doc, design_spec, bundle, joint_record=record,
                               spice_evidence=evidence, title='6 工程验收与证据', snapshot=acceptance)
     trace_start = len(doc.paragraphs)
+    chapters['trace'] = len(doc.element.body)-1
     module_section(doc, '7 适用范围与证据追溯', new_page=False)
     if field:
         paragraph(doc, '线性磁静态场解用于提取自感与互感。交流磁损、饱和和绕组寄生电容需另行评估。', True)
@@ -492,11 +508,7 @@ def write_joint_report(path, record, *, design_run=None, spice_result=None, arch
         for cell in row.cells:
             for p in cell.paragraphs:
                 p.paragraph_format.keep_with_next = True
-    target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    finalize_book_report(doc, nested_chapters_under=4)
-    doc.save(target)
-    return dict(path=str(target), figures=len(doc.inline_shapes), tables=len(doc.tables),
+    receipt = dict(figures=len(doc.inline_shapes), tables=len(doc.tables),
                 equations=len(doc.element.xpath('.//m:oMath')), sections=len(doc.sections),
                 circuit_evidence_available=evidence is not None,
                 complete_design_snapshot=bundle is not None, design_snapshot_source=snapshot_source,
@@ -504,3 +516,19 @@ def write_joint_report(path, record, *, design_run=None, spice_result=None, arch
                 acceptance_state=(acceptance or {}).get('summary', {}).get('state', 'undefined'),
                 engineering_accepted=(acceptance or {}).get('summary', {}).get('state') == 'pass',
                 incomplete=bool(workflow_incomplete or evidence is None or bundle is None))
+    return doc, dict(chapters=chapters,bundle=bundle,spec=design_spec,evidence=evidence,
+                     review=review,key_results=key_results,topology=TOPOLOGY.get(topology,topology),
+                     field_available=bool(field),margin_available=bool(margin)), receipt
+
+
+def write_joint_report(path, record, *, design_run=None, spice_result=None, archive_directory=None):
+    """Export Word from the joint run record and its own completed evidence."""
+    from docx_layout import finalize_book_report
+
+    doc, _, receipt = _build_joint_document(record, design_run=design_run, spice_result=spice_result,
+                                             archive_directory=archive_directory)
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    finalize_book_report(doc, nested_chapters_under=4)
+    doc.save(target)
+    return dict(receipt,path=str(target))

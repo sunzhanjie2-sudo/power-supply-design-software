@@ -147,6 +147,8 @@ def report_for_result(p, res, user_spec=None, range_snapshot=None):
     if op.get('parasitics'):
         from parasitics import summary
         report['parasitics']=summary(op['parasitics'])
+    if op.get('switching_stress'):
+        report['switching_stress'] = copy.deepcopy(op['switching_stress'])
     if res.get('cross_regulation') is not None:
         report['cross_regulation']=copy.deepcopy(res['cross_regulation'])
     report['outputs'] = [dict(id=r['id'],name=r['name'],spec=r['spec'],I_out=r['op']['I_out'],

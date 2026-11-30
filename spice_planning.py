@@ -9,9 +9,10 @@ def qr_charge_observation(parameters):
     if parameters.get('topology')!='QR-FLYBACK':return []
     from isolated_outputs import output_specs
     from capacitor_banks import bank
+    from qr_bias import internal_port
     selected=int(parameters.get('feedback_output',1));rows=[]
     for n,rail in enumerate(output_specs(parameters),1):
-        if n==selected or rail['P_out']<=0:continue
+        if n==selected or rail['P_out']<=0 or internal_port(parameters,n):continue
         capacitance=sum(c['C'] for c in bank(rail))
         tau=rail['V_out']**2/rail['P_out']*capacitance
         rows.append(dict(output=n,RC_s=tau,recommended_observation_s=2*tau))
@@ -58,13 +59,18 @@ def recommend_settings(parameters, settings, scope=None):
         s['stop_ms'] = max(s['stop_ms'], s['short_start_ms'] + s['short_duration_ms'] + after)
     if scope == 'quick':
         s.update(fra_enabled=0., cross_enabled=0., short_test=0., line_load_enabled=0.)
+        if parameters.get('topology') == 'QR-FLYBACK':
+            s['qr_dense_replay'] = 0.
     elif scope == 'full':
         s.update(fra_enabled=1., cross_enabled=float(len(output_specs(parameters)) > 1), line_load_enabled=1.)
         if parameters.get('topology') == 'QR-FLYBACK':
+            s['qr_dense_replay'] = max(1.,s['qr_dense_replay'])
             rails = output_specs(parameters)
             # An unchanged min/max load cannot measure cross regulation. Keep
             # the user's load range; never invent a light-load corner.
-            if rails and not any(float(r.get('P_out_min', r['P_out'])) < float(r['P_out']) for r in rails):
+            from qr_bias import internal_port
+            if rails and not any(float(r.get('P_out_min', r['P_out'])) < float(r['P_out'])
+                                 for r in rails if not internal_port(parameters,r['id'])):
                 s['cross_enabled'] = 0.
     elif scope is not None:
         raise ValueError('未知仿真任务范围')
@@ -76,7 +82,9 @@ def execution_plan(parameters, settings):
     from isolated_outputs import output_specs
     from spice_studies import corner_plan
     from spice_export import normalize_settings
+    from qr_bias import internal_port,with_startup_window
     s = normalize_settings(settings)
+    s = with_startup_window(parameters,s)
     if parameters.get('topology')=='LLC':
         from llc_spice import _time_schedule
         from llc_spice_comparison import _fra_grid
@@ -109,6 +117,12 @@ def execution_plan(parameters, settings):
     voltages = input_boundaries(parameters)
     maximum_step = load_definition(parameters, s)
     rails = output_specs(parameters)
+    rails=[dict(rail,P_out_min=rail['P_out']) if internal_port(parameters,rail['id']) else rail for rail in rails]
+    bindings = (parameters.get('parasitic_config') or {}).get('vendor_models') or {}
+    bound_rectifier = (parameters.get('topology') == 'QR-FLYBACK'
+                       and any(f'D_O{i}' in bindings for i in range(1,len(rails)+1)))
+    dense_replay = bound_rectifier and bool(s['qr_dense_replay'])
+    whole_cycle = dense_replay and s['qr_dense_replay']==2
     cross_requested = bool(s['cross_enabled'] and len(rails) > 1)
     unchanged = bool(rails) and not any(float(r['P_out_min']) < float(r['P_out']) for r in rails)
     cross = cross_requested and not unchanged
@@ -123,6 +137,10 @@ def execution_plan(parameters, settings):
         for name in (['满载从零启动与稳态', '短路注入'] if s['short_test'] else ['满载从零启动与稳态']):
             stages.append(dict(vin=vin, kind='transient', name=name, duration_s=s['stop_ms'] / 1000,
                                timeout_s=s['simulation_timeout_s']))
+        if dense_replay:
+            stages.append(dict(vin=vin,kind='qr_dense_replay',
+                               name='整流管尖峰与整周期加密' if whole_cycle else '原厂整流管稳态尖峰加密复跑',
+                               duration_s=s['stop_ms']/1000,timeout_s=s['simulation_timeout_s']))
         stages.append(dict(vin=vin, kind='load_step', name='反馈路 10% ↔ 90% 双向负载阶跃',
                            duration_s=maximum_step['stop_s'],timeout_s=s['simulation_timeout_s']))
         if s['fra_enabled']:
@@ -138,7 +156,9 @@ def execution_plan(parameters, settings):
     if not s['fra_enabled']:skipped.append('环路 FRA')
     if len(rails) > 1 and not cross:skipped.append('交叉调整率')
     if not s['short_test']:skipped.append('短路注入')
+    if bound_rectifier and not dense_replay:skipped.append('原厂整流管局部加密')
     return dict(voltages=voltages, output_count=max(1,len(rails)), stages=stages, cross_enabled=cross,
+                qr_dense_replay=dense_replay,qr_whole_cycle=whole_cycle,
                 cross_requested=cross_requested,cross_skip_reason=cross_skip_reason,
                 cross_count=len(corners), cross_coverage=coverage, fra_enabled=bool(s['fra_enabled']),
                 fra_points_approx=points, skipped=skipped,
@@ -158,6 +178,8 @@ def plan_text(plan):
             f"{dynamic['low_fraction']:.0%} ↔ {dynamic['high_fraction']:.0%} 独立双向阶跃，结束 {dynamic['stop_s']*1000:g} ms")
     if plan['fra_enabled']:text += f"；FRA 约 {plan['fra_points_approx']} 点/端点 + 半幅复核"
     if plan['cross_enabled']:text += f"；负载角点 {plan['cross_count']} 组/端点"
+    if plan.get('qr_dense_replay'):
+        text += '；每端追加尖峰和整周期加密复跑' if plan.get('qr_whole_cycle') else '；每端追加原厂整流管局部加密复跑'
     if any(stage['kind']=='line_load' for stage in plan['stages']):text += '；线载联合动态 1 次（输入每档 500 ms）'
     if plan['skipped']:text += '。本次不含：' + '、'.join(plan['skipped'])
     if plan.get('cross_skip_reason'):text += '。' + plan['cross_skip_reason']

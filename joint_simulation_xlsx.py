@@ -141,7 +141,7 @@ def _trace_sheet(record, transformer, margin, calculation, evidence, topology):
     return sheet
 
 
-def _acceptance_sheet(snapshot, bundle, spec):
+def _acceptance_sheet(snapshot, bundle, spec, index_sheet):
     from report_architecture import acceptance_columns, missing_evidence_note
     from report_xlsx import write_acceptance_details
     from xlsx_report_writer import WIDTHS
@@ -155,7 +155,9 @@ def _acceptance_sheet(snapshot, bundle, spec):
     state = summary.get('state') or 'missing'
     row = verdict(sheet,5,summary.get('label') or '验收证据待补',missing,
                   'fail' if state == 'review' else state)
-    write_acceptance_details(sheet, row+1, snapshot, labels, rows)
+    write_acceptance_details(sheet, row+1, snapshot, labels, rows, index_sheet=index_sheet,
+                             bom_in_design=bool(bundle and (spec or {}).get('topology')!='LLC' and
+                                                any(c.get('result') and not c.get('error') for c in bundle.get('cases',[]))))
     return sheet
 
 
@@ -196,11 +198,11 @@ def write_joint_xlsx(path, record, *, design_run=None, spice_result=None, archiv
         names = [name for label,name in ((field,'场解'),(margin,'回填矩阵'),(bundle is not None,'计算快照'),
                  (evidence and evidence.get('cases'),'电路试验')) if not label]
         row = note(cover,row,'未取得的主要证据  '+ '、'.join(names)+'。')
-    if exceeded:
-        row = band(cover, row+1, '验收超限项')
-        row = table(cover, row, ('项目', '当前值与限值'), exceeded[:6], spans=(2,6))
-        if len(exceeded) > 6:
-            row = note(cover, row, f'其余 {len(exceeded)-6} 项见「证据·工程验收」。')
+    if review['acceptance']:
+        from report_architecture import acceptance_columns
+        from report_xlsx import write_review_summary
+        labels,_ = acceptance_columns(review['acceptance'],bundle,spec)
+        row=write_review_summary(cover,row+1,review['acceptance'],labels)
     if review['review_rows']:
         row = band(cover,row+1,'流程与仿真复核')
         row = table(cover,row,('项目','观察与要求'),review['review_rows'][:6],spans=(2,6))
@@ -222,11 +224,13 @@ def write_joint_xlsx(path, record, *, design_run=None, spice_result=None, archiv
          stage.get('error') or stage.get('message') or '详见对应工作表')
         for stage in record.get('stages') or ()],spans=(2,1,1,4),state_col=1)
     fields = [_field_sheet(record,transformer,field,margin),_matrix_sheet(field,margin)]
+    acceptance = _acceptance_sheet(review['acceptance'],bundle,spec,cover) if review['acceptance'] else None
     if bundle is not None:
         from report_xlsx import build_input_range_xlsx_sheets
         design, _ = build_input_range_xlsx_sheets(bundle,
             compensation_state=(record.get('adopted_config') or {}).get('__comp'), sheet_prefix='设计·',
-            acceptance=review['acceptance'])
+            acceptance=review['acceptance'],
+            acceptance_target=acceptance.name if acceptance else None)
     else:
         from transformer_sim_report import distinct_endpoint_metrics
         metrics = distinct_endpoint_metrics(calculation.get('endpoint_metrics') or [],comparison=transformer.get('before') or ())
@@ -240,7 +244,6 @@ def write_joint_xlsx(path, record, *, design_run=None, spice_result=None, archiv
     else:
         circuit = [_missing_page('电路·仿真对照','电路仿真与设计对照',circuit_issue or '本次记录没有可使用的开关试验证据。')]
     trace = _trace_sheet(record,transformer,margin,calculation,evidence,topology)
-    acceptance = _acceptance_sheet(review['acceptance'],bundle,spec) if review['acceptance'] else None
     entries = [
         (fields[0].name,'场解与回填','磁芯、绕组、求解条件、回填步骤和场图'),
         (fields[1].name,'L / k 矩阵','逐端口追溯场解和实际采用值'),

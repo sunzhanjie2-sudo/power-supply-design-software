@@ -20,7 +20,9 @@ def _device_params(p,rail=None):
     from diode_curves import refs
     rect,free,_=refs(p,rail)
     bank=p.get('diode_curves',{})
+    energy_cap_pf=(p.get('spice_config') or {}).get('qr_coss_energy_pf',0)
     return dict(diode_curve=bank.get(rect),freewheel_curve=bank.get(free),
+                qr_energy_cap_F=energy_cap_pf*1e-12,
                 Rds_on=p['Rds_on'], tr=p['tr'], tf=p['tf'], Coss=p['Coss'],
                 Qg=p['Qg'], Vgs=p['Vgs'], Vf_diode=p['Vf_diode'],
                 Rd_diode=p['Rd_diode'], Qrr=p['Qrr'],
@@ -206,6 +208,11 @@ def total_losses(op, p, wf=None):
     from mp6005 import design_psr
     psr = design_psr(source_p,op,magd.get('transformer'))
     P_controller = psr['P_controller'] if psr else 0.
+    bias = op.get('qr_bias')
+    useful_output = op['P_out']
+    if bias:
+        useful_output = sum(child['P_out'] for child in op['output_ops'] if child['output_id'] != 2)
+        P_controller = bias['P_quiescent']+bias['P_clamp']+bias['P_startup_path']+bias['P_aux_resistor']
     if psr:
         op['psr'] = psr
         tr = magd.get('transformer')
@@ -237,8 +244,8 @@ def total_losses(op, p, wf=None):
         P_source=source_r*op['I_in_avg']**2
         P_parasitic+=P_source
     P_total = P_semi + P_mag + P_cap + P_cap_in + P_sense + P_rcd + P_din + P_dout + P_clamp + P_controller + P_parasitic
-    P_in = op['P_out'] + P_total
-    eta = op['P_out'] / max(P_in, 1e-30)
+    P_in = useful_output + P_total
+    eta = useful_output / max(P_in, 1e-30)
 
     diode_models=[]
     for item in active_diodes(source_p):
@@ -256,7 +263,7 @@ def total_losses(op, p, wf=None):
                 capacitors=capacitors, P_sense=P_sense,
                 P_rcd=P_rcd, P_din=P_din, P_dout=P_dout, P_clamp=P_clamp, P_parasitic=P_parasitic,
                 P_semi=P_semi, P_mag=P_mag, P_total=P_total, eta=eta,P_source=P_source,
-                P_in=P_in, P_out=op['P_out'], wf=wf, op=op,
+                P_in=P_in, P_out=useful_output, wf=wf, op=op,
                 eta_guess=op['eta_guess'], P_in_est=op['P_in_est'],
                 P_loss_budget=op['P_loss_budget'],
                 eta_delta=eta-op['eta_guess'],
@@ -297,6 +304,9 @@ def compute_design(p):
     from parasitic_ringing import attach
     if not op.get('llc'):
         attach(p,op,wf)
+    if p['topology'] == 'QR-FLYBACK' and (p.get('parasitic_config') or {}).get('switching_stress', {}).get('enabled'):
+        from switching_stress import attach as attach_switching_stress
+        attach_switching_stress(p, op, wf)
     check_calculation_cancelled()
     res = total_losses(op, p, wf)
     return res

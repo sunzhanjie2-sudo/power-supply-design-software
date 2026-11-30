@@ -29,10 +29,14 @@ def prepare_cot_line_load(files, rails, voltages, settings, frequency):
     control=prepared['control.inc'].decode('ascii')
     if low!=high:
         if 'B_BASETON ' not in control:
-            if 'delay(V(ticks),{TON})' not in control:
+            if '1e6*{TON}' in control:
+                control=control.replace('1e6*{TON}','1e6*V(baseton)')
+            elif 'delay(V(ticks),{TON})' in control:
+                control=control.replace('delay(V(ticks),{TON})',
+                    'delay(V(ticks),V(baseton),{max(FIXEDTON,1/FREF)})')
+            else:
                 raise ValueError('未取得 COT 脉宽接口，不能生成输入跨端点的试验')
-            control=control.replace('delay(V(ticks),{TON})',
-                'delay(V(ticks),V(baseton),{max(FIXEDTON,1/FREF)})').replace('FMAX','V(maxrate)')
+            control=control.replace('FMAX','V(maxrate)')
             control+='\nB_BASETON baseton 0 V=if(FIXEDTON>0,FIXEDTON,VSET/(max(V(vbus),VSET+1m)*FREF))\n'
             control+='B_MAXRATE maxrate 0 V=min(FREQCAP,1/(V(baseton)+max(TOFFMIN,OFF_FLOOR)))\n'
         else:

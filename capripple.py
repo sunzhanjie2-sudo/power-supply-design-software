@@ -132,6 +132,12 @@ def cap_bank_esr_loss(t, i_c, f_sw, caps):
     return rail['loss_W'], totals
 
 
+def output_ripple_branches(wf, f_sw, caps):
+    """Compute output branch currents using a specified passive bank."""
+    time = wf['t']
+    return _divide_and_band(wf['i_c'],float(time[1]-time[0]),f_sw,caps)['caps']
+
+
 def capacitor_ripple_analysis(t, i_cin, i_cout, f_sw, in_caps, out_caps,
                               n_harm=20):
     """Full input/output capacitor-bank ripple analysis.

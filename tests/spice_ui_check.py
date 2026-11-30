@@ -102,6 +102,26 @@ class SpiceUICheck(unittest.TestCase):
                 self.assertEqual(applied[0][key],original[key],key)
         finally:root.destroy()
 
+    def test_qr_reference_keeps_auxiliary_winding_bias(self):
+        import json
+        from design_engine.specification import load_spec
+        root=tk.Tk();root.withdraw()
+        try:
+            p=load_spec(json.loads((ROOT/'examples/90W_QR_L6565_252_442V_REFERENCE.json').read_text(encoding='utf-8')))
+            p['spice_config'].update(qr_vcc_mode=1.,qr_vcc_start_r=390e3,qr_coss_energy_pf=38.)
+            applied=[]
+            open_export_dialog(root,p,applied.append)
+            dialog=next(w for w in root.winfo_children() if isinstance(w,tk.Toplevel))
+            notebook=next(w for w in descendants(dialog) if isinstance(w,ttk.Notebook))
+            self.assertIn('VCC 供电',[notebook.tab(tab,'text') for tab in notebook.tabs()])
+            buttons=[w for w in descendants(dialog) if isinstance(w,ttk.Button)]
+            next(w for w in buttons if w.cget('text')=='填入 L6565 QR 参考配置').invoke()
+            next(w for w in buttons if w.cget('text')=='应用到计算器').invoke()
+            self.assertEqual(len(applied),1)
+            for key in ('qr_vcc_mode','qr_vcc_start_r','qr_coss_energy_pf'):
+                self.assertEqual(applied[0][key],p['spice_config'][key])
+        finally:root.destroy()
+
     def test_owned_dialog_and_export(self):
         root=tk.Tk();root.attributes('-alpha',0)
         try:

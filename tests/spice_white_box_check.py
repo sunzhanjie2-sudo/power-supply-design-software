@@ -134,6 +134,20 @@ class WhiteBoxChecks(unittest.TestCase):
         observed=collect(raw,probes,0,1,.5,comparable=False,tolerance=5)
         self.assertTrue(all(row['delta_percent'] is None for row in observed['rows']))
 
+    def test_qr_rectifier_full_window_peak_keeps_the_observed_reverse_stress(self):
+        from types import SimpleNamespace
+        axis = np.array([0.,.25,.5,.75,1.])
+        signals = {'v(rect1)':np.array([20.,-10.,-90.,-10.,20.]), 'v(cap1)':np.full(axis.shape,60.)}
+        raw = SimpleNamespace(time=axis,trace=signals.__getitem__)
+        files = {'design_params.inc':b'', 'analysis.inc':b'', 'GenericQR_L6565.lib':b'',
+                 'power_stage.inc':b'XD_O1 rect1 cap1 GPWR_DIODE\n'}
+        probes = prepare(files,{'result':{'op':{'V_d_max':120.}}})
+        evidence = collect(raw,probes,0.,1.,.5,comparable=True,tolerance=5.)
+        peak = next(row for row in evidence['rows'] if row['unit']=='V')
+        self.assertEqual(peak['simulation'],150.)
+        self.assertIsNone(peak['design'])
+        self.assertIn('同窗计算见开关应力诊断',peak['scope'])
+
     def test_startup_keeps_raw_narrow_peak_and_diode_direction(self):
         from types import SimpleNamespace
         from spice_box_figures import white_startup_sections
@@ -161,6 +175,26 @@ class WhiteBoxChecks(unittest.TestCase):
         incomplete = collect_startup(raw,probes,0,1.5)
         self.assertFalse(incomplete['complete_window'])
         self.assertEqual(incomplete['end_s'],1.2)
+
+    def test_output_ripple_uses_the_executed_esl_choice(self):
+        from capripple import output_ripple_branches
+
+        t = np.arange(600)*1e-7
+        wf = dict(t=t,i_c=np.sin(2*np.pi*50e3*t)+.6*np.sin(2*np.pi*800e3*t))
+        caps = [dict(C=220e-6,ESR=.013,ESL=5e-9),dict(C=10e-6,ESR=.03,ESL=10e-9)]
+        nominal = output_ripple_branches(wf,50e3,caps)
+        expected = output_ripple_branches(wf,50e3,[dict(cap,ESL=0.) for cap in caps])
+        case = dict(result=dict(op=dict(f_sw=50e3),wf=wf,capacitors=dict(output=dict(caps=nominal))))
+        cards = b'XC_O1 cap1 0 GPWR_CAP C=220u\nXC_O1_2 cap1 0 GPWR_CAP C=10u\n'
+        files = {'design_params.inc':b'','analysis.inc':b'.save V(cap1)\n','power_stage.inc':cards}
+        files['manifest.json'] = b'{"settings":{"include_cap_esl":1}}'
+        kept = prepare(dict(files),case)
+        files['manifest.json'] = b'{"settings":{"include_cap_esl":0}}'
+        matched = prepare(dict(files),case)
+        self.assertAlmostEqual(kept[1]['rms'],nominal[1]['total'])
+        self.assertAlmostEqual(matched[1]['rms'],expected[1]['total'])
+        self.assertEqual(matched[1]['configured_rms'],nominal[1]['total'])
+        self.assertNotAlmostEqual(kept[1]['rms'],matched[1]['rms'])
 
     def test_real_deck_device_coverage(self):
         from design_engine.service import calculate

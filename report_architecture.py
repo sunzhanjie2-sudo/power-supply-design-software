@@ -25,18 +25,16 @@ MODULES = OrderedDict([
     ('caps', '电容分流与纹波'), ('magnetics', '磁件与绕制'),
     ('loop', '环路与补偿电路'), ('clamp', '钳位与复位'),
     ('efficiency', '损耗与效率'), ('psr', '原边反馈与控制'),
-    ('review', '边界与工程复核'), ('inputs', '输入参数追溯'),
-    ('cross_regulation', '交叉调整率'), ('bom', '关键器件与降额'),
+    ('inputs', '输入参数追溯'), ('cross_regulation', '交叉调整率'),
 ])
 CHAPTERS = (
     ('需求与共同硬件', ('overview', 'topology')),
     ('功率级与开关过程', ('power', 'clamp')),
-    ('器件选型与损耗', ('devices', 'efficiency', 'bom')),
+    ('器件选型与损耗', ('devices', 'efficiency')),
     ('电容分流与输出纹波', ('caps',)),
     ('磁件设计与绕制', ('magnetics',)),
     ('环路与反馈补偿', ('loop', 'psr')),
     ('负载边界与交叉调整率', ('cross_regulation',)),
-    ('模型边界与待闭合事项', ('review',)),
     ('输入参数与追溯', ('inputs',)),
 )
 _CAPTURE_WIDTH = ContextVar('report_comparison_chart_width', default=None)
@@ -78,6 +76,8 @@ def review_findings(cases):
             continue
         for item in case.get('checks') or result.get('checks') or []:
             key = item['id']
+            if key.startswith('bom_'):
+                continue  # Detailed part-by-part verdicts belong in engineering acceptance.
             if item['state'] == 'undefined':
                 pending.add(key)
             if item['state'] != 'review':
@@ -110,9 +110,35 @@ def shared_report_images(left, right):
     return bool(left and right and left['images'] == right['images'])
 
 
+def combined_bode(cases):
+    """Draw the two existing open-loop traces at their own solved frequencies."""
+    if len(cases) != 2:
+        return None
+    loops = [(case.get('result') or {}).get('loop') for case in cases]
+    if not all(loop and len(loop.get('gains', ())) >= 3 for loop in loops):
+        return None
+    import numpy as np
+    from report_docx import _chart
+    def draw(fig):
+        mag,phase = fig.subplots(1,2)
+        for case,loop in zip(cases,loops):
+            f = loop['f']
+            color = '#'+CASE_COLORS[case['id']]
+            label = case_heading(case,len(cases))
+            mag.semilogx(f,20*np.log10(np.maximum(np.abs(loop['gains'][2]),1e-300)),color=color,label=label)
+            phase.semilogx(f,loop['phases'][2],color=color,label=label)
+            if loop.get('fc'):
+                mag.axvline(loop['fc'],color=color,ls=':',lw=.8)
+        for ax,threshold,unit in ((mag,0,'开环增益 / dB'),(phase,-180,'开环相位 / °')):
+            ax.axhline(threshold,color='#62778A',ls='--',lw=.8)
+            ax.set(xlabel='频率 / Hz',ylabel=unit)
+            ax.grid(which='both',alpha=.2)
+            ax.legend(fontsize=8)
+    return _chart((8.2,2.65),draw)
+
+
 def module_key(title):
     """Stable mapping of the complete legacy author's section headings."""
-    if title.startswith('1.4'): return 'bom'
     if title.startswith('1.3'): return 'cross_regulation'
     if title.startswith('附录'): return 'inputs'
     if title.startswith('1.2'):
@@ -122,7 +148,7 @@ def module_key(title):
     if match:
         return {'0':'topology', '1':'overview', '2':'power', '3':'devices',
                 '4':'caps', '5':'magnetics', '6':'loop', '7':'clamp',
-                '8':'efficiency', '9':'review'}.get(match[1])
+                '8':'efficiency'}.get(match[1])
     return None
 
 
@@ -181,7 +207,8 @@ def prepare_chart(fig,draw=None):
                 ax.tick_params(axis='x',labelsize=6)
             ax.set_xlabel('阶段展开（非等时长；时长见分段表）',fontsize=7)
         budget=max(18,int(ax.get_position().width*fig.get_figwidth()*72/4.5))
-        if ax.get_title():ax.set_title(wrap(ax.get_title(),budget),fontsize=9)
+        if ax.get_title():
+            ax.set_title(wrap(ax.get_title(), budget), fontsize=min(ax.title.get_fontsize(), 9))
         for label in ax.get_xticklabels():
             if '\n' not in label.get_text() and len(label.get_text())>12:
                 label.set_text(wrap(label.get_text(),12))
@@ -269,6 +296,63 @@ def paired_table_data(headers, left_rows, right_rows, left_label='Vinmin', right
     return output_headers, rows
 
 
+def design_table_groups(headers, left, right, labels):
+    """Keep independent quantities in columns for the main engineering tables."""
+    if list(headers) == ['电路需求','当前设定','说明']:
+        a,b = ({(row[0],row[2]):row[1] for row in data} for data in (left,right))
+        rows = []
+        for name,note in dict.fromkeys([*a,*b]):
+            lo,hi = a.get((name,note)),b.get((name,note))
+            rows.append((name,lo if lo==hi else '—',lo if lo!=hi else '—',hi if lo!=hi else '—',note))
+        return [(('电路需求','共用设定',*labels,'说明'),rows,(1.6,1,1,1,2.5))]
+    if headers[:2] == ['位号','器件 / 用途'] and headers[-1]=='配置参数':
+        a,b = ({tuple(row[:-1]): row[-1] for row in rows} for rows in (left,right))
+        common, varying = [], []
+        for key in dict.fromkeys([*a,*b]):
+            lo,hi = a.get(key),b.get(key)
+            common.append((*key,lo if lo==hi else '见端点值'))
+            if lo!=hi:
+                varying.append((key[0],lo if lo is not None else '未提供',hi if hi is not None else '未提供'))
+        groups = [(headers,common,(.8,1.35,.5,1,1.8,.85,2.1))]
+        if varying:
+            groups.append((('参数随工况变化的位号',*labels),varying,(1.3,3,3)))
+        return groups
+    if headers == ['电容','容量','ESR','ESL','纹波 RMS','ESR 损耗']:
+        a,b = ({tuple(row[:4]):row[4:] for row in rows} for rows in (left,right))
+        rows = []
+        for key in dict.fromkeys([*a,*b]):
+            lo,hi = a.get(key,('—','—')),b.get(key,('—','—'))
+            rows.append((*key,lo[0],hi[0],lo[1],hi[1]))
+        return [((*headers[:4],*(f'纹波 RMS · {l}' for l in labels),*(f'ESR 损耗 · {l}' for l in labels)),
+                 rows,(1,.8,.8,.8,1.15,1.15,1.15,1.15))]
+    if headers[0]=='器件损耗位号':
+        a,b = ({row[0]:row[1:] for row in rows} for rows in (left,right))
+        rows = []
+        for key in dict.fromkeys([*a,*b]):
+            lo,hi = a.get(key,('—',)*3),b.get(key,('—',)*3)
+            rows.append((key,lo[0],hi[0],lo[1],hi[1],lo[2],hi[2]))
+        rows.sort(key=lambda row:-max(float(v) for v in row[1:3] if v!='—'))
+        return [((headers[0],*(f'损耗 / W · {l}' for l in labels),*(f'占比 / % · {l}' for l in labels),
+                  *(f'温升 / K · {l}' for l in labels)),rows,(1.5,1,1,1,1,1,1))]
+    if headers[0] == '损耗类别' and len(headers)==3:
+        a,b = ({row[0]:row[1:] for row in rows} for rows in (left,right))
+        rows = []
+        for key in dict.fromkeys([*a,*b]):
+            lo,hi = a.get(key,('—','—')),b.get(key,('—','—'))
+            rows.append((key,lo[0],hi[0],lo[1],hi[1]))
+        return [((headers[0],*(f'损耗 · {l}' for l in labels),*(f'占比 · {l}' for l in labels)),
+                 rows,(2,1.2,1.2,1.2,1.2))]
+    if headers[0] == '反馈路负载阶跃':
+        rows = [(label,*row) for label,data in zip(labels,(left,right)) for row in data]
+        return [(('输入',*headers),rows,(1.3,1.3,1.,1.,1.5,1.2))]
+    if headers[0] in ('错载角点','角点输出电压','角点求解状态','极值对应角点'):
+        # Keep one column per rail even at the six-output limit. The first
+        # cell retains both the corner ID and endpoint without a ninth column.
+        rows = [(str(row[0])+' · '+label,*row[1:]) for label,data in zip(labels,(left,right)) for row in data]
+        return [(headers,rows,(1.8,*([1.]*(len(headers)-1))))]
+    return []
+
+
 def add_comparison_table(doc, headers, left_rows, right_rows, *, title=None,
                          left_label='Vinmin', right_label='Vinmax'):
     if title:
@@ -330,7 +414,11 @@ def add_paired_figure(doc, left_blob, right_blob, caption, *,
         p.paragraph_format.space_before=p.paragraph_format.space_after=Pt(0)
         p.paragraph_format.keep_with_next=True
         if blob:
-            run=p.add_run();run.add_picture(BytesIO(blob),width=Inches(each))
+            from docx.image.image import Image
+            img=Image.from_blob(blob)
+            # Keep the trace and its reading note together on a landscape page.
+            width_inches=min(each,3.7*img.px_width/img.px_height)
+            run=p.add_run();run.add_picture(BytesIO(blob),width=Inches(width_inches))
             run._r.xpath('.//wp:docPr')[0].set('descr',label+' '+caption)
         else:
             _font(p.add_run(label+' 图像未提供'),11)
@@ -342,11 +430,17 @@ def add_paired_figure(doc, left_blob, right_blob, caption, *,
 
 
 def acceptance_snapshot(p, bundle=None, *, joint_record=None, spice_evidence=None):
+    from component_management import evaluate_components
+    from config_io import decode_config
     from engineering_acceptance import report_snapshot
+    from power_stage import DEFAULT_PARAMS
+
     if spice_evidence is None and isinstance(bundle,dict):
         spice_evidence=bundle.get('engineering_acceptance_evidence')
-    return report_snapshot(p, range_result=bundle, joint_record=joint_record,
-                           spice_evidence=spice_evidence)
+    snapshot = report_snapshot(p, range_result=bundle, joint_record=joint_record,
+                               spice_evidence=spice_evidence)
+    snapshot['component_catalog'] = evaluate_components(dict(DEFAULT_PARAMS, **decode_config(p)))
+    return snapshot
 
 
 _ACCEPTANCE_SOURCES = {'calculation': '计算', 'simulation': '仿真', 'measurement': '实测'}
@@ -374,18 +468,31 @@ def _acceptance_threshold(item, values):
 
 
 def acceptance_rows(snapshot):
+    from component_report import derating_basis
     from engineering_acceptance import STATE_LABELS
 
+    catalog = (snapshot.get('component_catalog') or {}).get('checks', [])
+    parts_by_id = {check['id']: check for check in catalog}
     rows=[]
     for item in snapshot.get('rows',[]):
+        check = parts_by_id.get(item.get('id'))
+        voltage_check = (parts_by_id.get('bom_' + check['ref'] + '_voltage')
+                         if check and check['metric'] == 'peak' else None)
         varies = item.get('limits_vary')
         criterion = '分端点列示' if varies else _acceptance_threshold(item, item)
-        if item.get('note'):
-            criterion += '\n' + item['note']
+        if check and not varies:
+            criterion += '\n' + derating_basis(check, item.get('limit'), voltage_check)
+        note = item.get('note', '')
+        if check:
+            note = note.removeprefix('限值来自器件 BOM 与规格。')
+        if note:
+            criterion += '\n' + note
         values=[]
         for case in ('Vinmin','Vinmax'):
             cell=(item.get('cases') or {}).get(case) or {}
             parts = ['限值 ' + _acceptance_threshold(item, cell)] if varies else []
+            if check and varies:
+                parts.append(derating_basis(check, cell.get('limit'), voltage_check))
             for source,name in _ACCEPTANCE_SOURCES.items():
                 value=cell.get(source)
                 state=(cell.get('states') or {}).get(source,'undefined')
@@ -400,7 +507,16 @@ def acceptance_rows(snapshot):
             parts.append('结论 '+STATE_LABELS.get(cell.get('status'),'未评估'))
             if cell.get('margin') is not None:
                 parts.append('最小裕量 '+_acceptance_number(item, cell['margin'], margin=True))
-            reasons = str(cell.get('reason') or '').split('；')
+            for source, condition in (cell.get('conditions') or {}).items():
+                if cell.get(source) is not None:
+                    parts.append(_ACCEPTANCE_SOURCES[source]+'工况 '+condition)
+            if (check and check.get('rating') and cell.get('calculation') is not None
+                    and (cell.get('states') or {}).get('calculation') != 'stale'):
+                parts.append(f"额定使用率 {cell['calculation']/check['rating']:.1%}")
+            reasons = str(cell.get('reason') or '').replace('；', '。').split('。')
+            if check:
+                reasons = [reason for reason in reasons
+                           if not reason.startswith('到器件 BOM 与规格补充额定值')]
             parts.extend(reason for reason in reasons if reason and not reason.startswith((
                 '同电压且MOS事件相同，复用 ', '同电压、同 MOS 事件，沿用 ')) and reason != '未重新仿真')
             values.append('\n'.join(parts))
@@ -446,13 +562,21 @@ def acceptance_columns(snapshot, bundle, parameters=None):
 
 
 def acceptance_sections(snapshot, rows):
+    from component_report import DEVICE_SECTIONS
+
     groups = snapshot.get('groups') or []
     if not groups:
-        return [('', {}, rows)]
-    by_group = {group['id']: [] for group in groups}
+        return [('', {}, [('', rows)] if rows else [])]
+    catalog = (snapshot.get('component_catalog') or {}).get('rows', [])
+    kinds = {check['id']: part['kind'] for part in catalog for check in part['checks']}
+    by_group = {group['id']: {} for group in groups}
     for item, row in zip(snapshot.get('rows', []), rows):
-        by_group[item['group']].append(row)
-    return [(group['title'], group.get('summary') or {}, by_group[group['id']]) for group in groups]
+        kind = kinds.get(item.get('id'), 'magnetic') if kinds and item['group'] == 'components' else ''
+        by_group[item['group']].setdefault(kind, []).append(row)
+    order = (*DEVICE_SECTIONS, '')
+    return [(group['title'], group.get('summary') or {},
+             [(DEVICE_SECTIONS.get(kind, ''), by_group[group['id']][kind])
+              for kind in order if kind in by_group[group['id']]]) for group in groups]
 
 
 def acceptance_group_line(snapshot):
@@ -514,17 +638,45 @@ def add_acceptance_report(doc,p,bundle=None,*,joint_record=None,spice_evidence=N
         if reviews := acceptance_findings(snapshot, labels):
             table(doc, ['超限项目', '当前值与限值'], reviews, [width*.33, width*.67])
     else:
-        for group, group_summary, group_rows in acceptance_sections(snapshot, rows):
+        from component_report import component_reference_tables
+        from report_acceptance_tables import comparison_rows as comparable_rows, detail_table, mark_evidence, simulation_step_rows, word_table
+
+        catalog = snapshot.get('component_catalog') or {}
+        ratings = {c['id']: c for c in catalog.get('checks', [])}
+        if catalog:
+            paragraph(doc, f"降额采用《{catalog['source']}》{catalog['zone']} 区。允许值为额定值乘降额因数。", True)
+        paragraph(doc,'空格以“—”表示该行工况没有读数。裕量取该证据在所列输入下的最小值，效率裕量单位为百分点。',True)
+        for group, group_summary, sections in acceptance_sections(snapshot, snapshot.get('rows', [])):
             if group:
                 module_section(doc, group, level=level+1, new_page=False)
             if group_summary:
                 lead = conclusion_line(doc, group_summary['label'], group_summary['state'])
                 lead.paragraph_format.keep_with_next = True
-            if group_rows:
-                table(doc,['验收指标与证据','限值与依据',*labels],group_rows,
-                      [width*.25,width*.24,*([width*.51/len(labels)]*len(labels))])
-            else:
+            if not sections:
                 paragraph(doc, '未取得适用的验收检查。')
+            for title, group_rows in sections:
+                if title:
+                    module_section(doc, title, level=level+2, new_page=False)
+                headers, data, indices = detail_table(group_rows,labels,ratings)
+                ratios = [2.4,.55,2.45,*([1.] if '器件额定值' in headers else []),1.05,*([1.]*len(labels)),1.,1.2]
+                grid = word_table(doc,headers,data,ratios)
+                mark_evidence(grid,indices,getattr(doc,'_design_evidence_keys',set()),doc)
+        step_headers, steps = simulation_step_rows(snapshot, labels)
+        if steps:
+            module_section(doc,'双向负载阶跃 · 仿真',level=level+1,new_page=False)
+            word_table(doc,step_headers,steps,(.9,1.35,1.1,.85,.85,.9,2.3))
+        compare_headers, compare = comparable_rows(snapshot,labels)
+        if compare:
+            module_section(doc,'同工况计算与仿真偏差',level=level+1,new_page=False)
+            word_table(doc,compare_headers,compare,(2,1,2.5,.65,1,1,1))
+            paragraph(doc,'偏差取仿真值与计算值之差，除以计算值的绝对值。',True)
+        for title, headers, data, widths in component_reference_tables(catalog):
+            if title=='关键器件清单' and getattr(doc,'_has_design_bom',False):
+                continue
+            module_section(doc, title, level=level+1, new_page=False)
+            table(doc, headers, data, [width * size / sum(widths) for size in widths])
+        if catalog and catalog.get('note'):
+            paragraph(doc, catalog['note'], True)
         issues=snapshot.get('issues') or []
         if issues:
             module_section(doc,'补充记录 · 整改',level=level+1,new_page=False)
@@ -564,10 +716,7 @@ def capture_document(doc):
             elif text or element.xpath('.//w:hyperlink'):block.update(kind='note',text=text)
             else:continue
         else:continue
-        target_module,target_heading=module,heading
-        if block['kind']=='table' and block['rows'][0][0]=='核查项':
-            target_module,target_heading='review','完整设计核查明细'
-        sections[target_module].setdefault(target_heading,[]).append(block)
+        sections[module].setdefault(heading,[]).append(block)
     return sections
 
 
@@ -623,11 +772,18 @@ def _append_native(doc,block):
     body.insert(len(body)-1, node)
 
 
-def write_paired_modules(doc,contents,cases,*,chapter_start=2,chapter_prefix='',chapter_level=1):
+def write_paired_modules(doc,contents,cases,*,chapter_start=2,chapter_prefix='',chapter_level=1,
+                         transformer_picture=None):
     """Same module first, then both endpoints; common prose/equations once."""
     if not any(content[module] for content in contents for module in MODULES):
         return dict(paired_tables=0,paired_figures=0,chapters=0)
     single = len(cases) == 1
+    contents = [{module: sections.copy() for module,sections in content.items()} for content in contents]
+    for content in contents:
+        for module,prefix in (('cross_regulation','1.3.1'),('caps','4.1')):
+            for heading in list(content[module]):
+                if heading.startswith(prefix):
+                    content['inputs'][heading] = content[module].pop(heading)
     if not single and doc.sections[-1].page_width < doc.sections[-1].page_height:
         from docx.enum.section import WD_SECTION_START
         sec=doc.add_section(WD_SECTION_START.NEW_PAGE)
@@ -636,6 +792,11 @@ def write_paired_modules(doc,contents,cases,*,chapter_start=2,chapter_prefix='',
     for name,modules in CHAPTERS:
         if not any(content[module] for content in contents for module in modules):continue
         module_section(doc,f'{chapter_prefix}{chapter} {name}',level=chapter_level,new_page=False)
+        if 'magnetics' in modules and transformer_picture:
+            from docx_layout import transformer_figure
+
+            pictures += transformer_figure(doc, transformer_picture, f'图 {chapter}-1',
+                                           width=min(6.2, available_width(doc)))
         chapter+=1
         for module in modules:
             left = contents[0][module]
@@ -660,7 +821,8 @@ def write_paired_modules(doc,contents,cases,*,chapter_start=2,chapter_prefix='',
                         if shared_report_images(a, b):
                             from docx_layout import figure
                             for blob in a['images']:
-                                figure(doc, blob, caption, width=7.1 if caption.startswith('图 0-1') else 4.72)
+                                wide = caption.startswith('图 0-1') or '两端开环幅相' in caption
+                                figure(doc, blob, caption, width=min(8.1,available_width(doc)) if wide else 4.72)
                                 pictures += 1
                             continue
                         for j in range(n):
@@ -684,7 +846,13 @@ def write_paired_modules(doc,contents,cases,*,chapter_start=2,chapter_prefix='',
                                 right_label=cases[1]['id']+' '+str(cases[1]['voltage'])+' V')
                             pictures += int(bool(a and j < len(a['images']))) + int(bool(b and j < len(b['images'])))
                     elif kind=='table':
-                        if a and b and a['rows']==b['rows']:
+                        grids = design_table_groups(a['rows'][0],a['rows'][1:],b['rows'][1:],
+                              tuple(case_heading(case,2) for case in cases)) if a and b and a['rows']!=b['rows'] else []
+                        if grids:
+                            from report_acceptance_tables import word_table
+                            for headers,data,ratios in grids:
+                                word_table(doc,headers,data,ratios)
+                        elif a and b and a['rows']==b['rows']:
                             width=available_width(doc);cols=len(a['rows'][0])
                             # Common hardware/model tables appear once.
                             ratios=a.get('width_ratios') or [1/cols]*cols

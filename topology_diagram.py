@@ -261,8 +261,8 @@ class _Schematic:
                       fontsize=7, bbox=dict(facecolor='white', edgecolor='none', pad=.2))
         self.refs.update(refs)
 
-    def resistor(self, x, y, ref, **kw):
-        return self._part((x, y), (0, 1), ref, 'resistor', **kw)
+    def resistor(self, x, y, ref, *, direction=(0,1), **kw):
+        return self._part((x, y), direction, ref, 'resistor', **kw)
 
     def diode(self, x, y, ref, direction=(1, 0), **kw):
         return self._part((x, y), direction, ref, 'diode', **kw)
@@ -695,10 +695,14 @@ def isolated_components(p, solved=None):
             if solved.get('coupled_model'):
                 r['role']='线性耦合绕组；Lp 为原边开路自感；kij 见左栏⑦'
                 r['values']='Lp='+fmt_eng(p['L'],'H')+'; kij=完整对称矩阵'
+    from qr_bias import internal_port, uses_auxiliary
     for rail in rails:
         i = rail['id']
         fields = [('J_O'+str(i),'输出端口',('V_out','P_out')),('D_O'+str(i),'整流二极管',('Vf_diode','Qrr')),
                   ('C_O'+str(i)+'A','输出电容 A',('C_out','Rc','ESL')),('R_LOAD'+str(i),'等效负载',('P_out',))]
+        if internal_port(p,i):
+            fields[0]=('J_O2','原边芯片 VCC 接线',())
+            fields.pop()
         if rail['d_out_enable']: fields.append(('D_B'+str(i),'输出防反二极管',('Vf_dout',)))
         if p['topology']=='ACF-FORWARD':
             fields += [('D_F'+str(i),'续流二极管',('Vf_diode',)),('L_O'+str(i),'独立输出电感',('L',))]
@@ -712,6 +716,13 @@ def isolated_components(p, solved=None):
         for j,c in enumerate(bank(rail),1):
             rows.append(dict(ref=output_ref(i,j,True),role=f'OUT{i} 输出电容 {j}',
                 values='; '.join(k+'='+fmt_eng(c[k],u) for k,u in (('C','F'),('ESR','Ω'),('ESL','H'))),keys=('output_capacitors',)))
+    if uses_auxiliary(p):
+        config=p.get('spice_config') or {}
+        rows.extend((
+            dict(ref='R_VCC_START',role='母线到 VCC 的高压启动电阻组',values=fmt_eng(config.get('qr_vcc_start_r',330000.),'Ω'),keys=()),
+            dict(ref='D_VCC_START',role='启动支路阻断二极管',values='等效 Vf='+fmt_eng(.7,'V'),keys=()),
+            dict(ref='R_VCC_AUX',role='OUT2 整流充电串联限流',values=fmt_eng(config.get('qr_vcc_aux_r',22.),'Ω'),keys=()),
+        ))
     if p.get('feedback_mode')=='PSR-MP6005':
         for ref,role,key in [('N_A','独立辅助采样绕组','psr_Na'),('R_FBH','FB 分压上电阻','psr_RfbH'),
                              ('R_FBL','FB 分压下电阻（0=自动）','psr_RfbL'),('R_REG','SENSE 补偿/抖频设置','psr_Rreg'),
@@ -729,6 +740,7 @@ def draw_isolated(ax, p, solved=None, *, label_operating_values=True, interactiv
     """Expanded winding drawing. Each secondary has its own local return."""
     from isolated_outputs import output_specs
     from capacitor_banks import bank, output_ref
+    from qr_bias import internal_port, uses_auxiliary
     rails = output_specs(p) or [dict(p,name='OUT1',id=1)]
     rows = isolated_components(p,solved); refs={r['ref'] for r in rows}
     psr = p.get('feedback_mode') == 'PSR-MP6005'
@@ -789,6 +801,13 @@ def draw_isolated(ax, p, solved=None, *, label_operating_values=True, interactiv
                           gate_dx=-1.12, gate_escape=((4.13, -.62),))
     elif 'D_SN1' in refs:
         _draw_flyback_rcd(s, y, 7)
+    if uses_auxiliary(p):
+        start_y=y-7.
+        a,b=s.resistor(1.8,start_y,'R_VCC_START',direction=(1,0))
+        c,d=s.diode(4.25,start_y,'D_VCC_START')
+        s.wire((.65,start_y),a); s.wire(b,c); s.wire(d,(5.2,start_y))
+        s.text(.1,start_y,'VIN_BUS',ha='right',fontsize=6.8)
+        s.text(5.27,start_y,'VCC',ha='left',fontsize=6.8)
     if zcd == 0:
         s.port('ZCD_RAW+', (7, y-3), (7.95, y-3), side='right')
         s.port('ZCD_RAW−', (7, y), (7, y-.21), side='left')
@@ -800,6 +819,7 @@ def draw_isolated(ax, p, solved=None, *, label_operating_values=True, interactiv
     s.wire((9,-2),(9,height),ls='--',lw=.8,color='#9aaec1')
     for rail, output_caps in zip(rails,output_banks):
         i=rail['id']; yy=height-2-5*(i-1); low=yy-2.8
+        bias=internal_port(p,i)
         with s.mark('T1'):
             a,b=s.inductor(10,yy-1.4,None,direction=(0,1))
             s.node(9.65,yy-.55 if p['topology']=='ACF-FORWARD' else low+.55)
@@ -812,16 +832,20 @@ def draw_isolated(ax, p, solved=None, *, label_operating_values=True, interactiv
             c,d=s.diode(13.2,yy-1.4,f'D_F{i}',direction=(0,1),label_side=-1)
             s.wire((13.2,low),c); s.wire(d,(13.2,yy)); s.wire(b,(13.2,yy))
             c,d=s.inductor(14.5,yy,f'L_O{i}'); s.wire(b,c); s.wire(d,(20,yy))
+        elif bias:
+            c,d=s.resistor(14.3,yy,'R_VCC_AUX',direction=(1,0))
+            s.wire(b,c); s.wire(d,(20,yy))
         else: s.wire(b,(20,yy))
         s.capacitor_bank(output_caps, [output_ref(i, j, True) for j in range(1, len(output_caps)+1)],
                          output_slot, yy, low)
         if f'D_B{i}' in refs:
             a,b=s.diode(20.5,yy,f'D_B{i}'); s.wire((20,yy),a); s.wire(b,(22.7,yy))
         else: s.wire((20,yy),(22.7,yy))
-        with s.mark(f'R_LOAD{i}'):
-            a,b=s.resistor(22.,yy-1.4,None)
-            s.text(21.5,yy-1.4,f'R_LOAD{i}',ha='right',fontsize=7.5)
-        s.wire((22,yy),b); s.wire(a,(22,low))
+        if not bias:
+            with s.mark(f'R_LOAD{i}'):
+                a,b=s.resistor(22.,yy-1.4,None)
+                s.text(21.5,yy-1.4,f'R_LOAD{i}',ha='right',fontsize=7.5)
+            s.wire((22,yy),b); s.wire(a,(22,low))
         main=i==p.get('feedback_output',1)
         if control_ports and main and not psr:
             lift = .48 if control_anchors is not None else .71
@@ -834,6 +858,8 @@ def draw_isolated(ax, p, solved=None, *, label_operating_values=True, interactiv
             title = f"J_O{i} ·{suffix} {rail['V_out']:.4g}V / {rail['P_out']:.4g}W"
         else:
             title = f"J_O{i}"+(' · '+name if name else '')
+        if bias:
+            title='OUT2 · 芯片 VCC'
         if main:
             title += ' ★'
         title += f' · 电容 {len(output_caps)} 颗 · ΣC={fmt_eng(sum(c["C"] for c in output_caps), "F")}'
@@ -841,7 +867,9 @@ def draw_isolated(ax, p, solved=None, *, label_operating_values=True, interactiv
             s.terminal(22.7,yy); s.terminal(22.7,low)
             s.text(17., yy+1.5, title, fontsize=7 if len(rails) > 3 else 7.5,
                    bbox=dict(facecolor='white', edgecolor='none', pad=.3))
-        s.text(23., low, f'SGND{i}', fontsize=7, ha='left')
+        s.text(23., low, 'PGND' if bias else f'SGND{i}', fontsize=7, ha='left')
+        if bias:
+            s.text(23., yy,'VCC',fontsize=7,ha='left')
     if embedded_psr:
         s.refs.update(draw_psr_network(ax, origin=(0,-6), interactive=interactive or control_ports,
                                        hits=hits, control_ports=control_ports))

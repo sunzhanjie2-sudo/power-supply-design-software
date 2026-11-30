@@ -32,4 +32,8 @@ def decode_config(config):
             if key == 'topology' and value == 'FLYBACK-QR':
                 value = 'QR-FLYBACK'
         result[aliases.get(key, key)] = value
+    # Older desktop projects kept output limits inside the tolerance editor.
+    profile = config.get('__tolerance')
+    if 'external_limits' not in result and isinstance(profile, dict) and 'external_limits' in profile:
+        result['external_limits'] = profile['external_limits']
     return result

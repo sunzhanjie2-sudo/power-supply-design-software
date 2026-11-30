@@ -21,11 +21,12 @@ class AdvancedCotChecks(unittest.TestCase):
         b=calculate(p or self.p,analysis='endpoints',include_loop=False,include_cross_regulation=False).runtime_bundle()
         return project_files(b['base_spec'],bundle=b,case=b['cases'][0])
 
-    def test_absent_engineering_config_preserves_original_cadence(self):
+    def test_absent_engineering_config_uses_cadence_without_engineering_controls(self):
         files=self.generate();meta=json.loads(files['manifest.json'])
         self.assertEqual(meta['model_version'],MODEL_VERSION)
-        self.assertIn(b'delay(V(ticks),{TON})',files['control.inc'])
-        self.assertNotIn(b'A_Q1',files['control.inc'])
+        self.assertIn(b'delay(V(ticks),{EDGE})',files['control.inc'])
+        self.assertIn(b'V(age1)-1e6*{TON}',files['control.inc'])
+        self.assertNotIn(b'B_OCP1',files['control.inc'])
 
     def test_current_feedback_mismatch_protection_and_fixture_are_explicit(self):
         self.p['cot_config']=dict(model='current_feedback',current_feedback_hz_per_a=2000.,

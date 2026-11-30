@@ -1,5 +1,16 @@
 """Key components and grouped stress checks for Word and Excel."""
+import math
+
 from component_management import SOURCE, STATUS, evaluate_components, stress_groups
+
+
+DEVICE_SECTIONS = {
+    'mos': 'MOS 应力与降额',
+    'diode': '二极管应力与降额',
+    'capacitor': '电容应力与降额',
+    'resistor': '电阻功耗与降额',
+    'magnetic': '磁件磁密与温升',
+}
 
 
 _GROUP_NOTES = {
@@ -44,16 +55,51 @@ def _conclusion(check):
     return '待补' + '、'.join(missing)
 
 
-def add_component_report(doc, p, res):
+def component_reference_tables(data):
+    """Identify the devices and their rated conditions without duplicating verdicts."""
+    if not data.get('rows'):
+        return
+    yield '关键器件清单', ['位号 / 数量', '用途', '厂家', '型号', '封装'], [
+        (f"{row['ref']} / {row['quantity'] or '参考'}", row['role'],
+         row.get('manufacturer') or '—', row.get('model') or '—', row.get('package') or '—')
+        for row in data['rows']], [.9, 2.2, 1.2, 1.7, 1.1]
+    conditions = {}
+    for row in data['rows']:
+        detail = '。'.join(filter(None, (row.get('conditions'), row.get('note'))))
+        if detail:
+            conditions.setdefault(detail, []).append(row['ref'])
+    if conditions:
+        yield '额定条件与资料', ['位号', '额定条件与备注'], [
+            ('、'.join(refs), detail) for detail, refs in conditions.items()], [1.5, 5.6]
+
+
+def derating_basis(check, limit, voltage_check=None):
+    """Describe a frozen limit with the matching rule in the device catalog."""
+    if check is None:
+        return ''
+    rule = check
+    if limit is not None:
+        rule = next((candidate for candidate in (check, voltage_check)
+                     if candidate and candidate['limit'] is not None
+                     and math.isclose(candidate['limit'], limit, rel_tol=1e-9, abs_tol=1e-12)), None)
+    rating = check['rating']
+    if check['metric'].startswith('current_'):
+        return '待补适用电流' if rating is None else 'BOM 适用电流 ' + _reading(rating, check['unit'])
+    basis = '待补额定值' if rating is None else '额定值 ' + _reading(rating, check['unit'])
+    if rule is None:
+        return basis + '\n限值取计算快照'
+    if rule['factor'] is None:
+        return basis + '\n待补降额因数'
+    basis += f" × {rule['factor']:.0%}" if rating is not None else f"\n降额因数 {rule['factor']:.0%}"
+    return basis + '\n' + rule['source'].removeprefix(SOURCE + ' / ')
+
+
+def add_component_report(doc, p, res, *, title='1.4  关键器件与降额'):
     from docx_layout import _font, paragraph, section, table
 
     data = evaluate_components(p, res)
-    section(doc, '1.4  关键器件与降额')
+    section(doc, title)
     paragraph(doc, f"采用《{data['source']}》{data['zone']} 区。允许值等于额定值乘降额因数。{data['note']}", True)
-    table(doc, ['位号 / 数量', '用途', '厂家', '型号', '封装'], [
-        (row['ref'] + (' / 1' if row['quantity'] else ' / 参考'), row['role'],
-         row.get('manufacturer') or '—', row.get('model') or '—', row.get('package') or '—')
-        for row in data['rows']], [.9, 2.2, 1.2, 1.7, 1.1])
     for group in stress_groups(data):
         kind, checks = group['kind'], group['checks']
         doc.add_heading(group['title'], 3)
@@ -77,11 +123,6 @@ def add_component_report(doc, p, res):
         sources = dict.fromkeys(check['source'].removeprefix(SOURCE + ' / ') for check in checks)
         paragraph(doc, '规则出处为 ' + '、'.join(sources) + '。', True)
 
-    conditions = {}
-    for row in data['rows']:
-        detail = '。'.join(filter(None, (row.get('conditions'), row.get('note'))))
-        if detail:
-            conditions.setdefault(detail, []).append(row['ref'])
-    if conditions:
-        table(doc, ['位号', '额定条件与备注'],
-              [('、'.join(refs), detail) for detail, refs in conditions.items()], [1.5, 5.6])
+    for heading, headers, rows, widths in component_reference_tables(data):
+        doc.add_heading(heading, 2)
+        table(doc, headers, rows, widths)

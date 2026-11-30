@@ -133,8 +133,16 @@ def _summarize_case(case, raw, settings, *, white_box_probes=()):
     white_box=collect(raw,white_box_probes,a,b,b-4/freq,comparable=nominal,tolerance=tolerance)
     startup_end=min(step,shutdown) if shutdown>0 else step
     white_box_startup=collect_startup(raw,white_box_probes,0.,startup_end) if white_box_probes else {}
+    waveform_trends = []
+    if nominal:
+        from spice_accuracy import capacitor_ripple_trace, cycle_trends
+        ranges = list(zip(rises1[-6:-1],rises1[-5:]))
+        channels = [(f'PH{i} 电感电流',wf['t'],current,f'i(l{i})',None)
+                    for i,current in enumerate(wf['iL_phases'],1)]
+        channels.append(('OUT1 端口电压纹波',wf['t'],capacitor_ripple_trace(wf,settings.get('include_cap_esl')),'v(out1)',None))
+        waveform_trends = cycle_trends(raw,ranges,channels,1/f_ref)
     return dict(measurements=measurements, rows=rows, phase_table=phase_table,dynamic=dynamic,white_box=white_box,
-                white_box_startup=white_box_startup,
+                white_box_startup=white_box_startup,waveform_trends=waveform_trends,
                 steady_before_step=quality, nominal_comparable=nominal, gate_widths_match=gates_ok,black_box=black_box,
                 actual_end_s=float(raw.time[-1]), startup=startup, switching=steady, complete=True)
 
@@ -149,6 +157,7 @@ def _write_report(path, evidence):
     from report_architecture import available_width, module_section, conclusion_line
     from spice_black_box import PHASE_MARGIN_RULE, black_box_sections
     from spice_box_figures import (STARTUP_HEADERS, STARTUP_WIDTHS, draw_load_step, draw_line_load,
+                                  draw_startup_currents, overlay_startup, startup_current_channels,
                                   white_sections, white_startup_sections)
 
     def fmt(v):
@@ -188,6 +197,14 @@ def _write_report(path, evidence):
     missing_inventory=any(not (case.get('white_box') or {}).get('rows') for case in cases)
     state = 'fail' if failed else 'review' if pending or deviations or fra_pending or reviews or white_missing or white_deviations or missing_inventory else 'pass'
     conclusion_line(doc, f'{len(cases)} 个输入端点：{failed} 个超限，{reviews} 个证据或验收待复核；{deviations} 项计算与仿真偏差待复核。', 'review' if state == 'fail' else state)
+    if evidence.get('accuracy'):
+        from spice_accuracy import summary_text
+        audit = evidence['accuracy']
+        conclusion_line(doc, '非环路一致性　'+summary_text(audit),
+                        'review' if audit['failed'] or audit['pending'] else 'pass')
+        table(doc, ['工况','波形','最低相关系数','趋势'],[
+            (case['id'],item['metric'],fmt(item['minimum_correlation']),item['status'])
+            for case in audit['cases'] for item in case['trends']], [1.0,3.2,1.2,1.6])
     paragraph(doc,'稳态、动态和环路分别验收。半幅 FRA 一致性表示测量有效；稳定裕度与模型偏差另按所列门限判定。未测得增益裕度列为未覆盖。')
     table(doc, ['工况', 'Vin / V', 'OUT1 / V', '额定窗口'], rows, [1.2,.85,1.0,4.05])
     paragraph(doc,('白盒测量：已取得 '+str(len(white_rows)-white_missing)+'/'+str(len(white_rows))+' 项器件统计，'
@@ -215,6 +232,9 @@ def _write_report(path, evidence):
             [2.2,1.05,1.25,2.6])
     for c in cases:
         module_section(doc,fmt(c['voltage'])+' V 验收结果',level=2,new_page=False)
+        if c.get('output_acceptance'):
+            from acceptance_ports import REPORT_COLUMNS, report_cells
+            table(doc, REPORT_COLUMNS, list(report_cells(c)), [2.3,1,1,1,.8,2])
         review=[r for r in c['acceptance']['rows'] if r['status'] in ('fail','review','not_covered')]
         if review:
             failed_rows=[r for r in review if r['status']=='fail']
@@ -246,6 +266,7 @@ def _write_report(path, evidence):
             evidence_chart('输入与负载重复切换波形',lambda chart:draw_line_load(chart,line_load),4.0)
     else:
         paragraph(doc,'未覆盖：'+str(line_load.get('error') or '本次未选择线载联合试验')+'。不以固定输入负载阶跃代替。')
+    accuracy_by_id = {row['id']:row['quantities'] for row in (evidence.get('accuracy') or {}).get('cases', ())}
     for c in cases:
         title=fmt(c['voltage'])+' V'
         module_section(doc,title+' · 端口测试',level=2,new_page=False)
@@ -254,16 +275,28 @@ def _write_report(path, evidence):
             paragraph(doc,note)
             if values:
                 table(doc,headers,values)
+            group = {'开机时间与过冲':'启动','双向负载阶跃与恢复':'负载阶跃'}.get(name)
+            matched = [row for row in accuracy_by_id.get(c['id'], ()) if row['group']==group and
+                       (row['design'] is not None or row['simulation'] is not None)]
+            if matched:
+                table(doc,['独立计算指标','计算','仿真','偏差 / %','结论'],[
+                    (row['metric'],fmt(row['design'])+' '+row['unit'],fmt(row['simulation'])+' '+row['unit'],
+                     fmt(row['delta_percent']),row['reason'] or row['status']) for row in matched])
             if name=='开机时间与过冲' and c.get('startup',{}).get('time'):
                 def startup_chart(chart):
                     axis=chart.subplots()
                     trace=c['startup']
                     axis.plot(np.asarray(trace['time'])*1000,trace['v(out1)'],label='OUT1')
                     axis.plot(np.asarray(trace['time'])*1000,trace['v(ref)'],':',label='参考（电容端）')
+                    overlay_startup(axis,c.get('startup_accuracy'))
                     axis.set(xlabel='时间 / ms',ylabel='电压 / V')
                     axis.grid(True,alpha=.22)
                     axis.legend()
                 evidence_chart(title+' 额定负载开机',startup_chart,2.5)
+                channels = startup_current_channels(c.get('startup_accuracy'))
+                if channels:
+                    evidence_chart(title+' 启动电流峰值包络',
+                                   lambda chart:draw_startup_currents(chart,channels),3.0)
             if name=='双向负载阶跃与恢复':
                 transient=c.get('load_transient') or {}
                 wave=transient.get('waveform') or {}
@@ -460,6 +493,7 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
     from engineering_acceptance import input_fingerprint
     from spice_runtime import _run, read_log, TransientRaw, endpoint_workers, run_endpoint_cases
     from cot_spice_fra import run_fra
+    from cot_switching_boundary import compare_startup, compare_steps, model_factory
     from spice_boundary import endpoint_cases, run_load_transient
     from cot_acceptance import apply_boundary_step
     from spice_white_box import prepare
@@ -467,6 +501,7 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
     start = time.monotonic()
     base = bundle['base_spec']
     cases = endpoint_cases(base,bundle['cases'])
+    maximum_frequency = max(case['result']['op']['f_sw'] for case in cases)
     bundle = dict(bundle,cases=cases)
     settings = transient_settings(base.get('spice_config'),cases)
     destination=Path(destination).resolve()
@@ -475,6 +510,7 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
     xlsx_path = destination.with_suffix('.xlsx')
     evidence = dict(schema='powerdesign-spice-comparison-2', model=MODEL_VERSION, topology='BUCK',
                     cot=True, cases=[], input_fingerprint=input_fingerprint(base), settings=settings,
+                    electrical_fingerprint=input_fingerprint(base,electrical_only=True),
                     parameters={'V_out':base['V_out'],'cot_config':base.get('cot_config') or {}},
                     input_range_V=[c['voltage'] for c in cases])
     workers = endpoint_workers(len(cases), settings['simulation_threads'], parallel=parallel)
@@ -494,7 +530,8 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
             generated=project_files(dict(base,spice_config=dict(settings,load_after=1.)),bundle=bundle,case=case)
             generated_meta=json.loads(generated['manifest.json'])
             white_box_probes=prepare(generated,case)
-            for name,payload in generated.items():
+            from spice_schematic_analysis import expose_analysis
+            for name,payload in expose_analysis(generated).items():
                 (folder/name).write_bytes(payload)
             record=dict(id=label,voltage=case['voltage'],fault_test=False,complete=False,
                         nominal_comparable=False,measurements={},rows=[],feedback_output=1,
@@ -510,6 +547,12 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
                 return _run(executable,folder,timeout,cancelled,simulation_end=end,
                             progress=(lambda note:phase(stage,note)) if progress else None)
 
+            circuit = None
+            try:
+                circuit = model_factory(case,settings,maximum_frequency)
+            except (ValueError,ArithmeticError) as exc:
+                record['startup_accuracy'] = dict(available=False,reason=str(exc))
+
             try:
                 phase(1,'LTspice 运行')
                 record['elapsed_s']=execute(folder,settings['simulation_timeout_s'],1,settings['stop_ms']*1e-3)
@@ -520,6 +563,13 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
                 raw=TransientRaw(folder/'Flyback.raw')
                 try:
                     record.update(_summarize_case(case,raw,settings,white_box_probes=white_box_probes))
+                    if circuit is not None:
+                        phase(1,'独立计算满载启动')
+                        try:
+                            record['startup_accuracy'] = compare_startup(circuit,case,settings,raw,
+                                record['measurements']['frequency_actual'],cancelled=cancelled)
+                        except (ValueError,ArithmeticError,KeyError) as exc:
+                            record['startup_accuracy'] = dict(available=False,reason=str(exc))
                 finally:
                     raw.close()
             except CalculationCancelled:
@@ -530,7 +580,19 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
                 phase(2,'反馈路 10% ↔ 90% 双向阶跃')
                 record['load_transient']=run_load_transient(generated,case,settings,folder/'load_step',
                     lambda study,timeout:execute(study,timeout,2),
-                    cot=True,frequency_hz=record['measurements']['frequency_actual'])
+                    cot=True,frequency_hz=record['measurements']['frequency_actual'],cancelled=cancelled)
+                transient = record['load_transient']
+                if circuit is not None and transient.get('complete'):
+                    phase(2,'独立计算双向阶跃')
+                    try:
+                        stepped = TransientRaw(folder/'load_step'/'Flyback.raw')
+                        try:
+                            transient['transient_accuracy'] = compare_steps(circuit,transient,stepped,
+                                record['measurements']['frequency_actual'],cancelled=cancelled)
+                        finally:
+                            stepped.close()
+                    except (ValueError,ArithmeticError,KeyError,OSError) as exc:
+                        transient['transient_accuracy'] = dict(available=False,reason=str(exc))
             else:
                 record['load_transient']=dict(available=False,complete=False,error='满载基础工况未通过，跳过双向阶跃')
             apply_boundary_step(record,case['p'])
@@ -577,6 +639,10 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
             progress(tasks,tasks,'整理 COT 对比报告与工程包')
         pending_report, pending_xlsx, pending_zip = root/'comparison.docx',root/'comparison.xlsx',root/'comparison.zip'
         evidence['simulation_wall_s']=time.monotonic()-start
+        from spice_accuracy import build_accuracy
+        from acceptance_ports import attach_simulation_verdicts
+        attach_simulation_verdicts(evidence, bundle['base_spec'])
+        evidence['accuracy'] = build_accuracy(evidence)
         evidence_json=json.dumps(evidence,ensure_ascii=False,allow_nan=False,indent=2).encode('utf-8')
         with ZipFile(pending_zip,'w',ZIP_DEFLATED) as archive:
             archive.writestr('comparison.json',evidence_json)
@@ -602,6 +668,7 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
         os.replace(pending_report,report_path)
         os.replace(pending_zip,zip_path)
     return dict(path=str(zip_path),report_path=str(report_path),xlsx_path=str(xlsx_path),
+                accuracy_status=evidence['accuracy']['status'],
                 successful=sum(c['complete'] for c in evidence['cases']),
                 total=len(cases),fra_successful=sum(c['loop']['available'] for c in evidence['cases']),
                 fra_total=len(cases) if fra_requested else 0,cross_successful=0,cross_total=0,

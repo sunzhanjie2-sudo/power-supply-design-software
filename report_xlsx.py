@@ -4,6 +4,7 @@ Reuses the existing engineering-report authoring path in memory, so the Excel
 and Word versions cannot drift to different loss, ripple or compensation
 formulas. The sheet builder is also used by the joint report.
 """
+from base64 import b64decode
 from collections import OrderedDict
 import math
 import re
@@ -11,10 +12,11 @@ import re
 from xlsx_report_writer import (WIDTHS, SIDE_PX, fitted_height,
                                 numeric_text, number_format, save_workbook)
 import engineering_workbook as layout
-from report_architecture import (acceptance_columns, acceptance_findings, acceptance_group_line,
+from design_report_identity import design_report_title
+from report_architecture import (acceptance_columns, acceptance_group_line,
                                  acceptance_sections, acceptance_snapshot, block_pairs,
                                  case_heading, missing_evidence_note, module_key,
-                                 paired_table_data, report_cases,
+                                 paired_table_data, report_cases, design_table_groups, combined_bode,
                                  shared_report_images)
 
 
@@ -24,9 +26,8 @@ MODULES = OrderedDict([
     ('caps', '05 电容纹波'), ('magnetics', '06 磁件与绕制'),
     ('loop', '07 环路与补偿电路'), ('clamp', '08 钳位与复位'),
     ('efficiency', '09 损耗与效率'), ('psr', '10 MP6005 PSR'),
-    ('review', '11 模型与评审'), ('inputs', '12 输入参数快照'),
+    ('inputs', '12 输入参数快照'),
     ('cross_regulation', '13 交叉调整率'),
-    ('bom', '14 关键器件BOM与降额'),
 ])
 
 
@@ -36,15 +37,13 @@ _EVIDENCE_INDEX = {
     'power': '开关周期及原副边电压、电流和输出波形。',
     'devices': '开关、整流及其他器件的应力和损耗。',
     'caps': '逐颗电容 RMS、分流及低频纹波计算。',
-    'magnetics': '磁芯、分层绕制、磁密、损耗和温升。',
+    'magnetics': '磁芯与绕组结构、磁密、损耗和温升。',
     'loop': 'Bode 图、补偿器与相位/增益裕度。',
     'clamp': '钳位电压、器件参数和损耗。',
     'efficiency': '损耗分项和预期效率。',
     'psr': '控制器反馈结构和保护设置。',
-    'review': '完整核查、假设及模型边界。',
     'inputs': '冻结的参数、单位和工程字段。',
     'cross_regulation': '同一硬件的负载角点覆盖及电压包络。',
-    'bom': '器件位号、额定值与降额核查。',
 }
 
 
@@ -214,19 +213,52 @@ def _endpoints_header(sheet, cases):
         sheet.span(4,offset,8,text,2 if offset == 0 else 3)
 
 
-def write_acceptance_details(sheet, row, snapshot, labels, rows):
+def write_acceptance_details(sheet, row, snapshot, labels, rows, *, bom_in_design=False, index_sheet=None):
+    from component_report import component_reference_tables
+    from report_acceptance_tables import comparison_rows, detail_table, simulation_step_rows
+
     summary = snapshot.get('summary') or {}
     row = layout.note(sheet, row, summary.get('scope', ''))
-    for title, group, details in acceptance_sections(snapshot, rows):
+    catalog = snapshot.get('component_catalog') or {}
+    if catalog:
+        row = layout.note(sheet, row, f"降额采用《{catalog['source']}》{catalog['zone']} 区。允许值为额定值乘降额因数。")
+    ratings = {c['id']: c for c in catalog.get('checks', [])}
+    row = layout.note(sheet,row,'同一行的读数对应同一证据与工况。效率裕量以百分点计。')
+    for title, group, sections in acceptance_sections(snapshot, snapshot.get('rows', [])):
         if title:
             state = group.get('state', 'undefined')
             row = layout.verdict(sheet, row+1, f"{title}  {group['label']}",
                                  state='fail' if state == 'review' else state)
-        if details:
-            row += _write_block(sheet, row, 0, dict(kind='table',
-                rows=[['验收指标','限值与依据',*labels],*details]), '共同', sheet.column_count)
-        else:
+        if not sections:
             row = layout.note(sheet, row, '未取得适用的验收检查。')
+        for heading, details in sections:
+            if heading:
+                row = layout.band(sheet, row, heading)
+            headers, data, indices = detail_table(details, labels, ratings)
+            for key,offset in indices.items():
+                index = index_sheet or sheet
+                if key in index.review_index:
+                    index.links[index.review_index[key],0]=(sheet.name,row+offset)
+            row = layout.table(sheet,row,headers,data,state_col=len(headers)-1)
+    headers, data = simulation_step_rows(snapshot, labels)
+    if data:
+        row = layout.band(sheet,row+1,'双向负载阶跃 · 仿真')
+        row = layout.table(sheet,row,headers,data)
+    headers, data = comparison_rows(snapshot, labels)
+    if data:
+        row = layout.band(sheet,row+1,'同工况计算与仿真偏差')
+        row = layout.table(sheet,row,headers,data)
+    for heading, headers, data, _ in component_reference_tables(catalog):
+        if heading=='关键器件清单' and bom_in_design:
+            continue
+        row = layout.band(sheet, row+1, heading)
+        if len(headers) == 2:
+            spans = (2,6) if sheet.column_count == 8 else (4,13)
+        else:
+            spans = (1,2,1,3,1) if sheet.column_count == 8 else (2,4,3,5,3)
+        row = layout.table(sheet, row, headers, data, spans=spans)
+    if catalog:
+        row = layout.note(sheet, row, catalog.get('note', ''))
     for text in snapshot.get('evidence_notes') or []:
         row = layout.note(sheet, row, str(text))
     if issues := snapshot.get('issues'):
@@ -238,20 +270,46 @@ def write_acceptance_details(sheet, row, snapshot, labels, rows):
     return row
 
 
-def _design_conclusion_sheet(range_result, cases, acceptance, common, navigation, name):
+def write_review_summary(sheet,row,snapshot,labels):
+    from report_acceptance_tables import summary_tables, SUMMARY_HEADERS, PENDING_HEADERS
+    line, failed, pending = summary_tables(snapshot,labels)
+    row = layout.note(sheet,row,line)
+    if failed:
+        row = layout.band(sheet,row,'验收超限项')
+        sheet.review_index.update({key:row+i for i,(key,_) in enumerate(failed,1)})
+        row = layout.table(sheet,row,SUMMARY_HEADERS,[values for _,values in failed])
+    if pending:
+        row = layout.band(sheet,row,'待补项')
+        row = layout.table(sheet,row,PENDING_HEADERS,pending)
+    return row
+
+
+def append_transformer_figure(sheet, row, range_result):
+    from transformer_report_image import transformer_report_image
+
+    picture = transformer_report_image(range_result)
+    if picture is None:
+        return row
+    row = layout.band(sheet, row, '变压器三维结构')
+    if picture.get('image_png'):
+        row = layout.picture(sheet, row, b64decode(picture['image_png']), picture['caption'])
+    for note in picture.get('notes', ()):
+        row = layout.note(sheet, row, note)
+    return row + 1
+
+
+def _design_conclusion_sheet(range_result, cases, acceptance, common, navigation, name,
+                             acceptance_target):
     from input_range_report import _metrics, METRICS, _finite, _worse
-    from report_docx import TOPOLOGY
 
     evidence_labels, evidence_rows = acceptance_columns(acceptance, range_result)
     width = 8 if len(evidence_labels) == 1 else 17
-    topo = range_result['base_spec']['topology']
-    sheet = layout.page(name, f'{TOPOLOGY.get(topo, topo)} · 设计计算与工程验收',
-                        common, widths=WIDTHS[:width])
+    title = design_report_title(range_result['base_spec'], range_result.get('power_supply_name'))
+    sheet = layout.page(name, title, common, widths=WIDTHS[:width])
     sheet.tab_color = '173C64'
     evidence_cases = cases if width == 8 else sorted(range_result['cases'], key=lambda case: case['id'] != 'Vinmin')
     _endpoints_header(sheet, evidence_cases)
     summary = acceptance['summary']
-    findings = acceptance_findings(acceptance, evidence_labels)
     failures = [case for case in cases if case.get('error') or not case.get('result')]
     fixed = bool(range_result.get('fixed_hardware', range_result.get('hardware')))
     cross = range_result.get('cross_regulation') or {}
@@ -268,6 +326,7 @@ def _design_conclusion_sheet(range_result, cases, acceptance, common, navigation
     if missing:
         coverage.append(missing)
     row = layout.verdict(sheet, 5, headline, '。'.join(filter(None, coverage))+'。', state)
+    row = write_review_summary(sheet,row,acceptance,evidence_labels)
     for case in failures:
         row = layout.note(sheet,row,case['id']+' 求解失败 '+str(case.get('error') or '无结果'))
 
@@ -289,19 +348,23 @@ def _design_conclusion_sheet(range_result, cases, acceptance, common, navigation
     spans = (4,1,3) if width==8 else (7,2,4,4) if len(cases)==1 else (5,2,3,3,4)
     row = layout.table(sheet,row,headers,rows,spans=spans)
 
-    if findings:
-        row = layout.band(sheet,row+1,'验收超限项')
-        row = layout.table(sheet,row,('项目','观察与阈值'),findings[:5],spans=(3,5) if width==8 else (5,12))
+    if acceptance_target:
+        navigation = [*navigation, (acceptance_target, '工程验收与证据', '器件降额、外特性与验证证据。')]
+        for summary_row in sheet.review_index.values():
+            sheet.links[summary_row,0]=acceptance_target
     if navigation:
         row = layout.index(sheet,row+1,navigation)
-    row = layout.band(sheet,row+1,'工程验收与证据')
-    write_acceptance_details(sheet, row, acceptance, evidence_labels, evidence_rows)
+    if not acceptance_target:
+        row = layout.band(sheet,row+1,'工程验收与证据')
+        write_acceptance_details(sheet, row, acceptance, evidence_labels, evidence_rows,
+                                 bom_in_design=any(c.get('result') and not c.get('error') for c in cases))
     return sheet
 
 
 def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
                                   mos_real_time=False, comparison=None, corners=None,
-                                  tolerance_result=None, sheet_prefix='', acceptance=None):
+                                  tolerance_result=None, sheet_prefix='', acceptance=None,
+                                  acceptance_target=None):
     """Project a frozen design calculation to reusable workbook sheets."""
     cases = report_cases(range_result)
     endpoints = range_result['cases']
@@ -311,6 +374,7 @@ def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
     from report_docx import export_design_docx
     from input_range_report import _metrics, METRICS, _worse
     content, details = [], []
+    overlay = combined_bode(cases)
     for case in cases:
         if case.get('error') or not case.get('result'):
             content.append({key:OrderedDict() for key in MODULES}); continue
@@ -320,7 +384,8 @@ def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
             corners=case.get('corners') or (corners if case['id']=='Vinmin' else None),
             comparison=comparison if case['id']=='Vinmin' else None,
             mos_real_time=mos_real_time,efficiency_curve=case.get('efficiency_curve'),
-            compensation_state=compensation_state,document=doc,save=False,include_conclusion=False))
+            compensation_state=compensation_state,document=doc,save=False,include_conclusion=False,
+            loop_overview=overlay))
         content.append(_capture_document(doc))
         del doc
     fixed = bool(range_result.get('fixed_hardware',range_result.get('hardware')))
@@ -354,6 +419,8 @@ def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
         sheet = layout.page(sheet_prefix+name,name,_EVIDENCE_INDEX[module],widths=WIDTHS[:column_count])
         _endpoints_header(sheet,cases)
         row, page_start = 6, 6
+        if module == 'magnetics':
+            row = append_transformer_figure(sheet, row, range_result)
         if module == 'overview':
             metrics = [_metrics(case) for case in cases]
             for index, (key,label,unit,scale,direction) in enumerate(METRICS):
@@ -384,6 +451,13 @@ def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
                         block = dict(block, topology=True)
                     row += _write_block(sheet,row,0,block,'固定输入' if single else '共同',column_count)
                     continue
+                if a and b and a['kind']=='table':
+                    grids = design_table_groups(a['rows'][0],a['rows'][1:],b['rows'][1:],
+                                                tuple(case_heading(c,2) for c in cases))
+                    if grids:
+                        for headers,data,_ in grids:
+                            row += _write_block(sheet,row,0,dict(kind='table',rows=[headers,*data]),'共同',column_count)
+                        continue
                 if a and b and a['kind']=='table' and a['rows'][0][0]=='位号 / 检查项':
                     headers, rows = paired_table_data(a['rows'][0],a['rows'][1:],b['rows'][1:])
                     row += _write_block(sheet,row,0,dict(kind='table',rows=[headers,*rows]),'共同',column_count)
@@ -400,7 +474,7 @@ def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
         sheets.append(sheet)
         navigation.append((sheet.name,name,_EVIDENCE_INDEX[module]))
     summary = _design_conclusion_sheet(range_result,cases,acceptance,common,navigation,
-                                       sheet_prefix+'00 工程验收')
+                                       sheet_prefix+'00 工程验收', acceptance_target)
     for sheet in sheets:
         col = sheet.column_count-3
         sheet.span(3,col,3,'返回工程验收',4)

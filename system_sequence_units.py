@@ -201,6 +201,7 @@ def compile_unit(spec, namespace, bundle=None):
     files = project_files(p, bundle=bundle)
     included = _included_files(files)
     meta = json.loads(files['manifest.json'])
+    bias=(meta.get('qr') or {}).get('vcc_supply')
     library_text = {name: _text(files, name) for name in included if name.endswith('.lib')}
     if not library_text:
         raise ValueError('联合开关仿真单元缺少控制器库')
@@ -234,7 +235,8 @@ def compile_unit(spec, namespace, bundle=None):
             if line.startswith('.') and not line.lower().startswith('.model '):
                 raise ValueError('联合开关仿真功率级存在不支持的指令：' + ref)
             cards.append(line)
-    if not _FIXTURES.issubset(removed):
+    required_fixtures=_FIXTURES-{'VCC_SOURCE'} if bias else _FIXTURES
+    if not required_fixtures.issubset(removed) or (bias and 'VCC_SOURCE' in removed):
         raise ValueError('内置电路的输入/EN/VCC夹具与联合仿真契约不一致')
     # ACF has an overlap monitor in analysis.inc. Preserve actual component
     # cards while discarding every standalone-unit analysis command.
@@ -252,7 +254,7 @@ def compile_unit(spec, namespace, bundle=None):
     count = len(rails)
     if count != len(meta['hardware']['windings']):
         raise ValueError('联合开关仿真输出路数与冻结电路不匹配')
-    expected_loads = {f'BLOAD{i}' for i in range(1, count + 1)}
+    expected_loads = {f'BLOAD{i}' for i in range(1, count + 1) if not (bias and i==2)}
     if expected_loads != {ref for ref in removed if ref.startswith('BLOAD')}:
         raise ValueError('内置电路的默认负载与联合仿真契约不一致')
     pins = ['input', 'en', 'vcc'] + [f'out{i}' for i in range(1, count + 1)]
@@ -263,6 +265,8 @@ def compile_unit(spec, namespace, bundle=None):
     # report rows without improving startup/OCP evidence.
     current_branches = {ref: ref for ref in refs if re.fullmatch(r'(?:LP|L1|LS\d+|LO\d+)',ref,re.I)}
     current_branches.update(primary='L1' if topology in ('BUCK', 'BOOST') else 'LP', sense='RS1')
+    if bias:
+        current_branches.update(vcc_rectifier='V_VCC_RECT',vcc_startup='R_VCC_START')
     if topology in ('BUCK', 'BOOST'):
         current_branches['diode1'] = 'V_D1'
     currents = {key: 'SEQ_I_' + ref for key, ref in current_branches.items()}
@@ -286,12 +290,14 @@ def compile_unit(spec, namespace, bundle=None):
         probes['zcd'] = 'zcd'
     if topology == 'ACF-FORWARD':
         probes.update(sync='sync', auxgate='auxgate', overlap='overlap')
-    outputs = [dict(id=i, name=rail.get('name') or f'OUT{i}', V_out=float(rail['V_out']),
+    outputs = [dict(id=i, name='VCC · OUT2' if bias and i==2 else rail.get('name') or f'OUT{i}', V_out=float(rail['V_out']),
                     P_out=float(rail['P_out']), cap_node=f'cap{i}', out_node=f'out{i}',
-                    return_node='sgnd') for i, rail in enumerate(rails, 1)]
+                    return_node='0' if bias and i==2 else 'sgnd',
+                    internal_supply=bool(bias and i==2)) for i, rail in enumerate(rails, 1)]
     limitations = [
         '画布仅建模正供电线，所有电源共用 SPICE 0 返回；未验证独立隔离返回域。',
-        '外部 VCC 是声明的理想控制供电；未模拟启动电阻、辅助绕组供电与其掉电过程。',
+        ('QR VCC 由启动电阻及 OUT2 原边辅助绕组供电。' if bias else
+         '控制器使用配置的理想 VCC 供电。'),
         '原单元额定电阻负载已全部移除，画布层必须显式生成实际负载。',
         '输入 UVLO 与 EN 时序由画布层提供；控制器 UVLO 参数仅针对 VCC。',
     ]
@@ -304,7 +310,7 @@ def compile_unit(spec, namespace, bundle=None):
     manifest = copy.deepcopy(meta)
     manifest['sequence_unit'] = dict(
         schema='power.sequence-unit/1', namespace=namespace, subckt_name=name, pins=pins,
-        common_return='0', output_count=count, removed_cards=removed,
+        common_return='0', output_count=count, removed_cards=removed, vcc_supply=bias,
         libraries={key: namespace + '_' + key for key in library_text},
         symbols=symbols, thresholds=_thresholds(topology, meta), limitations=limitations,
         current_probes=dict(representation='independent-voltage-monitor', scale_A_per_V=1.,

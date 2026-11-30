@@ -110,3 +110,49 @@ def timing_quality(raw, frequency, end, vg, primary_r=0.):
     return dict(overlap=overlap,main_dead_min_s=dm,aux_dead_min_s=da,
                 flux_residual_mean_v=residual,flux_residual_relative=relative,
                 passed=not overlap and dm is not None and da is not None and dm>0 and da>0 and relative<.01)
+
+
+def nominal_cycle_ripple(raw, periodicity, output_count):
+    """Measure each complete nominal gate period at the pre-blocking capacitor.
+
+    The deterministic calculated cycle is comparable with the median PP.
+    The 95th percentile and maximum retain the spread across valid periods.
+    The full observation-window PP remains a separate native measurement.
+    """
+    import numpy as np
+
+    if not periodicity.get('stable'):
+        return dict(available=False, reason='开关周期未通过稳定性检查', outputs=[])
+    intervals = []
+    time = raw.time
+    cycles = periodicity.get('cycles') or []
+    for first, second in zip(cycles, cycles[1:]):
+        start, end = first.get('gate_rise_s'), second.get('gate_rise_s')
+        if (first.get('pulses')!=1 or second.get('pulses')!=1
+                or second['clock']!=first['clock']+1
+                or start is None or end is None or not time[0]<start<end<time[-1]):
+            continue
+        left, right = np.searchsorted(time, (start,end))
+        if right-left >= 7:
+            intervals.append((start,end,int(left),int(right)))
+    if len(intervals)<8:
+        return dict(available=False, reason='少于八个可定位的完整门极周期', outputs=[])
+    try:
+        ground = raw.trace('v(sgnd)')
+        traces = [raw.trace(f'v(cap{i})') for i in range(1,output_count+1)]
+    except KeyError:
+        return dict(available=False, reason='缺少防反前电容端或副边回流节点波形', outputs=[])
+    outputs = []
+    for i, trace in enumerate(traces, 1):
+        per_cycle = []
+        for start,end,left,right in intervals:
+            selected = slice(left-1,right+1)
+            voltage = np.asarray(trace[selected],dtype=float)-ground[selected]
+            if not np.all(np.isfinite(voltage)):
+                return dict(available=False, reason='电容端原始波形有非有限样点', outputs=[])
+            bounds = np.interp([start,end],time[selected],voltage)
+            per_cycle.append(float(np.ptp(np.r_[bounds,voltage[1:-1]])))
+        outputs.append(dict(output_id=i,measure_node=f'V(cap{i},sgnd)',cycles=len(per_cycle),
+                            p50_V=float(np.median(per_cycle)),p95_V=float(np.quantile(per_cycle,.95)),
+                            max_V=max(per_cycle),per_cycle_pp_V=per_cycle))
+    return dict(available=True,reason='按相邻门极上升沿测量防反前电容端电压', outputs=outputs)

@@ -180,7 +180,7 @@ class FieldReportDesktop(unittest.TestCase):
                 self.assertFalse(find(win,ttk.Button,'运行目录').instate(['disabled']))
                 with patch('transformer_sim_ui.os.startfile') as open_folder:
                     find(win,ttk.Button,'运行目录').invoke()
-                    open_folder.assert_called_once_with(str(attempt))
+                    open_folder.assert_called_once_with(str(attempt.resolve()))
                 self.assertEqual(json.loads(settings_file.read_text(encoding='utf-8'))['tool_root'],temp)
                 win.destroy()
         finally:

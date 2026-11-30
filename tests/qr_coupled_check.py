@@ -65,6 +65,19 @@ class QRCoupledChecks(unittest.TestCase):
         self.assertAlmostEqual(low['f_sw'],full['f_sw'],delta=1e-3)
         self.assertAlmostEqual(low['Ts'],low['T_on']+low['T_demag']+low['T_ring'],places=14)
 
+    def test_all_output_snapshots_carry_the_solved_gate_cycle(self):
+        op=compute_operating_point(fixture())
+        primary_fields=('Ts','T_on','T_demag','T_ring','D','Dp','I_pk','f_sw')
+        for snapshot in (op['aggregate_op'],*op['output_ops']):
+            with self.subTest(output=snapshot.get('output_id')):
+                self.assertEqual([snapshot[key] for key in primary_fields],
+                    [op[key] for key in primary_fields])
+                self.assertAlmostEqual(snapshot['D']*snapshot['Ts'],snapshot['T_on'],places=14)
+                self.assertAlmostEqual(snapshot['Dp']*snapshot['Ts'],snapshot['T_demag'],places=14)
+                self.assertAlmostEqual(sum(snapshot[key] for key in ('T_on','T_demag','T_ring')),
+                    snapshot['Ts'],places=14)
+        self.assertTrue(all(child['mode']==child['local_mode'] for child in op['output_ops']))
+
     def test_loop_uses_solved_input_bus_without_changing_legacy_point(self):
         from qr_loop import linearize
         p=fixture();p.update(d_in_enable=True,Vf_din=1.7)

@@ -116,6 +116,29 @@ def simulation_summary(evidence):
         events = case.get('fault_events_s') or ()
         if events:
             findings.append((label+' · 保护动作', '首次发生于 '+_format(events[0]*1000, 'ms')))
+        from qr_stress_evidence import (peak_for_comparison, peak_for_derating, rating_observation_source,
+                                        reverse_components, stress_rows, voltage_limit_status)
+        observed_stress = stress_rows(case)
+        if observed_stress:
+            from spice_accuracy import LIMIT_PERCENT
+            for row in observed_stress:
+                peak_label, _, comparison = peak_for_comparison(row)
+                subject = f"{label} · {row['ref']} {peak_label}"
+                limit_status = voltage_limit_status(row)
+                if '超过' in limit_status:
+                    findings.append((f"{label} · {row['ref']} 最大观测电压",
+                                     f"{_format(peak_for_derating(row), 'V')} · "
+                                     f"{rating_observation_source(row)}。{limit_status}。"))
+                if comparison.get('status') == '偏差待复核':
+                    findings.append((subject, f"{_format(comparison['delta_V'], 'V')}。{row['next_check']}。"))
+                elif comparison.get('delta_V') is None and '超过' not in limit_status:
+                    pending.append((subject, comparison.get('status','待补换流证据')))
+                if 'blocking_plateau' in row:
+                    for part in reverse_components(row):
+                        delta = part['delta_percent']
+                        if delta is not None and abs(delta)>LIMIT_PERCENT+1.e-12:
+                            findings.append((f"{label} · {row['ref']} {part['label']}",
+                                             f"快速估算与同口径稳态仿真偏差 {delta:+.2f}%。"))
         if settings.get('fra_enabled'):
             loop = case.get('loop') or {}
             margin = fra_phase_margin(loop)
@@ -380,8 +403,8 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
                              figure, paragraph as write_paragraph, set_a4_page, table as write_table)
     from report_architecture import available_width, conclusion_line, module_section
     from spice_black_box import black_box_sections
-    from spice_box_figures import (draw_excitation_ramps, draw_line_load, draw_load_step, draw_step_edges,
-                                  white_sections, white_startup_sections)
+    from spice_box_figures import (draw_excitation_ramps, draw_line_load, draw_load_step, draw_step_edges, overlay_startup,
+                                  input_source_comparison, white_sections, white_startup_sections)
     from spice_export import SETTINGS,CHOICES
     # Images in older ZIPs are not keyed by experiment. Their sequence cannot
     # identify the new black/white-box sections; redraw from measured data.
@@ -489,12 +512,13 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
         for axis in np.asarray(axes,dtype=object).ravel():
             axis.grid(alpha=.2);handles,_=axis.get_legend_handles_labels()
             if handles:axis.legend(fontsize=7,loc='best')
-    def startup_plot(fig, data):
+    def startup_plot(fig, data, pair=None):
         axes = fig.subplots(3 if 'v(input)' in data else 2, 1, sharex=True)
         time = np.asarray(data['time'])*1000
         for key, values in data.items():
             if key.startswith('v(out'):
                 axes[0].plot(time, values, label=key[2:-1].upper())
+        overlay_startup(axes[0],pair)
         axes[0].set(title='各路端口输出', ylabel='V')
         for key, label in (('v(ss)', '软启动 SS'), ('v(fault)', '保护 FAULT'), ('v(en)', '使能 EN')):
             if key in data:
@@ -613,6 +637,27 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
         paragraph('第 2 章列端口黑盒试验，第 3 章列启动和稳态器件白盒试验，第 4 章记录模型与判定依据。', True)
         if not single_chart and evidence['cases']:
             landscape()
+    if evidence.get('accuracy'):
+        from spice_accuracy import summary_text
+        audit = evidence['accuracy']
+        module_section(doc, '非环路一致性', level=2, new_page=False)
+        conclusion_line(doc, summary_text(audit), 'review' if audit['failed'] or audit['pending'] else 'pass')
+        paragraph('数值偏差以独立设计计算为基准。稳态波形按门极上升沿对齐，局部换流按各自驱动事件计时。', True)
+        for case in audit['cases']:
+            paragraph(f"{case['id']}　{fmt(case['voltage'], ' V')}", True)
+            findings = [row for row in case['quantities'] if row['status'] not in ('符合 5%','两侧均为零')]
+            if findings:
+                table(['分组与指标','计算','仿真','偏差','状态'], [
+                    (row['group']+' · '+row['metric'],fmt(row['design'],row['unit']),
+                     fmt(row['simulation'],row['unit']),fmt(row['delta_percent'],'%'),
+                     row['status']+(' · '+row['reason'] if row['reason'] else '')) for row in findings],
+                     [5.0,2.0,2.0,2.0,5.0])
+            table(['波形','最低相关系数','周期数或公共窗','趋势'],[
+                (row['metric'],fmt(row['minimum_correlation']),
+                 row['cycles'] if row['cycles'] is not None else
+                     fmt(row['window_s']*1e9,'ns') if row.get('window_s') is not None else '未取得',
+                 row['status']) for row in case['trends']], [5.0,2.0,3.0,3.0])
+    accuracy_by_id = {row['id']:row['quantities'] for row in (evidence.get('accuracy') or {}).get('cases', ())}
     chapter(2, '黑盒测试 端口性能')
     page('试验范围与执行状态')
     table(['工况','逐周期检查','环路 FRA','交叉调整率'], [
@@ -674,6 +719,125 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
         if flyback_ramp:
             emit_excitation(case.get('startup_excitation') or {},startup=True)
 
+    def emit_switching_stress(case, title):
+        from spice_accuracy import LIMIT_PERCENT
+        from qr_stress_evidence import (
+            dense_observation_rows, draw as draw_stress, draw_dense_observation, model_label,
+            peak_for_comparison, peak_for_derating, prediction_source_label, rating_observation_source,
+            reverse_components, stress_rows, trace_for_comparison, voltage_limit_status, draw_whole_rectifier,
+        )
+        stress = case.get('switching_stress') or {}
+        rows = stress_rows(case)
+        if not rows:
+            return
+        page(title+' 开关应力与尖峰对照')
+        paragraph(stress['status']+'。')
+        paragraph(stress['scope'])
+        entries, limits = [], []
+        for row in rows:
+            peak_label, simulation, comparison = peak_for_comparison(row)
+            entries.append((row['ref']+' '+peak_label,'V',fmt(row['prediction'].get('peak_V')),
+                            fmt(simulation),fmt(comparison.get('delta_percent'),'%'),comparison['status']))
+            if 'blocking_plateau' in row:
+                for part in reverse_components(row):
+                    delta = part['delta_percent']
+                    verdict = part['reason'] if delta is None else (
+                        '超出 5%' if abs(delta)>LIMIT_PERCENT else '符合 5%')
+                    entries.append((row['ref']+' '+part['label'],'V',fmt(part['design']),fmt(part['simulation']),
+                                    fmt(delta,'%'),verdict))
+                entries.append((row['ref']+' 额定稳态观测最大','V','—',
+                                fmt(peak_for_derating(row,include_startup=False)),'—','稳态应力记录'))
+                if row.get('startup_peak_V') is not None:
+                    entries.append((row['ref']+' 启动观察窗峰值','V','—',fmt(row['startup_peak_V']),'—',
+                                    '启动应力记录，待同工况计算'))
+            limits.append((row['ref'],fmt(peak_for_derating(row)),rating_observation_source(row),
+                           fmt(row.get('rating_V')),fmt(row.get('limit_V')),voltage_limit_status(row)))
+        table(['指标','单位','设计计算','LTspice 仿真','偏差','判定口径'],entries,[4,1,2.4,2.4,2,4])
+        table(['器件','观测最大 / V','峰值来源','额定耐压 / V','降额限值 / V','降额校核'],limits,[2,2.4,3,2.4,2.4,3.4])
+        paragraph('降额取完整启动观察窗、额定稳态原始窗及已核验加密窗中的最大端子电压。'
+                  '整流管阻断平台取导通段 75% 至 90%，首峰超出平台量使用加密复跑的同一周期。',True)
+        if any(row.get('dense_first_crests') for row in rows):
+            paragraph('加密同命令首峰取所列周期内偏差最大的一次。首峰时间和波形趋势也逐周期复核。',True)
+        if replay := case.get('qr_dense_replay'):
+            page(title+' 原厂整流管局部加密')
+            paragraph(replay['status']+'。'+replay.get('scope',''))
+            observations = dense_observation_rows(case)
+            if observations:
+                table(['位号','换流位置','原采样峰值 / V','加密峰值 / V','最大点间隔 / ns','降额校核'],[
+                    (row['ref'],row['event_label'],fmt(row['original_V']),fmt(row['peak_V']),
+                     fmt(row['sample_gap_ns']),row['verdict']) for row in observations],[2,2,3,3,3,4])
+                for row in observations:
+                    if row['trace'] and row['event']=='turn_off':
+                        chart(lambda fig,row=row:draw_dense_observation(fig,row),2.55,row['ref']+' 关断反压峰值')
+            else:
+                paragraph(replay.get('reason','缺少通过核验的局部窗口。'))
+            if whole := replay.get('whole_cycle'):
+                paragraph(whole['status']+'。'+whole.get('scope',''),True)
+                if whole.get('dense_verified'):
+                    dense,original = whole['replay'],whole['baseline']
+                    table(['绕组','原采样 RMS / A','加密 RMS / A','最大点间隔 / ns'],[
+                        (ref,fmt(original['winding_rms_A'][ref]),fmt(value),fmt(dense['max_sample_gap_s']*1e9))
+                        for ref,value in dense['winding_rms_A'].items()],[3,3,3,3])
+                    if rectifiers := whole.get('rectifiers'):
+                        page(title+' 整周期整流管反压')
+                        table(['位号','原采样最大 / V','加密最大 / V','后段均值 / V','原采样／加密后段振铃 / Vpp'],[
+                            (r['ref'],fmt(r['baseline']['peak_V']),fmt(r['replay']['peak_V']),
+                             fmt(r['replay']['late_mean_V']),fmt(r['baseline']['late_ringing_Vpp'])+' / '+
+                             fmt(r['replay']['late_ringing_Vpp'])) for r in rectifiers],[2,3,3,3,4])
+                        paragraph('后段取实际导通时间的 75% 至 90%。幅度按原始样点计算，后段均值可用于观察振铃中心。',True)
+                        r=max(rectifiers,key=lambda item:item['replay']['late_ringing_Vpp'])
+                        chart(lambda fig:draw_whole_rectifier(fig,r,whole),2.9,r['ref']+' 整周期原采样与加密波形')
+                    if reason := whole.get('independent_reason'):
+                        paragraph(reason,True)
+                else:
+                    paragraph(whole.get('reason','整周期加密暂未取得。'),True)
+        whole = ((case.get('qr_dense_replay') or {}).get('whole_cycle') or {})
+        if paired := case.get('qr_rectifier_cycle_accuracy') or whole.get('independent_rectifier'):
+            from qr_rectifier_pairing import draw as draw_rectifier_pair, SCOPE
+            from spice_accuracy import qr_rectifier_cycle_audit
+
+            page(title+' 独立整周期整流管反压')
+            paragraph(SCOPE,True)
+            if source := paired.get('source_note'):
+                paragraph(source,True)
+            amounts, trends = qr_rectifier_cycle_audit(paired)
+            table(['指标','单位','独立计算','LTspice','偏差','结论'],[
+                (row['metric'],row['unit'],fmt(row['design']),fmt(row['simulation']),
+                 fmt(row['delta_percent'],'%'),row['status']) for row in amounts], [4,1,2.4,2.4,2,3])
+            table(['波形','相关系数','共同窗口 / µs','结论'],[
+                (row['metric'],fmt(row['minimum_correlation']),fmt(row['window_s']*1e6),
+                 row['status']) for row in trends],[5,3,3,3])
+            chart(lambda fig:draw_rectifier_pair(fig,paired),3.2)
+        page(title+' 换流平台、振铃与后续复核')
+        table(['器件','计算／原采样平台 / V','原采样过冲 / V','仿真振铃 / MHz','仿真衰减 / µs','下一步复核'],[
+            (row['ref'],fmt(row['prediction'].get('plateau_V'))+' / '+fmt(row['observed'].get('plateau_V')),
+             fmt(row['observed'].get('spike_V')),
+             fmt(row['observed']['frequency_Hz']*1e-6 if row['observed'].get('frequency_Hz') is not None else None),
+             fmt(row['observed']['decay_tau_s']*1e6 if row['observed'].get('decay_tau_s') is not None else None),
+             row['next_check']) for row in rows],[1.6,3.4,3,2.4,2.4,6])
+        paragraph('计算频率为平台附近线性化值。仿真频率来自原始波峰间距，分开记录。局部图保留峰值样点，启动及完整开关周期应力见白盒总表。',True)
+        replays = [(row,replay) for row in rows if (replay := row.get('boundary_replay'))]
+        if replays:
+            page(title+' 整流管同边界复算')
+            paragraph('使用仿真取得的换流起点反压、阻断平台与观察窗，沿用原计算的结电容模型和寄生。',True)
+            table(['位号','起点反压 / V','阻断平台 / V','复算峰值 / V','仿真 − 复算 / V','口径'],[
+                (row['ref'],fmt(replay.get('initial_voltage_V')),fmt(replay.get('plateau_V')),
+                 fmt(replay.get('peak_V')),fmt(replay.get('delta_V')),replay.get('note') or replay.get('status','—'))
+                for row,replay in replays],[2,2.1,2.1,2.4,2.4,7])
+        for row in rows:
+            page(title+' '+row['ref']+' 换流局部波形')
+            model = row.get('vendor_model') or {}
+            paragraph(model_label(row)+'。'+row['event_label']+'。',True)
+            if model:
+                paragraph(' '.join(filter(None,(row['ref'],model.get('part_number'),model.get('subcircuit'),
+                    'SHA-256 '+model.get('library_sha256',''),model.get('source_url')))),True)
+            if source := prediction_source_label(row):
+                paragraph(source,True)
+            if trace_for_comparison(row):
+                chart(lambda fig,row=row:draw_stress(fig,row),2.55,row['ref']+' '+row['event_label'])
+            else:
+                paragraph(row['comparison']['status']+'。',True)
+
     for case in evidence['cases']:
         active_case=case
         active_box='black'
@@ -716,6 +880,8 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
                 chart(protection_chart,2.6)
             if not case.get('fault_test'):
                 emit_startup_stress(case)
+                active_box, active_topic = 'white', '稳态器件应力'
+                emit_switching_stress(case,title)
             continue
         quality=case['periodicity'];ctrl=case['controller']
         paragraph('实际运行至 '+fmt(case['actual_end_s']*1000,'ms')+'。'+quality['reason']+'；脉宽范围 '+fmt(quality['duty_min']*100,'%')+' 至 '+fmt(quality['duty_max']*100,'%')+'，峰值电流周期间跨度 '+fmt(quality['peak_span_percent'],'%')+'。')
@@ -746,7 +912,31 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
                     paragraph(note,True)
                 if active_topic == '额定负载开机' and startup.get('time'):
                     graphic_title = '额定负载启动端口波形' if case.get('startup_window') else '启动与随后运行的端口波形'
-                    chart(lambda fig: startup_plot(fig, startup), 4 if 'v(input)' in startup else 3.2, graphic_title)
+                    chart(lambda fig: startup_plot(fig, startup, case.get('startup_accuracy')),
+                          4 if 'v(input)' in startup else 3.2, graphic_title)
+                    bias=case.get('qr_bias_supply') or {}
+                    if bias.get('available'):
+                        from qr_bias import observation_rows,draw_observation
+                        paragraph('OUT2 → VCC：' + ('接管并维持' if bias['maintained'] and bias['complete'] else '待复核'))
+                        table(['偏置供电指标','单位','LTspice'],[(label,unit,fmt(reading))
+                              for label,unit,reading in observation_rows(bias)],[4.5,1.3,1.7])
+                        chart(lambda fig:draw_observation(fig,bias),3.8,'VCC 充电、接管与整流电流')
+                    paired = case.get('startup_accuracy') or {}
+                    if paired.get('available'):
+                        if paired.get('scope'):
+                            paragraph(paired['scope'],True)
+                        table(['独立启动指标','计算','仿真','偏差','结论'], [
+                            (row['metric'],fmt(row['design'],row['unit']),fmt(row['simulation'],row['unit']),
+                             fmt(row['delta_percent'],'%'),row['reason'] or row['status'])
+                            for row in accuracy_by_id.get(case['id'],())
+                            if row['group']=='启动' and (row['design'] is not None or row['simulation'] is not None)],
+                            [5.5,2.0,2.0,1.9,4.1])
+                        sense = paired.get('current_sense') or {}
+                        if sense.get('available'):
+                            from spice_box_figures import draw_startup_limit
+                            paragraph(sense['scope'],True)
+                            if sense.get('waveform'):
+                                chart(lambda fig:draw_startup_limit(fig,sense),2.6,'启动限流输入峰值附近的三个周期')
                 if active_topic == '满载稳压精度与纹波' and case.get('switching', {}).get('time') and case.get('branches'):
                     chart(lambda fig: port_ripple(fig, case['switching'], case['branches']), 2.6, '满载端口纹波波形')
                 wave = transient.get('waveform') or {}
@@ -783,6 +973,14 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
                      for key,label in control_keys if key in startup and len(startup[key])], [2,1,1])
                 chart(lambda fig: startup_control(fig, startup), 3.8,'启动控制信号与电流采样')
             active_box, active_topic = 'white', '稳态器件应力'
+            emit_switching_stress(case,title)
+            input_scope, input_rows = input_source_comparison(case)
+            if input_rows:
+                page(title+' 输入源电流与分流边界')
+                paragraph(input_scope,True)
+                table(['指标','单位','独立计算','LTspice'],[
+                    (row['metric'],row['unit'],fmt(row['design']),fmt(row['simulation'])) for row in input_rows],
+                    [5,1,3,3])
             for subject,headers,rows,note,draw in white_sections(case,flyback_ramp=flyback_ramp):
                 page(title+' '+subject)
                 if rows: table(headers,rows,[1]*len(headers))
@@ -826,7 +1024,14 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
                     ('OUT'+str(r['id']),fmt(r['winding_mean_A']),fmt(r['load_mean_A']),fmt(r['charging_mean_A']),
                      fmt(r['relative_percent'],'%'),'满足' if r['passed'] else '待稳态') for r in balance['rows']],
                      [2.8,4.8,4.8,4.8,4.2,3.4])
-            shown=[r for r in audit['signals'] if not r['signal'].startswith('i(xq1:')]
+                storage = [(row['id'],row['storage_charge']) for row in balance['rows'] if row.get('storage_charge')]
+                if storage:
+                    paragraph('电容电荷复核比较同一时间窗的两种观测。起止状态由端子电压扣除 ESR 压降，积分采用各电容电流的原始样点。')
+                    table(['输出','起止电荷变化 / nC','样点电流积分 / nC','积分减起止 / nC','电荷变化／同期负载'],[
+                        ('OUT'+str(rail),fmt(values['endpoint_C']*1e9),fmt(values['integrated_C']*1e9),
+                         fmt(values['sampling_residual_C']*1e9),fmt(values['endpoint_percent'],'%'))
+                        for rail,values in storage],[3.,5.,5.,5.,5.])
+            shown=[r for r in audit['signals'] if r['role']=='terminal' or not r['signal'].startswith('i(xq1:')]
             available=[r for r in shown if r['available']]
             table(['电流对象','平均 / A','RMS / A','最大值 / A','最小值 / A','平均功率 / W'],[
                 (r['label'],fmt(r['mean_A']),fmt(r['rms_A']),fmt(r['peak_A']),fmt(r['valley_A']),
@@ -838,7 +1043,7 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
             if unresolved:paragraph('已有探针但尚未用于电流判定：'+'；'.join(unresolved)+'。')
             paragraph('原边绕组含钳位换流与谐振电流；MOS沟道、体二极管和Coss电流各有独立路径。副边绕组电流包含整流与并联寄生支路，不能直接当作整流管导通电流。位移电流的周期平均值接近零，仍可能明显增加峰值和RMS。')
             paragraph('电容支路的平均v·i用于检查周期能量交换与数值闭合，不直接当作电容或MOS的耗散损耗；吸收电阻损耗另按i²R统计。')
-            paragraph('原始 MOS 沟道和 Coss 电流保存在工程包的 comparison.json。正文的 Q1 电流使用正常导通期间的原边励磁爬升视图。')
+            paragraph('工程包的 comparison.json 记录各模型提供的电流探针与统计。Q1 励磁爬升图使用正常导通期间的原边绕组电流。')
         startup_info = case.get('qr_startup') or {}
         if rows_by_subject['mos'] or startup_info.get('vds_peak_full_v') is not None:
             page(title+' MOS 应力')
@@ -902,6 +1107,12 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
                 +('另一栏取同一关断后半段、Vgs 低于驱动幅值 10% 时实际观测到的最低 Vds。是否在自然谷底开通，还需对照门极边沿和 Vds 波形。' if quality.get('valley_window')
                 else '本次存档的旧版最低值窗口可能包含前一次关断边沿，需结合波形复核。')
                 +' ZCD 负载、非线性 Coss 与布局寄生需实物复核。')
+            if energy:=case.get('qr_turn_on_energy'):
+                from qr_spice_analysis import turn_on_energy_note,turn_on_energy_rows
+                table(['谷底开通','设计计算','用 LTspice 波形估算'],
+                      [(name,fmt(calc),fmt(observed)) for name,calc,observed in turn_on_energy_rows(energy)],
+                      [13,6.4,6.4],compact=True)
+                paragraph(turn_on_energy_note(energy),True)
             if case.get('switching',{}).get('v(zcd)') is not None:
                 def qr_signals(fig):
                     axes=fig.subplots(2,1);data=case['switching'];t=(np.array(data['time'])-data['time'][0])*1e6
@@ -1134,6 +1345,11 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
 
     for topic in ('运行记录', '额定负载开机','满载稳压精度与纹波','双向负载阶跃'):
         render_topic('black', topic)
+    from acceptance_ports import REPORT_COLUMNS, report_cells
+    for case in evidence['cases']:
+        if case.get('output_acceptance'):
+            subsection(_case_label(case, fixed_voltage) + ' · 输出规格验收')
+            table(REPORT_COLUMNS, report_cells(case), [2.8, 1.1, 1.1, 1.1, .8, 2.8])
     subsection('动态稳定度')
     line = evidence.get('line_load_stability') or {}
     if line.get('complete'):
@@ -1177,6 +1393,8 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
         keys=tuple(applicable_keys(evidence['topology']))
     values=[]
     for key in keys:
+        if key not in settings:
+            continue
         number=settings[key];label=CHOICES.get(key,{}).get(int(number),fmt(number))
         if key not in CHOICES and SETTINGS[key][4]:label+=' '+SETTINGS[key][4]
         values.append((SETTINGS[key][3],label))
@@ -1245,8 +1463,9 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
         paragraph('反馈采用理想分压及二型或三型误差放大器。快速闭环省略 Coss、Cj 和门电容边沿。尖峰与开关损耗需使用完整器件模型复核。')
         paragraph('ZIP 附输入、模型、工况工程、日志、FRA RAW 和 comparison.json。')
     else:
+        bias_mode='OUT2 原边辅助绕组供 VCC' if settings.get('qr_vcc_mode') else '外部理想 VCC'
         for text in (
-            ('QR 使用 L6565 参考时序、理想 VCC 及辅助电压映射。启用耦合矩阵且变频周期有效时，交叉负载计算考虑各绕组换流、退磁和电荷平衡。环路采用低频折算。' if qr else '定频 SSR 采用 MP6005 参考时序。人工斜坡、外部 CS 滤波和 SCP 消隐使用工程设定。'),
+            (f'QR 使用 L6565 参考时序，电路配置为{bias_mode}。启用耦合矩阵且变频周期有效时，交叉负载计算考虑各绕组换流、退磁和电荷平衡。环路采用低频折算。' if qr else '定频 SSR 采用 MP6005 参考时序。人工斜坡、外部 CS 滤波和 SCP 消隐使用工程设定。'),
             'MOS 使用受控开关、Ron 和等效电容。二极管使用固定 Vf 与通用结电容。磁芯采用线性模型。反向恢复、非线性、饱和及温度效应需另行评估。',
             ('正激矩阵周期解和 SPICE 均考虑 kij 与钳位。计算采用刚性电容端和理想门极边沿。' if forward else '计算与 SPICE 对输出电容变化、ESR、ESL 和开关寄生的处理不同。'),
             '隔离反馈采用理想模型。CTR、光耦与 TL431 延时以及样机 FRA 待实测。',

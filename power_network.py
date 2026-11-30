@@ -104,6 +104,9 @@ def normalize(project):
         count = len(by_id[sid][1]['rails']) if kind == 'unit' else 1
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= count:
             raise ValueError('上游输出端口不存在。')
+        from qr_bias import internal_port
+        if kind=='unit' and internal_port(by_id[sid][1]['spec'],port):
+            raise ValueError(sid+' / OUT2 专用于原边控制芯片 VCC，请移除其对外供电连线。')
         pair = (sid, port, t)
         if pair in pairs:
             raise ValueError('此端口到目标的连接已存在。')
@@ -172,13 +175,108 @@ def port_key(source):
     return source['id'] + ('/OUT' + str(source['output']) if source['kind'] == 'unit' else '')
 
 
+def _within(value, low, high):
+    return (not low or value >= low-1e-8) and (not high or value <= high+1e-8)
+
+
+def _switching_ports(unit, voltage, allocated, external, fixed, points):
+    """Resolve only a routed non-feedback winding at the matching load."""
+    from calculation_scheduler import CalculationCancelled, check_calculation_cancelled
+    from qr_bias import internal_port
+    from power_stage import compute_operating_point
+    from input_voltage_range import _prepare_reference
+
+    identity, spec, rails = unit['id'], unit['spec'], unit['rails']
+    feedback = int(spec.get('feedback_output', 1))
+    outputs = {}
+    port_keys = [f'{identity}/OUT{i}' for i in range(1, len(rails)+1)]
+    eligible = {key for i, key in enumerate(port_keys, 1) if not internal_port(spec, i)}
+    needs_coupled = any(key in external for i, key in enumerate(port_keys,1)
+                        if key in eligible and i != feedback)
+    fb = port_keys[feedback-1]
+    requested = tuple(allocated.get(key, 0.) if key in external else rail['P_out']
+                      for key,rail in zip(port_keys,rails))
+    overloaded = any(power>rail['P_out']+1e-8 for power,rail in zip(requested,rails))
+    if overloaded:
+        return {}, {key:'上游单元端口超出额定容量，实际电压待确认' for key in eligible}
+    outputs[fb] = rails[feedback-1]['V_out']
+    if not needs_coupled:
+        return outputs, {}
+    auxiliary = [key for key in port_keys if key in external and key in eligible and key!=fb]
+    if not (spec.get('coupling_config') or {}).get('enabled'):
+        return outputs, {key:'非反馈端口缺少已启用的耦合模型' for key in auxiliary}
+    key = identity, voltage, requested
+    if key not in points:
+        check_calculation_cancelled()
+        try:
+            if identity not in fixed:
+                try:
+                    fixed[identity], _, _ = _prepare_reference(spec)
+                except (ValueError, ArithmeticError) as error:
+                    fixed[identity] = str(error)
+            if isinstance(fixed[identity], str):
+                raise ValueError(fixed[identity])
+            q=dict(fixed[identity],V_in=voltage)
+            q['outputs']=[dict(rail,P_out=power,P_out_min=min(rail['P_out_min'],power))
+                          for rail,power in zip(q['outputs'],requested)]
+            q['P_out']=sum(requested)
+            op=compute_operating_point(q)
+            if not (op.get('coupled_model') or op.get('acf_model') or {}).get('converged'):
+                raise ValueError('未取得独立绕组工作点')
+            values=tuple(float(rail['V_out']) for rail in op['output_ops'])
+            if len(values)!=len(rails) or any(not math.isfinite(value) or value<=0 for value in values):
+                raise ValueError('工作点没有有效的完整端口电压')
+            points[key]=values
+        except CalculationCancelled:
+            raise
+        except (ValueError, ArithmeticError) as error:
+            points[key]=str(error)
+    point=points[key]
+    if isinstance(point,str):
+        return outputs, {key:'非反馈端口工作点待确认：'+point for key in auxiliary}
+    return {key:value for key,value in zip(port_keys,point) if key in eligible}, {}
+
+
+def _allocate(order, by_id, voltages, picked):
+    """Rate the hardware for the declared capacity along these selected paths."""
+    from ldo import is_ldo, input_power
+    from qr_bias import internal_port
+
+    demand, port_load, losses, routes = {}, {}, {}, {}
+    for identity in reversed(order):
+        if identity not in picked or identity not in voltages:
+            continue
+        kind, n = by_id[identity]
+        if kind == 'unit':
+            if is_ldo(n['spec']):
+                watts = input_power(n['spec'],voltages[identity])
+            else:
+                watts = sum(r['P_out'] for i,r in enumerate(n['rails'],1)
+                            if not internal_port(n['spec'],i))/n['spec']['eta_guess']
+        elif kind == 'load':
+            watts = n['power']
+        else:
+            watts = demand.get(identity, 0.)
+        edge, delivered, upstream = picked[identity]
+        pin = watts*upstream/delivered
+        adapter=port_key(edge['source'])
+        port_load[adapter]=port_load.get(adapter,0.)+pin
+        parent=edge['source']['id']
+        demand[parent]=demand.get(parent,0.)+pin
+        losses[edge['id']]=max(0.,pin-watts)
+        routes[identity]=edge['id']
+    return port_load, losses, routes
+
+
 def analyze(project):
     """Evaluate endpoint and source-outage cases; report ties conservatively.
 
     Fixed-Vf, constant-power static budget. A converter input reserves its
     configured full output rating / eta; loads reserve output-port capacity.
     """
-    from ldo import is_ldo, input_power, operating_point
+    from ldo import is_ldo, operating_point
+    from qr_bias import internal_port
+    from calculation_scheduler import check_calculation_cancelled
     p = normalize(project)
     by_id = {n['id']: (kind, n) for kind, n in nodes(p)}
     order = topological_order(p)
@@ -196,7 +294,8 @@ def analyze(project):
     for kind, n in nodes(p):
         if kind == 'unit':
             for i, r in enumerate(n['rails'], 1):
-                capacity[n['id'] + '/OUT' + str(i)] = dict(capacity=r['P_out'])
+                if not internal_port(n['spec'],i):
+                    capacity[n['id'] + '/OUT' + str(i)] = dict(capacity=r['P_out'])
         elif kind in ('bus', 'junction'):
             capacity[n['id']] = dict(capacity=n['capacity'])
         if kind != 'bus':
@@ -206,12 +305,68 @@ def analyze(project):
             if is_ldo(spec) and spec['follow_input']:
                 lo,hi=spec['input_rating_min'] or 0,spec['input_rating_max'] or 0
             iface[n['id']] = dict(unit=n['id'], name=n['name'], kind=kind, design_min=lo, design_max=hi,
-                                  source_min=None, source_max=None, ok=True, normal_available=True, unavailable=0, enabled=n['enabled'])
+                                  source_min=None, source_max=None, ok=True, normal_available=True, unavailable=0,
+                                  enabled=n['enabled'],unverified=0,voltage_violations=0,reasons=[])
     for key, r in capacity.items():
         r.update(port=key, allocated=0., normal=0., worst_case='无供电需求', remaining=r['capacity'], ok=True)
     inputs = {i: incoming(p, i, enabled=True) for i in by_id}
+    external = {port_key(edge['source']) for edges in inputs.values() for edge in edges if edge['source']['kind']=='unit'}
+    fixed, points = {}, {}
     cases, coverage_complete = [], True
     linear = {}
+    def walk(available, high, allocated=None):
+        verify=allocated is not None
+        voltages, choices, outputs, ldo_cases, uncertain = {}, {}, {}, {}, {}
+        for identity in order:
+            kind,n=by_id[identity]
+            if not n['enabled']:
+                continue
+            if kind=='bus':
+                if identity in available:
+                    voltages[identity]=n['max'] if high.get(identity) else n['min']
+                continue
+            candidates, unknown = [], []
+            for edge in inputs[identity]:
+                source=edge['source']
+                source_key=port_key(source)
+                vin=outputs.get(source_key) if source['kind']=='unit' else voltages.get(source_key)
+                if source_key in uncertain:
+                    unknown.append(f"{source_key}：{uncertain[source_key]}")
+                if vin is not None:
+                    delivered=vin-(edge['vf'] if edge['mode']=='diode' else 0.)
+                    if delivered>0:
+                        candidates.append((edge,delivered,vin))
+            if verify and unknown:
+                uncertain[identity]='；'.join(unknown)
+            if candidates:
+                winning=max(v for _,v,_ in candidates)
+                voltages[identity]=winning
+                choices[identity]=[(edge,v,vin) for edge,v,vin in candidates if abs(v-winning)<=1e-8*max(1.,winning)]
+            if kind!='unit':
+                continue
+            spec=n['spec']
+            # If a source is out of the declared regulation range or a live
+            # OR contender is unverified, downstream gets no rated voltage.
+            if verify and (unknown or (candidates and not _within(winning,iface[identity]['design_min'],iface[identity]['design_max']))):
+                reason='上游竞争支路待确认' if unknown else '单元输入超出设计范围'
+                uncertain.update({f'{identity}/OUT{i}':reason for i in range(1,len(n['rails'])+1)})
+                continue
+            if not candidates:
+                continue
+            if is_ldo(spec):
+                c=operating_point(spec,winning,spec['I_out_max'])
+                ldo_cases[identity]=c
+                if c['regulated']:
+                    outputs[identity+'/OUT1']=spec['V_out']
+                elif verify:
+                    uncertain[identity+'/OUT1']='LDO 压差不足'
+            elif verify:
+                values, unavailable=_switching_ports(n,winning,allocated,external,fixed,points)
+                outputs.update(values)
+                uncertain.update(unavailable)
+            else:
+                outputs.update({f'{identity}/OUT{i}':rail['V_out'] for i,rail in enumerate(n['rails'],1)})
+        return voltages, choices, ldo_cases, uncertain
     # All-low/all-high plus one independently high source covers voltage
     # competition reversals without exponential endpoint enumeration.
     variable=[b['id'] for b in p['sources'] if b['enabled'] and b['max']>b['min']]
@@ -220,55 +375,9 @@ def analyze(project):
     voltage_cases += [(r + ' 高压', {r: True}) for r in variable] if len(variable) > 1 else []
     for available_name, available in availabilities:
         for voltage_name, high in voltage_cases:
-            voltages, choices, outputs, ldo_cases = {}, {}, {}, {}
-            for identity in order:
-                kind, n = by_id[identity]
-                if not n['enabled']:
-                    continue
-                if kind == 'bus':
-                    if identity in available:
-                        voltages[identity] = n['max'] if high.get(identity) else n['min']
-                    continue
-                candidates = []
-                for e in inputs[identity]:
-                    s = e['source']
-                    parent = by_id[s['id']][1]
-                    vin = voltages.get(s['id'])
-                    if vin is not None and s['kind'] == 'unit':
-                        vin = outputs.get(port_key(s))
-                    v = vin - (e['vf'] if e['mode'] == 'diode' else 0) if vin is not None else -1
-                    if v > 0:
-                        candidates.append((e, v, vin))
-                if not candidates:
-                    continue
-                winning = max(v for _, v, _ in candidates)
-                # A small tie tolerance is numerical only, not a sharing model.
-                choices[identity] = [(e, v, vin) for e, v, vin in candidates if abs(v - winning) <= 1e-8 * max(1, winning)]
-                voltages[identity] = winning
-                if kind=='unit':
-                    if is_ldo(n['spec']):
-                        c=operating_point(n['spec'],winning,n['spec']['I_out_max']);ldo_cases[identity]=c
-                        if c['regulated']:outputs[identity+'/OUT1']=n['spec']['V_out']
-                        item=linear.setdefault(identity,dict(unit=identity,name=n['name'],dropout_ok=True,max_loss=None,max_Tj=None,current_ok=True))
-                        item['dropout_ok'] &= c['regulated']
-                        item['current_ok'] &= c['within_current_rating'] is not False
-                        for key,source in [('max_loss','P_chip'),('max_Tj','T_j')]:
-                            if c[source] is not None:item[key]=max(item[key] if item[key] is not None else c[source],c[source])
-                    else:
-                        for j,rail in enumerate(n['rails'],1):outputs[identity+'/OUT'+str(j)]=rail['V_out']
+            check_calculation_cancelled()
+            nominal, choices, _, _=walk(available,high)
             is_normal = available == all_roots
-            for identity, r in iface.items():
-                if not r['enabled']:
-                    continue
-                v = voltages.get(identity)
-                if v is None:
-                    r['unavailable'] += 1
-                    if is_normal:
-                        r['normal_available'] = False
-                    continue
-                r['source_min'] = min(r['source_min'], v) if r['source_min'] is not None else v
-                r['source_max'] = max(r['source_max'], v) if r['source_max'] is not None else v
-                r['ok'] &= (not r['design_min'] or v >= r['design_min'] - 1e-8) and (not r['design_max'] or v <= r['design_max'] + 1e-8)
             keys = list(choices)
             combinations = math.prod(len(choices[k]) for k in keys)
             if combinations > 128:
@@ -278,31 +387,53 @@ def analyze(project):
                     coverage_complete = False
                     break
                 picked = dict(zip(keys, selection))
-                demand, port_load, losses, routes = {}, {}, {}, {}
-                for identity in reversed(order):
-                    kind, n = by_id[identity]
-                    if identity not in voltages or not n['enabled']:
+                port_load,losses,routes=_allocate(order,by_id,nominal,picked)
+                estimate=port_load
+                for _ in range(3):
+                    voltages,verified,ldo_cases,uncertain=walk(available,high,estimate)
+                    winners={i:next((c for c in candidates if c[0]['id']==routes.get(i)),candidates[0])
+                             for i,candidates in verified.items()}
+                    revised,_,voltage_routes=_allocate(order,by_id,voltages,winners)
+                    if all(math.isclose(estimate.get(key,0.),revised.get(key,0.),rel_tol=1e-5,abs_tol=1e-7)
+                           for key in external):
+                        break
+                    estimate=revised
+                else:
+                    for identity in iface:
+                        if routes.get(identity)!=voltage_routes.get(identity) and identity in nominal:
+                            uncertain.setdefault(identity,'竞争路径与负载工作点未收敛')
+                for identity,r in iface.items():
+                    if not r['enabled']:
                         continue
-                    if kind == 'unit':
-                        watts = input_power(n['spec'],voltages[identity]) if is_ldo(n['spec']) else sum(r['P_out'] for r in n['rails']) / n['spec']['eta_guess']
-                    elif kind == 'load':
-                        watts = n['power']
-                    elif kind == 'junction':
-                        watts = demand.get(identity, 0.)
-                    else:
+                    if identity in uncertain:
+                        r['ok']=False
+                        r['unverified']+=1
+                        reason=uncertain[identity]
+                        if reason not in r['reasons']:
+                            r['reasons'].append(reason)
+                    value=voltages.get(identity)
+                    if value is None:
+                        r['unavailable']+=1
+                        if is_normal:
+                            r['normal_available']=False
                         continue
-                    if identity not in picked:
-                        continue
-                    e, delivered, upstream = picked[identity]
-                    pin = watts * upstream / delivered
-                    key = port_key(e['source'])
-                    port_load[key] = port_load.get(key, 0.) + pin
-                    demand[e['source']['id']] = demand.get(e['source']['id'], 0.) + pin
-                    losses[e['id']] = max(0., pin - watts)
-                    routes[identity] = e['id']
+                    r['source_min']=value if r['source_min'] is None else min(r['source_min'],value)
+                    r['source_max']=value if r['source_max'] is None else max(r['source_max'],value)
+                    if not _within(value,r['design_min'],r['design_max']):
+                        r['ok']=False
+                        r['voltage_violations']+=1
+                for identity,c in ldo_cases.items():
+                    item=linear.setdefault(identity,dict(unit=identity,name=by_id[identity][1]['name'],
+                        dropout_ok=True,max_loss=None,max_Tj=None,current_ok=True))
+                    item['dropout_ok'] &= c['regulated']
+                    item['current_ok'] &= c['within_current_rating'] is not False
+                    for field,source in [('max_loss','P_chip'),('max_Tj','T_j')]:
+                        if c[source] is not None:
+                            item[field]=max(item[field] if item[field] is not None else c[source],c[source])
                 name = available_name + ' · ' + voltage_name
                 unavailable = [i for i, r in iface.items() if r['enabled'] and i not in voltages]
-                case=dict(name=name, normal=is_normal, allocated=port_load, routes=routes, unavailable=unavailable)
+                case=dict(name=name, normal=is_normal, allocated=port_load, routes=routes, unavailable=unavailable,
+                          voltages=voltages,voltage_routes=voltage_routes,unverified=uncertain)
                 if ldo_cases:case['ldo']=ldo_cases
                 cases.append(case)
                 for key, watts in port_load.items():
@@ -317,7 +448,8 @@ def analyze(project):
         r.update(remaining=r['capacity'] - r['allocated'], ok=r['allocated'] <= r['capacity'] + 1e-8 and coverage_complete)
     for r in iface.values():
         r['ok'] &= r['normal_available'] and r['source_min'] is not None
-        r['note'] = ('未启用' if not r['enabled'] else '正常供电缺失' if not r['normal_available'] else
+        r['note'] = ('未启用' if not r['enabled'] else '电压越限' if r['voltage_violations'] else
+                     r['reasons'][0] if r['unverified'] else '正常供电缺失' if not r['normal_available'] else
                      '存在掉电/独供工况失电' if r['unavailable'] else '已覆盖已评估工况')
         if r['unit'] in linear:
             item=linear[r['unit']];spec=by_id[r['unit']][1]['spec']
@@ -330,4 +462,4 @@ def analyze(project):
                 diode_losses=[dict(connection=e['id'], source=port_key(e['source']), target=e['target'],
                                    vf=e['vf'] if e['mode'] == 'diode' else 0., loss=diode.get(e['id'], 0.)) for e in p['connections']],
                 coverage_complete=coverage_complete,ldo=list(linear.values()),
-                method='固定Vf标称稳态预算；高电压支路优先，同压不假定均流，枚举独占供电。覆盖全源、逐源掉电和单源独供，以及全低/全高/逐源高压；非全部电压组合，非瞬态或切换仿真。LDO 按实际输入×(最大负载+分压+Iq)预算；压差不足不向后级宣称稳压。')
+                method='容量按配置额定值与固定 Vf 预算。接口按供电场景检查，反馈端口取设计设定值，非反馈端口按同一硬件及场景负载解算。上游越界、压差不足或模型缺失时，下游电压待确认。OR 高电压支路优先，同压分别检查独占供电。此表为静态检查，启停与接替时间由联合开关仿真核对。')

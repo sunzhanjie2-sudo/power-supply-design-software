@@ -120,7 +120,7 @@ def normalize(value=None):
     return result
 
 
-def _canonical_inputs(parameters):
+def _canonical_inputs(parameters, *, legacy=False, electrical_only=False):
     """Resolve active SI ownership without calculating physical operating points.
 
     Defaults are expanded without calculating or validating feasibility. Fields
@@ -165,6 +165,11 @@ def _canonical_inputs(parameters):
     if p.get('topology') in ('BUCK', 'BOOST', 'BUCK-BOOST'):
         p.pop('K', None)
         p.pop('Kc', None)  # flyback RCD controls have no nonisolated owner
+    if not legacy and p.get('topology') == 'LLC':
+        # The tank and SPICE use Np / Ns when turns are specified. Preserve
+        # the independently entered ratio for designs with automatic turns.
+        from llc_settings import effective
+        p = effective(p)
     if p.get('winding_config'):
         winding = copy.deepcopy(p['winding_config'])
         actual_windings = {'P'} | {f'OUT{i}' for i in range(1, len(p.get('outputs') or [1])+1)}
@@ -173,9 +178,31 @@ def _canonical_inputs(parameters):
         winding['overrides'] = {key: value for key, value in (winding.get('overrides') or {}).items()
                                if key in actual_windings}
         p['winding_config'] = winding
+    # The top-level legacy MLT is a display mirror. Core geometry, actual
+    # winding positions and their DCR inputs already belong to this identity.
+    # Retaining the historical desktop default preserves its existing hashes.
+    if not legacy:
+        p['MLT'] = DEFAULT_PARAMS['MLT']
     for key in ('tr', 'tf', 'le_core'):
         p.pop(key, None)  # legacy edge times / le have no active formula owner
     p.pop('engineering_acceptance', None)
+    p.pop('external_limits', None)  # Regrade the same physical evidence after a limit changes.
+    simulation = p.get('spice_config')
+    if simulation:
+        # Defaults added for the optional QR supply preserve the prior legacy
+        # identity when the saved circuit still uses its original ideal VCC.
+        simulation = {key: value for key, value in simulation.items()
+                      if (simulation.get('qr_vcc_mode') or not key.startswith('qr_vcc_')
+                          or key == 'qr_vcc_v') and (key != 'qr_coss_energy_pf' or value)}
+        p['spice_config'] = simulation
+    if electrical_only:
+        # A bound supplier model still depends on the physical part number.
+        # Component limits, notes and derating only affect the verdict.
+        catalog = p.get('component_management') or {}
+        p['component_management'] = {ref: row['model'] for ref, row in (catalog.get('items') or {}).items()
+                                     if row.get('model')}
+        if p.get('spice_config'):
+            p['spice_config'].pop('qr_coss_energy_pf',None)
     for key in tuple(p):
         if key.startswith('_') or key in _DISPLAY_KEYS:
             p.pop(key, None)
@@ -196,12 +223,24 @@ def _canonical_inputs(parameters):
         if hasattr(value, 'tolist'):
             return canonical(value.tolist())
         raise ValueError('输入包含非JSON数据，不能匹配证据')
-    return canonical(p)
+    normalized = canonical(p)
+    if not legacy and normalized.get('winding_config'):
+        # Untouched wire editors sometimes round-trip defaults through mm.
+        # Compare after SI normalization so those editors keep their evidence.
+        from winding_layout import DEFAULT_WIRE_OVERRIDE, DEFAULT_WINDING_CONFIG
+        winding = normalized['winding_config']
+        default_wire = canonical(DEFAULT_WIRE_OVERRIDE)
+        winding['overrides'] = {key: row for key, row in winding['overrides'].items()
+                                if row != default_wire}
+        if winding == canonical(DEFAULT_WINDING_CONFIG):
+            normalized.pop('winding_config')
+    return normalized
 
 
-def input_fingerprint(parameters):
+def input_fingerprint(parameters, *, legacy=False, electrical_only=False):
     """Hash active inputs; UI drafts, legacy mirrors and evidence are excluded."""
-    blob = json.dumps(_canonical_inputs(parameters), ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
+    blob = json.dumps(_canonical_inputs(parameters, legacy=legacy, electrical_only=electrical_only),
+                      ensure_ascii=False, sort_keys=True, separators=(',', ':'), allow_nan=False)
     return hashlib.sha256(blob.encode('utf-8')).hexdigest()
 
 
@@ -254,6 +293,20 @@ def _magnetic_rows(p):
         devices.extend((f'L_O{i} 输出电感', {key: f'OUT{i}_L_{key}' for key in common})
                        for i in range(1, count+1))
     elif topo not in ('FLYBACK', 'QR-FLYBACK'):
+        if topo in ('BUCK','BOOST','BUCK-BOOST') and not p.get('inductor_design_enabled',True):
+            phases = ([(f'cot_phase_{i}_', f'L{i}') for i in range(1,int(p['buck_phases'])+1)]
+                      if active(p) else [('inductor_', 'L1')])
+            rows = []
+            for prefix, ref in phases:
+                rows.extend((
+                    _metric(prefix+'rms', ref+' 成品电感 RMS 电流', 'A', '<=',
+                            p.get('inductor_rated_current') or None,'限值为厂家规定温升电流。'),
+                    _metric(prefix+'peak', ref+' 成品电感峰值电流', 'A', '<=',
+                            p.get('inductor_saturation_current') or None,'限值为厂家规定饱和电流。'),
+                ))
+            rows.append(_metric('inductor_thermal','成品电感最高温升','K','<=',
+                                p['temp_rise_limit'],'需厂家温升曲线或同工况实测。'))
+            return rows
         if active(p):
             devices.extend((f'PH{i} 电感', {key: f'cot_phase_{i}_{key}' for key in common})
                            for i in range(1, int(p.get('buck_phases', 1))+1))
@@ -269,7 +322,7 @@ def _magnetic_rows(p):
 def _acceptance_metrics(p, calculation_checks):
     """Register only the specified component limits and external targets."""
     from component_management import evaluate_components
-    from isolated_outputs import output_specs
+    from acceptance_ports import criteria as output_criteria
 
     published = {key: check for checks in calculation_checks.values() for key, check in checks.items()}
     component_checks = evaluate_components(p)['checks']
@@ -292,10 +345,19 @@ def _acceptance_metrics(p, calculation_checks):
             note += '计算采用阻断平台。仿真采用有效测量窗的峰值。'
         rows.append(_metric(key, name, item['unit'], '<=', check.get('limit'), note))
     rows.extend(_magnetic_rows(p))
-    for index, rail in enumerate(output_specs(p) or [p], 1):
-        target = rail.get('ripple_target', p['ripple_target']) * abs(rail['V_out'])
-        rows.append(_metric(f'out{index}_ripple', f'OUT{index} 低频输出纹波', 'V', '<=', target,
-                            '限值来自需求中的纹波目标。计算值为低频峰峰值。', group='performance'))
+    rows.extend(_metric(key, title, 'V', operator, limit, note, group='performance')
+                for key, title, operator, limit, note in output_criteria(p))
+    from qr_bias import uses_auxiliary
+    if uses_auxiliary(p):
+        settings=p['spice_config']
+        rows.extend((
+            _metric('qr_vcc_min','OUT2 · VCC 最低维持电压','V','>',
+                    settings['qr_uvlo_off_v'],'从首次越过 VCC 启动阈值起记录。',group='performance'),
+            _metric('qr_vcc_takeover','OUT2 · 绕组接管并维持供电','','>=',1.,
+                    '绕组持续供流，且冷启动观察窗内未触发 VCC 欠压关断。',group='performance'),
+            _metric('qr_vcc_clamp','U_CTRL · VCC 钳位电流峰值','A','<=',.025,
+                    'L6565 数据手册的 VCC 钳位电流上限。'),
+        ))
     rows.extend((
         _metric('phase_margin', '最小相位裕度', 'deg', '>', MIN_PHASE_MARGIN_DEG,
                 '取所有有效 0 dB 穿越中的最小相位裕度。', group='performance'),
@@ -314,15 +376,15 @@ def _calculated_item(criterion, case, checks):
         return _number((res.get('loop') or {}).get('min_pm')), criterion['limit']
     if key == 'eta':
         return _number(res.get('eta')), criterion['limit']
+    if key=='qr_vcc_clamp':
+        return _number((res.get('op',{}).get('qr_bias') or {}).get('clamp_A')), criterion['limit']
     if criterion['group'] == 'performance':
-        index = int(key.removeprefix('out').removesuffix('_ripple'))
-        rails = res.get('outputs') or [dict(ripple_pp=(res.get('wf') or {}).get('ripple_pp'))]
-        check = checks.get(f'OUT{index}_ripple') if res.get('outputs') else checks.get('ripple')
-        value = rails[index-1].get('ripple_pp') if index <= len(rails) else None
-        return _number(value), _number(check.get('limit')) if check else criterion['limit']
+        return None, criterion['limit']  # Voltage readings come from the endpoint window projection.
     check = checks.get(key)
     if check is None:
         return None, criterion['limit']
+    if key=='inductor_thermal':
+        return _number(check.get('value')),criterion['limit']
     return _number(check.get('value')), _number(check.get('limit'))
 
 
@@ -351,7 +413,7 @@ def _simulation_values(case):
     return {k: _number(v) for k, v in values.items()}
 
 
-def _simulation_acceptance_values(case, *, multi_output):
+def _simulation_acceptance_values(case, *, multi_output, conditions=None):
     """Project qualified electrical stress evidence using measured quantities and units."""
     if not case:
         return {}
@@ -363,11 +425,14 @@ def _simulation_acceptance_values(case, *, multi_output):
                      and not case.get('protection_stop'))
     values = {}
 
-    def record(key, value):
+    def record(key, value, window='满载稳态'):
         value = _number(value)
-        if value is not None:
-            worst = min if key == 'phase_margin' else max
-            values[key] = worst(value, values.get(key, value))
+        if value is None:
+            return
+        if key not in values or (value < values[key] if key == 'phase_margin' else value > values[key]):
+            values[key] = value
+            if conditions is not None:
+                conditions[key] = window
 
     llc = case.get('measured') or {}
     if case.get('status') == '完成' and llc.get('ready') and llc.get('no_gate_overlap'):
@@ -381,14 +446,14 @@ def _simulation_acceptance_values(case, *, multi_output):
         record('bom_C_R_voltage', llc.get('V_cr_peak_V'))
         record('bom_C_R_ripple', llc.get('I_res_rms_A'))
         from spice_analysis import llc_fra_phase_margin
-        record('phase_margin', llc_fra_phase_margin(case))
+        record('phase_margin', llc_fra_phase_margin(case), '稳态 FRA')
     if qualified:
         loop = case.get('loop') or {}
         if loop.get('available'):
             result = loop.get('simulation') or loop.get('metrics') or {}
             result = result.get('loop', result)
             from spice_analysis import minimum_phase_margin
-            record('phase_margin', minimum_phase_margin(result))
+            record('phase_margin', minimum_phase_margin(result), '稳态 FRA')
         window = case.get('white_box') or {}
         if window.get('available'):
             for item in window.get('rows') or ():
@@ -401,6 +466,13 @@ def _simulation_acceptance_values(case, *, multi_output):
                 }.get(label)
                 if ref and metric:
                     record(f'bom_{bom_reference(ref, multi_output)}_{metric}', item.get('simulation'))
+        from qr_stress_evidence import peak_for_derating
+        dense_verified = bool((case.get('qr_dense_replay') or {}).get('dense_verified'))
+        if dense_verified:
+            for item in (case.get('switching_stress') or {}).get('rows', ()):
+                if (item.get('dense_local_peak') or item.get('dense_whole_peak_V') is not None) and item.get('ref'):
+                    ref = bom_reference(item['ref'], multi_output)
+                    record(f'bom_{ref}_voltage', peak_for_derating(item), '稳态换流精细步长')
     # Startup is a separate measurement window. Its voltage peak uses the
     # ordinary per-part voltage limit, regardless of the steady-state window.
     startup = case.get('white_box_startup') or {}
@@ -408,7 +480,9 @@ def _simulation_acceptance_values(case, *, multi_output):
         for item in startup.get('rows') or ():
             if item.get('channel') == 'voltage' and item.get('kind') in ('mos', 'diode', 'capacitor') and item.get('ref'):
                 ref = bom_reference(item['ref'], multi_output)
-                record(f'bom_{ref}_voltage', item.get('simulation'))
+                time = _number(item.get('time_s'))
+                window = '启动' if time is None else f'启动 {time*1000:.3g} ms'
+                record(f'bom_{ref}_voltage', item.get('simulation'), window)
     return values
 
 
@@ -432,17 +506,25 @@ def _judge(value, criterion):
 
 def _spice_binding(p, fingerprint, joint_record, spice_evidence, notes):
     envelope = spice_evidence or {}
+    def electrical_match(record):
+        identity = record.get('electrical_fingerprint')
+        return bool(identity and identity == input_fingerprint(p, electrical_only=True))
+
+    matched = isinstance(envelope, dict) and (electrical_match(envelope) or
+        envelope.get('input_fingerprint') in (fingerprint, input_fingerprint(p, legacy=True)))
     if isinstance(envelope, dict) and envelope.get('evidence_error'):
         notes.append('仿真证据引用不可用：' + str(envelope['evidence_error']))
-    if isinstance(envelope, dict) and envelope.get('input_fingerprint') == fingerprint and isinstance(envelope.get('evidence'), dict):
+    if matched and isinstance(envelope.get('evidence'), dict):
         return envelope['evidence'], True, _text(envelope.get('source') or '当前输入绑定的电路仿真记录', 'source')
     if (isinstance(envelope, dict) and envelope.get('schema') == 'powerdesign-spice-comparison-2' and
-            envelope.get('input_fingerprint') == fingerprint and isinstance(envelope.get('cases'), list)):
+            matched and isinstance(envelope.get('cases'), list)):
         return envelope, True, '原生电路仿真证据 / 当前输入指纹匹配'
     joint = joint_record or {}
     if isinstance(joint, dict) and isinstance(joint.get('record'), dict):
         joint = joint['record']
-    if isinstance(joint, dict) and _matches(joint.get('adopted_config'), fingerprint):
+    adopted = joint.get('adopted_config') if isinstance(joint, dict) else None
+    if isinstance(adopted, dict) and (_matches(adopted, fingerprint) or electrical_match(
+            dict(electrical_fingerprint=input_fingerprint(adopted, electrical_only=True)))):
         evidence = (joint.get('circuit') or {}).get('evidence')
         if isinstance(evidence, dict):
             return evidence, True, '联合任务当前采用硬件 / ' + str(joint.get('directory') or '内存记录')
@@ -456,7 +538,6 @@ def _endpoint_simulations(p, spice):
 
     cases = [case for case in spice.get('cases', ()) if isinstance(case, dict) and not case.get('fault_test')]
     shared = p.get('V_in_min') == p.get('V_in_max') and not distinct_endpoints(p)
-    multi_output = bool(p.get('outputs') or p.get('feedback_mode') == 'PSR-MP6005')
     result = {}
     for case_id in CASE_IDS:
         vin = p.get('V_in_min' if case_id == 'Vinmin' else 'V_in_max', p.get('V_in'))
@@ -464,7 +545,7 @@ def _endpoint_simulations(p, spice):
         sim = next((case for case in at_vin if str(case.get('id', '')).split('_', 1)[0] == case_id), None)
         if sim is None and shared and at_vin:
             sim = at_vin[0]
-        result[case_id] = _simulation_acceptance_values(sim, multi_output=multi_output)
+        result[case_id] = sim or {}
     return result
 
 
@@ -475,11 +556,18 @@ def _summary(rows):
             counts[cell['status']] += 1
     state = ('review' if counts['review'] else 'stale' if counts['stale'] else
              'undefined' if counts['undefined'] or not counts['pass'] else 'pass')
-    return dict(state=state, counts=counts, label=STATE_LABELS[state])
+    return dict(state=state, counts=counts, label=STATE_LABELS[state], criteria_count=len(rows),
+                failed_criteria=sum(any(cell['status']=='review' for cell in row['cases'].values()) for row in rows))
 
 
-def _case_evidence(criterion, case, vin, checks, simulated, measurement, fingerprint, *, origin, stale_calculation):
+def _case_evidence(criterion, case, vin, checks, simulated, measurement, fingerprint, *, origin, stale_calculation,
+                   port_calculation=None, port_simulation=None, legacy_fingerprint=None, simulation_condition=None,
+                   device_wave=None):
     value, limit = _calculated_item(criterion, case, checks)
+    if port_calculation:
+        value = port_calculation['value']
+    if port_simulation:
+        simulated = port_simulation['value']
     target = dict(comparison=criterion['comparison'], limit=limit, lower=None, upper=None)
     available = dict(calculation=value, simulation=simulated,
                      measurement=measurement.get('value') if measurement else None)
@@ -487,11 +575,17 @@ def _case_evidence(criterion, case, vin, checks, simulated, measurement, fingerp
     states, margins, reasons = {}, {}, []
     for source in SOURCES:
         states[source], margins[source] = _judge(available[source], target)
+    for source, observation in (('calculation', port_calculation), ('simulation', port_simulation)):
+        if observation and not observation['complete']:
+            if observation.get('reason'):
+                reasons.append(observation['reason'])
+            if states[source] == 'pass':
+                states[source], margins[source] = 'undefined', None
     if stale_calculation:
         states['calculation'], margins['calculation'] = 'stale', None
         usable.discard('calculation')
     if measurement:
-        if measurement['input_fingerprint'] != fingerprint:
+        if measurement['input_fingerprint'] not in (fingerprint, legacy_fingerprint):
             states['measurement'], margins['measurement'] = 'stale', None
             usable.discard('measurement')
             reasons.append('实测记录对应旧输入')
@@ -504,7 +598,7 @@ def _case_evidence(criterion, case, vin, checks, simulated, measurement, fingerp
               'stale' if 'stale' in states.values() else 'undefined')
     pending_reason = None
     if status == 'undefined':
-        pending_reason = ('缺限值' if usable else '缺限值和结果') if limit is None else '缺结果'
+        pending_reason = ('缺限值' if usable else '缺限值和结果') if limit is None else ('覆盖不全' if usable else '缺结果')
         if limit is None:
             reasons.append('到器件 BOM 与规格补充额定值或适用降额限值' if criterion['id'].startswith('bom_')
                            else '到对应设计页补充目标或限值')
@@ -513,19 +607,43 @@ def _case_evidence(criterion, case, vin, checks, simulated, measurement, fingerp
     elif status == 'stale' and stale_calculation:
         reasons.append('需更新旧计算结果')
 
-    def delta(source):
-        measurement_value = available[source]
-        # A device simulation can include startup and switching spikes,
-        # while its calculated value may only describe the blocking platform.
-        if (criterion['group'] == 'performance' and value not in (None, 0)
-                and measurement_value is not None and states[source] in ('pass', 'review')):
-            return 100 * (measurement_value - value) / abs(value)
-        return None
-
+    conditions = {source: observation['condition'] for source, observation in
+                  (('calculation', port_calculation), ('simulation', port_simulation)) if observation}
+    if simulation_condition:
+        conditions.setdefault('simulation', simulation_condition)
+    if measurement and measurement.get('conditions'):
+        conditions['measurement'] = measurement['conditions']
+    # The endpoint and observed port are already paired by the caller. The
+    # window, excitation and statistic must match too; legacy/free-text
+    # evidence is still judged against its limit independently.
+    calc_key = (port_calculation or {}).get('comparison_key')
+    sim_key = (port_simulation or {}).get('comparison_key')
+    if criterion['id']=='phase_margin' and simulation_condition=='稳态 FRA':
+        calc_key=sim_key=('full-load','minimum-pm-at-crossings')
+        conditions['calculation']='满载开环全部穿越'
+    if (criterion['id'].startswith('bom_') and criterion['id'].endswith(('_current_rms','_ripple'))
+            and simulation_condition=='满载稳态'):
+        calc_key=sim_key=('full-load',criterion['id'])
+        conditions['calculation']='满载稳态'
+    delta = None
+    if (calc_key and sim_key and tuple(calc_key) == tuple(sim_key)
+            and states['calculation'] in ('review','pass') and states['simulation'] in ('review','pass')
+            and value not in (None, 0) and simulated is not None):
+        delta = 100 * (simulated - value) / abs(value)
+    wave_sources={source: observation['wave'] for source, observation in
+                  (('calculation',port_calculation),('simulation',port_simulation))
+                  if observation and observation.get('wave')}
+    if device_wave:
+        wave_sources['simulation']=device_wave
     return dict(V_in=_number(vin), **available, **target, states=states, margins=margins,
-                margin=min(valid, default=None), delta_simulation=delta('simulation'),
-                delta_measurement=delta('measurement'), status=status, pending_reason=pending_reason,
+                margin=min(valid, default=None), delta_simulation=delta,
+                delta_measurement=None, status=status, pending_reason=pending_reason,
                 reason='。'.join(reasons),
+                conditions=conditions,
+                simulation_steps=(port_simulation or {}).get('directions', ()),
+                coverage={source: observation['complete'] for source, observation in
+                          (('calculation', port_calculation), ('simulation', port_simulation)) if observation},
+                wave_sources=wave_sources,
                 sources=dict(calculation='当前计算快照' if value is not None else '待更新计算快照',
                              simulation=origin, measurement=measurement['source'] if measurement else ''),
                 measurement_record=copy.deepcopy(measurement),
@@ -555,7 +673,33 @@ def report_snapshot(p, range_result=None, joint_record=None, spice_evidence=None
     criteria = _acceptance_metrics(parameters, calculation_checks)
     spice, bound, origin = _spice_binding(p, fingerprint, joint_record, spice_evidence, notes)
     simulated = _endpoint_simulations(parameters, spice)
+    from acceptance_ports import calculation_values, simulation_values
+    calculated_ports = {key: calculation_values(case, parameters) for key, case in calculation_cases.items()}
+    simulated_ports = {key: simulation_values(case, parameters) for key, case in simulated.items()}
+    multi_output = bool(parameters.get('outputs') or parameters.get('feedback_mode') == 'PSR-MP6005')
+    device_conditions = {key: {} for key in simulated}
+    device_values = {key: _simulation_acceptance_values(case, multi_output=multi_output, conditions=device_conditions[key])
+                     for key, case in simulated.items()}
     measurements = {(m['criterion_id'], m['case_id']): m for m in config['measurements']}
+    legacy_fingerprint = (input_fingerprint(p, legacy=True) if any(
+        item.get('input_fingerprint') != fingerprint for item in (*config['measurements'], *config['issues'])) else fingerprint)
+    from spice_white_box import startup_voltage_wave
+    multi=bool(parameters.get('outputs') or parameters.get('feedback_mode')=='PSR-MP6005')
+    device_waves={}
+    for case_id in CASE_IDS:
+        observation=simulated.get(case_id, {})
+        if observation.get('complete'):
+            bias=observation.get('qr_bias_supply') or {}
+            if bias.get('available') and bias.get('complete'):
+                minimum=(bias.get('vcc_min_running') or {}).get('value')
+                device_values[case_id].update(qr_vcc_min=minimum,
+                    qr_vcc_takeover=float(bias['maintained']),qr_vcc_clamp=bias['clamp_peak']['value'])
+                for key in ('qr_vcc_min','qr_vcc_takeover','qr_vcc_clamp'):
+                    device_conditions[case_id][key]='冷启动至阶跃前 · OUT2 偏置供电'
+                    device_waves[case_id,key]='qr-bias'
+            for key, condition in device_conditions[case_id].items():
+                if condition.startswith('启动') and startup_voltage_wave(observation,key,multi):
+                    device_waves[case_id,key]='device-startup'
     rows = []
     for criterion in criteria:
         row = dict(criterion, cases={})
@@ -564,15 +708,19 @@ def report_snapshot(p, range_result=None, joint_record=None, spice_evidence=None
             vin = parameters['V_in_min' if case_id == 'Vinmin' else 'V_in_max']
             row['cases'][case_id] = _case_evidence(
                 criterion, case, vin, calculation_checks.get(case_id, {}),
-                simulated[case_id].get(criterion['id']), measurements.get((criterion['id'], case_id)),
-                fingerprint, origin=origin, stale_calculation=range_result is not None and not matched)
+                device_values[case_id].get(criterion['id']), measurements.get((criterion['id'], case_id)),
+                fingerprint, origin=origin, stale_calculation=range_result is not None and not matched,
+                port_calculation=calculated_ports.get(case_id, {}).get(criterion['id']),
+                port_simulation=simulated_ports[case_id].get(criterion['id']), legacy_fingerprint=legacy_fingerprint,
+                simulation_condition=device_conditions[case_id].get(criterion['id']),
+                device_wave=device_waves.get((case_id,criterion['id'])))
         low, high = (row['cases'][case_id]['limit'] for case_id in CASE_IDS)
         row['limits_vary'] = low != high
         row['limit'] = None if row['limits_vary'] else low
         rows.append(row)
     issues = copy.deepcopy(config['issues'])
     for issue in issues:
-        issue['effective_status'] = ('stale' if issue['status'] == 'closed' and issue['input_fingerprint'] != fingerprint else
+        issue['effective_status'] = ('stale' if issue['status'] == 'closed' and issue['input_fingerprint'] not in (fingerprint, legacy_fingerprint) else
             'undefined' if issue['status'] == 'closed' and not issue['evidence'] else issue['status'])
     groups = [dict(id=key, title=title, summary=_summary([row for row in rows if row['group'] == key]))
               for key, title in GROUPS]

@@ -64,6 +64,8 @@ def scan_cross_regulation(p, *, reference_result=None, voltages=None,
     from analysis_workflows import pin_hardware
     base = normalize_input_voltage_spec(p)
     rails = output_specs(base)
+    from qr_bias import internal_port
+    rails=[dict(rail,P_out_min=rail['P_out']) if internal_port(base,rail['id']) else rail for rail in rails]
     result = dict(supported=False,complete=False,feedback_output=int(base.get('feedback_output',1)),
                   rails=copy.deepcopy(rails),cases=[],summary=[],note=NOTE,source=SOURCE,
                   scope='min-max-load-corners-and-input-endpoints',error=None)

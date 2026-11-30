@@ -397,11 +397,13 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
     record['elapsed_s'] = time.monotonic()-started
     report_path = directory / REPORT_NAME
     xlsx_path = report_path.with_suffix('.xlsx')
+    html_path = report_path.with_suffix('.html')
     try:
         # A cancellation stops solvers. It still gets an honest partial record.
         active = next(s for s in record['stages'] if s['name'] == 'report')
         active.update(status='running', started=time.monotonic())
-        publish('report', '从同一批证据生成 Word 和 Excel 联合报告')
+        publish('report', '从同一批证据生成 HTML、Word 和 Excel 联合报告')
+        from joint_simulation_html import write_joint_html
         from joint_simulation_report import write_joint_report
         from joint_simulation_xlsx import write_joint_xlsx
         rendered = copy.deepcopy(record)
@@ -409,14 +411,15 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
         report_stage.pop('started', None)
         report_stage['status'] = 'complete'
         failures = {}
-        for path_key, target, writer in (('report_path',report_path,write_joint_report),
-                                         ('xlsx_path',xlsx_path,write_joint_xlsx)):
+        exports = (('report_path',report_path,write_joint_report),('xlsx_path',xlsx_path,write_joint_xlsx),
+                   ('html_path',html_path,write_joint_html))
+        for path_key, target, writer in exports:
             try:
                 writer(target, rendered, design_run=design_run, spice_result=spice_result)
                 record[path_key] = str(target)
             except Exception as exc:
                 failures[target.suffix[1:].upper()] = str(exc) or type(exc).__name__
-        if len(failures) == 2:
+        if len(failures) == len(exports):
             raise RuntimeError('；'.join(f'{fmt}：{error}' for fmt,error in failures.items()))
         if failures:
             record['report_errors'] = failures
@@ -436,6 +439,7 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
     record.update(elapsed_s=time.monotonic()-started, completed_at=datetime.now().astimezone().isoformat())
     _write(manifest, record)
     return dict(directory=str(directory), report_path=record.get('report_path'), xlsx_path=record.get('xlsx_path'),
+                html_path=record.get('html_path'),
                 manifest_path=str(manifest),
                 status=record['status'], proposed_config=proposed, input_id=record['input_id'],
                 record=record, summary=record.get('error') or ('部分工况或导出需复核，请查看报告和运行记录'

@@ -46,16 +46,26 @@ def _case_status(case):
     return case.get('pending_reason') or STATUS_LABELS[case['status']]
 
 
+def _review_order(row):
+    fractions = [case['margin']/abs(case['limit']) for case in row['cases'].values()
+                 if case['limit'] not in (None, 0) and case['margin'] is not None]
+    states = {case['status'] for case in row['cases'].values()}
+    order = next((i for i, state in enumerate(('review','stale','undefined','pass')) if state in states), 4)
+    return order, min(fractions, default=float('inf'))
+
+
 class AcceptancePanel(ttk.Frame):
     def __init__(self, parent, *, get_spec, on_apply, on_refresh=None,
                  get_range_result=None, get_joint_record=None, get_spice_evidence=None,
-                 on_import_evidence=None):
+                 on_import_evidence=None, on_edit_limits=None, on_view_component=None):
         super().__init__(parent)
         self.get_spec, self.on_apply, self.on_refresh = get_spec, on_apply, on_refresh
         self.get_range_result = get_range_result or (lambda: None)
         self.get_joint_record = get_joint_record or (lambda: None)
         self.get_spice_evidence = get_spice_evidence or (lambda: None)
         self.on_import_evidence = on_import_evidence
+        self.on_edit_limits = on_edit_limits
+        self.on_view_component = on_view_component
         self.snapshot, self.selected, self.evidence_window = None, None, None
         self.rows = {}
         self.summary = tk.StringVar(value='待计算 · 请刷新输入端点结果。')
@@ -70,16 +80,33 @@ class AcceptancePanel(ttk.Frame):
         self.summary_label = ttk.Label(host, textvariable=self.summary, justify='left',
                                        style='ResultConclusion.TLabel', padding=(8, 5))
         self.summary_label.pack(fill='x')
+        self.selected_note = ttk.Label(host, justify='left', padding=(8, 2), wraplength=800)
+        self.selected_note.pack(fill='x')
         toolbar = ttk.Frame(host, padding=(8, 4))
         toolbar.pack(fill='x')
         self.refresh_button = ttk.Button(toolbar, text='刷新 Vinmin / Vinmax', command=self.request_refresh)
         self.import_button = ttk.Button(toolbar, text='导入仿真证据…', command=self.import_evidence)
         self.detail_button = ttk.Button(toolbar, text='查看所选证据…', command=self.open_evidence,
                                         state='disabled')
-        self.toolbar_buttons = (self.refresh_button, self.import_button, self.detail_button)
+        self.wave_button = ttk.Button(toolbar, text='查看最紧工况波形…', command=self.show_worst_wave, state='disabled')
+        self.toolbar_buttons = (self.refresh_button, self.import_button, self.detail_button, self.wave_button)
+        self.component_button=None
+        if on_view_component:
+            self.component_button=ttk.Button(toolbar,text='定位拓扑位号',command=self.view_component,state='disabled')
+            self.toolbar_buttons+=(self.component_button,)
+        if on_edit_limits:
+            button = ttk.Button(toolbar, text='编辑输出规格…', command=self.edit_output_limits)
+            self.toolbar_buttons += (button,)
+        self.base_toolbar_buttons = self.toolbar_buttons
+        self.stress_button = ttk.Button(toolbar, text='开关应力诊断…', command=self.open_switching_stress)
         for column, button in enumerate(self.toolbar_buttons):
             button.grid(row=0, column=column, sticky='w', padx=(0, 8), pady=3)
         self.message_label = ttk.Label(host, textvariable=self.message, padding=(8, 3))
+        self.result_filter=tk.StringVar(value='全部验收项')
+        filter_row=ttk.Combobox(host,textvariable=self.result_filter,values=('全部验收项','只看超限','只看待补'),
+                                state='readonly',width=14)
+        filter_row.pack(anchor='w',padx=8,pady=(2,0))
+        filter_row.bind('<<ComboboxSelected>>',lambda event:self.refresh())
         self.notes_label = ttk.Label(host, textvariable=self.notes, style='Muted.TLabel',
                                      justify='left', padding=(8, 3))
         for variable, label in ((self.message, self.message_label), (self.notes, self.notes_label)):
@@ -150,6 +177,7 @@ class AcceptancePanel(ttk.Frame):
     def _reflow(self, _event=None):
         font = tkfont.nametofont('TkDefaultFont')
         width = max(200, self.winfo_width() - 44)
+        self.selected_note.configure(wraplength=width)
         tree_widths = tuple(max(1, tree.winfo_width() - 4) for tree in self.trees.values())
         marker = (width, tree_widths, font.actual('size'), font.metrics('linespace'))
         if marker == self._last_matrix_layout:
@@ -210,10 +238,11 @@ class AcceptancePanel(ttk.Frame):
                 if value is None:
                     continue
                 display = _fmt(value)
-                if state == 'stale' or (state == 'undefined' and source != 'calculation'):
+                if state == 'stale':
                     display = STATUS_LABELS[state]
                 evidence.append(label + ' ' + display)
-            values.extend(('\n'.join(evidence) or '—', self._wrap_cell(tree, _case_status(case), case_id + '_state')))
+            status = self._wrap_cell(tree, _case_status(case), case_id + '_state')
+            values.extend(('\n'.join(evidence) or '—', status))
         return values
 
     def _render_values(self, tree):
@@ -233,6 +262,11 @@ class AcceptancePanel(ttk.Frame):
         self.message.set('已请求刷新计算快照。')
         self.on_refresh()
 
+    def edit_output_limits(self):
+        if self.on_edit_limits:
+            index = self.selected.split('_')[0][3:] if self.selected and self.selected.startswith('out') else '1'
+            self.on_edit_limits(int(index))
+
     def import_evidence(self):
         if self.on_import_evidence is None:
             self.message.set('当前项目未接入仿真证据导入。')
@@ -243,13 +277,24 @@ class AcceptancePanel(ttk.Frame):
     def refresh(self):
         previous = self.snapshot
         try:
-            self.snapshot = report_snapshot(self.get_spec(), self.get_range_result(), self.get_joint_record(),
+            spec = self.get_spec()
+            self.snapshot = report_snapshot(spec, self.get_range_result(), self.get_joint_record(),
                                             self.get_spice_evidence())
         except Exception as exc:
             self.snapshot = None
             self.summary.set('待计算 · 当前验收输入未就绪。\n' + str(exc))
             self.summary_label.configure(foreground=STATUS_COLORS['undefined'])
-        self.rows = {row['id']: row for row in self.snapshot['rows']} if self.snapshot else {}
+        self.toolbar_buttons = self.base_toolbar_buttons
+        if self.snapshot and spec.get('topology') == 'QR-FLYBACK':
+            self.toolbar_buttons += (self.stress_button,)
+            self.stress_button.grid(sticky='w', padx=(0, 8), pady=3)
+        else:
+            self.stress_button.grid_remove()
+        self._last_matrix_layout = None
+        choice=self.result_filter.get()
+        wanted={'只看超限':{'review'},'只看待补':{'undefined','stale'}}.get(choice)
+        self.rows = {row['id']:row for row in self.snapshot['rows']
+                     if wanted is None or any(cell['status'] in wanted for cell in row['cases'].values())} if self.snapshot else {}
         groups = {group['id']: group['summary'] for group in self.snapshot['groups']} if self.snapshot else {}
         for key, tree in self.trees.items():
             top = tree.yview()[0]
@@ -275,21 +320,39 @@ class AcceptancePanel(ttk.Frame):
 
         if self.snapshot:
             summary = self.snapshot['summary']
-            self.summary.set(f"结论 · {summary['label']}\n按输入端点统计  {_counts_text(summary)}")
+            self.summary.set(f"结论 · {summary['label']}   {summary['criteria_count']} 项指标，"
+                             f"{summary['failed_criteria']} 项超限\n按输入端点统计  {_counts_text(summary)}")
             self.summary_label.configure(foreground=STATUS_COLORS[summary['state']])
         self.notes.set('\n'.join(self.snapshot['evidence_notes']) if self.snapshot else '')
         same_project = bool(previous and self.snapshot and
                             previous['input_fingerprint'] == self.snapshot['input_fingerprint'] and
                             previous['config'] == self.snapshot['config'])
         selected = self.rows.get(self.selected)
-        if selected is None:
-            selected = next(iter(self.rows.values()), None)
+        first_result = self.snapshot and self.snapshot['calculation_matched'] and not (
+            previous and previous['calculation_matched'])
+        if selected is None or (first_result and self.evidence_window is None):
+            selected = min(self.rows.values(), key=_review_order, default=None)
         if selected:
-            self.trees[selected['group']].selection_set(selected['id'])
+            tree = self.trees[selected['group']]
+            tree.selection_set(selected['id'])
             self._set_selection(selected, reset=not same_project)
         else:
             self._set_selection(None)
         self._reflow()
+
+    def view_component(self):
+        row=self.rows.get(self.selected or '')
+        if row and self.on_view_component and row['id'].startswith('bom_'):
+            for metric in ('current_rms','current_peak','current_avg','voltage','power','ripple','peak'):
+                prefix,separator,matched=row['id'][4:].rpartition('_'+metric)
+                if separator and not matched:
+                    self.close_evidence()
+                    self.on_view_component(prefix)
+                    break
+
+    def open_switching_stress(self):
+        from switching_stress_ui import show_diagnostics
+        return show_diagnostics(self)
 
     def _select_row(self, event):
         selection = event.widget.selection()
@@ -298,10 +361,29 @@ class AcceptancePanel(ttk.Frame):
 
     def _set_selection(self, row, *, reset=False):
         current = row['id'] if row else None
+        if self.component_button:
+            self.component_button.configure(state='normal' if current and current.startswith('bom_') else 'disabled')
         if row:
             for key, tree in self.trees.items():
                 if key != row['group']:
                     tree.selection_remove(*tree.selection())
+        note = ''
+        if row:
+            candidates = [(margin, endpoint, source) for endpoint, cell in row['cases'].items()
+                          for source, margin in cell['margins'].items() if margin is not None]
+            if candidates:
+                margin, endpoint, source = min(candidates, key=lambda item: item[0])
+                cell = row['cases'][endpoint]
+                condition = cell.get('conditions', {}).get(source, '')
+                unit = row['unit']
+                note = (f"{row['name']} · {endpoint} {_fmt(cell['V_in'])} V · {SOURCE_LABELS[source]} "
+                        f"{_fmt(cell[source])} {unit} · 限值 {_limit_text(cell)} {unit} · 裕量 {_fmt(margin)} {unit}"
+                        + (f" · {condition}" if condition else ''))
+            else:
+                note = row['name'] + ' · ' + _case_status(row['cases'][CASE_IDS[0]])
+        self.selected_note.configure(text=note)
+        self.wave_button.configure(state='normal' if row and any(
+            cell['wave_sources'] for cell in row['cases'].values()) else 'disabled')
         self.detail_button.configure(state='normal' if row else 'disabled')
         if self.evidence_window is not None:
             if row is None:
@@ -311,14 +393,21 @@ class AcceptancePanel(ttk.Frame):
         self.selected = current
 
     def _open_tree_evidence(self, event):
-        if event.widget.identify_row(event.y):
-            self._select_row(event)
-            self.open_evidence()
+        key = event.widget.identify_row(event.y)
+        if key and key in self.rows:
+            event.widget.selection_set(key)
+            self._set_selection(self.rows[key])
+            column = event.widget.identify_column(event.x)
+            self.open_evidence('Vinmin' if column in ('#3','#4') else 'Vinmax' if column in ('#5','#6') else None)
 
-    def open_evidence(self):
+    def open_evidence(self, endpoint=None):
         if not (row := self.rows.get(self.selected)):
             return
+        if endpoint is None:
+            measured = [(cell['margin'], key) for key,cell in row['cases'].items() if cell['margin'] is not None]
+            endpoint = min(measured, key=lambda entry: entry[0])[1] if measured else CASE_IDS[0]
         if self.evidence_window is not None:
+            self.evidence_tabs.select(CASE_IDS.index(endpoint))
             self.evidence_window.lift()
             return
         window = self.evidence_window = tk.Toplevel(self)
@@ -330,7 +419,7 @@ class AcceptancePanel(ttk.Frame):
         self.evidence_title = ttk.Label(window, style='ResultConclusion.TLabel',
                                         justify='left', padding=8, wraplength=580)
         self.evidence_title.pack(fill='x')
-        tabs = ttk.Notebook(window)
+        tabs = self.evidence_tabs = ttk.Notebook(window)
         tabs.pack(fill='both', expand=True, padx=8, pady=(0, 8))
         self.case_detail, self.measurement, self.confirm_measurement = {}, {}, {}
 
@@ -341,6 +430,9 @@ class AcceptancePanel(ttk.Frame):
             detail = ttk.Label(panel, justify='left', padding=8, wraplength=560)
             detail.pack(fill='x')
             self.case_detail[case_id] = detail
+            wave = ttk.Button(panel, text='查看本工况波形…', command=lambda key=case_id: self.show_wave(key))
+            wave.pack(anchor='w', padx=8, pady=(0, 6))
+            detail.wave_button = wave
             form = ttk.LabelFrame(panel, text='录入本工况实测', padding=8)
             form.pack(fill='x', padx=8, pady=8)
             fields = {key: tk.StringVar(master=window) for key, _ in MEASUREMENT_FIELDS}
@@ -358,6 +450,7 @@ class AcceptancePanel(ttk.Frame):
         self.evidence_message = ttk.Label(window, padding=(8, 0, 8, 8), wraplength=580)
         self.evidence_message.pack(fill='x')
         window.bind('<Configure>', self._reflow_evidence, add='+')
+        tabs.select(CASE_IDS.index(endpoint))
         self._update_evidence(row, reset=True)
 
     def _reflow_evidence(self, event):
@@ -393,6 +486,10 @@ class AcceptancePanel(ttk.Frame):
             for line in (case['reason'], case['calculation_error']):
                 if line:
                     lines.append(line)
+            for source, condition in (case.get('conditions') or {}).items():
+                if case.get(source) is not None:
+                    lines.append(SOURCE_LABELS[source]+'工况 · '+condition)
+            self.case_detail[case_id].wave_button.configure(state='normal' if case.get('wave_sources') else 'disabled')
             self.case_detail[case_id].configure(text='\n'.join(lines))
             if reset:
                 record = case.get('measurement_record') or {}
@@ -402,6 +499,31 @@ class AcceptancePanel(ttk.Frame):
                 self.confirm_measurement[case_id].set(False)
         if reset:
             self.evidence_message.configure(text='')
+
+    def show_worst_wave(self):
+        row = self.rows.get(self.selected)
+        if row:
+            eligible = [(cell['margin'] if cell['margin'] is not None else float('inf'), key)
+                        for key, cell in row['cases'].items() if cell['wave_sources']]
+            if eligible:
+                self.show_wave(min(eligible, key=lambda entry: entry[0])[1])
+
+    def show_wave(self, case_id):
+        from acceptance_port_plot import show
+        from engineering_acceptance import _cases, _endpoint_simulations, _spice_binding, input_fingerprint
+        from config_io import decode_config
+        p = decode_config(self.get_spec())
+        if not self.selected or not self.snapshot or self.snapshot['input_fingerprint'] != input_fingerprint(p):
+            self.message.set('输入已变，请刷新验收结果。')
+            return
+        row = self.rows[self.selected]
+        bundle = self.get_range_result() or {}
+        from engineering_acceptance import _base_spec, _matches
+        fingerprint = self.snapshot['input_fingerprint']
+        calculated = _cases(bundle).get(case_id) if _matches(_base_spec(bundle), fingerprint) else None
+        sim, _, _ = _spice_binding(p, fingerprint, self.get_joint_record(), self.get_spice_evidence(), [])
+        spice_case = _endpoint_simulations(p, sim).get(case_id)
+        show(self.evidence_window or self, row, case_id, calculated or {}, spice_case or {}, p)
 
     def apply_measurement(self, case_id):
         if self.evidence_window is None or not self.selected or not self.snapshot:

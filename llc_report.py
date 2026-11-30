@@ -194,7 +194,6 @@ def _pi_rows(bundle, result):
 
 
 def _capacitor_rows(cases, components):
-    ratings = {row['ref']:row for row in components if row['kind']=='capacitor'}
     all_checks = _checks(cases)
 
     def loss(case, ref):
@@ -207,24 +206,22 @@ def _capacitor_rows(cases, components):
         return _scale(bank[index].get('loss_W')) if index < len(bank) else None
 
     rows = []
-    for ref, rating in ratings.items():
+    for component in components:
+        if component['kind'] != 'capacitor':
+            continue
+        ref = component['ref']
         if ref!='C_R' and not (ref.startswith('C_IN') or ref.startswith('C_O')):
             continue
-        for metric,name,key in (('voltage','工作电压 / V','voltage_V'),
-                                ('ripple','纹波 RMS / A','ripple_A')):
+        for metric,name in (('voltage','工作电压 / V'), ('ripple','纹波 RMS / A')):
             checks = [cs.get(f'bom_{ref}_{metric}', {}) for cs in all_checks]
-            limit = next((check['limit'] for check in checks if check.get('limit') is not None),None)
-            rows.append((ref,name,_scale(rating.get(key)),_scale(limit),
-                         *[_scale(check.get('value')) for check in checks],
-                         _verdict([check.get('state','undefined') for check in checks])))
+            rows.append((ref, name, *[_scale(check.get('value')) for check in checks]))
         if ref!='C_R':
-            rows.append((ref,'ESR 损耗 / W',None,None,*[loss(c,ref) for c in cases],None))
+            rows.append((ref, 'ESR 损耗 / W', *[loss(c, ref) for c in cases]))
     return rows
 
 
-def _report_checks(result, capacitors):
-    covered = {f'bom_{ref}_{metric}' for ref in capacitors for metric in ('voltage','ripple')}
-    return [check for check in result.get('checks',[]) if check['id'] not in covered]
+def _report_checks(result):
+    return [check for check in result.get('checks',[]) if not check['id'].startswith('bom_')]
 
 
 def _cases(bundle):
@@ -324,16 +321,19 @@ def _bode(doc, loop, fra=None):
 
 
 def export_design(path, bundle, *, document=None, save=True, chapter_level=1, include_acceptance=True):
+    from design_report_identity import design_report_title
+    from docx_layout import transformer_figure
     from report_docx import _chart
     from llc_design import draw_waveforms
     from report_architecture import (acceptance_group_line, acceptance_snapshot, add_acceptance_report,
                                      conclusion_line)
 
-    doc = document or new_document('LLC 谐振变换器设计计算','周期解、应力、磁件与环路','LLC 设计计算')
+    p = bundle['base_spec']
+    doc = document or new_document(design_report_title(p, bundle.get('power_supply_name')),
+                                   '周期解、应力、磁件与环路','LLC 设计计算')
     cases = _cases(bundle)
     good = [case for case in cases if case.get('result')]
     failed = [dict(id=case['id'],error=case.get('error')) for case in cases if not case.get('result')]
-    p = bundle['base_spec']
     acceptance = acceptance_snapshot(p, bundle) if include_acceptance else None
     bridge = '半桥' if p['llc_bridge']=='half' else '全桥'
     control = '混合滞环' if p['control_mode']=='Hybrid Hysteretic' else '电压变频'
@@ -344,6 +344,10 @@ def export_design(path, bundle, *, document=None, save=True, chapter_level=1, in
         conclusion_line(doc, '工程验收 ' + summary['label'], summary['state'])
         if group_line := acceptance_group_line(acceptance):
             paragraph(doc, group_line, True)
+        from report_acceptance_tables import word_summary
+        from report_architecture import acceptance_columns
+        labels, _ = acceptance_columns(acceptance, bundle)
+        doc._design_evidence_keys = word_summary(doc, acceptance, labels)
     def metrics(case):
         res=case.get('result')
         if not res:
@@ -362,9 +366,8 @@ def export_design(path, bundle, *, document=None, save=True, chapter_level=1, in
     table(doc,['量',*map(_label,cases)],list(zip(keys,*map(metrics,cases))))
     for case in failed:
         paragraph(doc,f"{case['id']} 求解未完成。{case['error']}")
-    capacitor_refs=set()
     if good:
-        from component_management import evaluate_components,rating_text
+        from component_management import component_registry
 
         first = good[0]
         result = first['result']
@@ -377,13 +380,13 @@ def export_design(path, bundle, *, document=None, save=True, chapter_level=1, in
             ('开路谐振频率 / kHz',_show(op['llc']['fm_Hz'],.001)),
             ('桥臂死区 / ns',_show(p['llc_dead_time'],1e9))])
         _topology(doc,p,op)
-        components = evaluate_components(first['p'],result).get('rows',[])
-        if components:
-            table(doc,['位号','用途','厂家 / 型号','资料额定值'],[
-                (item['ref'],item['role'],' / '.join(str(item.get(k)) for k in ('manufacturer','model') if item.get(k)) or '—',
-                 rating_text(item)) for item in components],[.68,2.25,2.1,2.07])
+        components = component_registry(first['p'])
 
         _heading(doc,'隔离变压器与谐振电感',chapter_level)
+        from transformer_report_image import transformer_report_image
+
+        if picture := transformer_report_image(bundle):
+            transformer_figure(doc, picture, '变压器图')
         table(doc,['结构参数','变压器 T1','谐振电感 Lr'],_word_rows(_hardware_rows(result)),[2.2,2.45,2.45])
         windows = _winding_evidence(first)
         if windows:
@@ -392,10 +395,9 @@ def export_design(path, bundle, *, document=None, save=True, chapter_level=1, in
         paragraph(doc,'总等效气隙用于线性磁路回代。初版以绕组几何和温升核查结构，样件按实际线束、加工气隙和热点温度复核。')
 
         if caps := _capacitor_rows(cases,components):
-            capacitor_refs = {row[0] for row in caps}
-            _heading(doc,'逐颗电容应力与纹波电流',chapter_level)
-            table(doc,['位号','量','额定值','降额限值',*map(_label,cases),'结论'],
-                  _word_rows(caps),[.74,1.6,.72,.86]+[2.15/len(cases)]*len(cases)+[1.03])
+            _heading(doc,'逐颗电容稳态计算',chapter_level)
+            table(doc,['位号','计算量',*map(_label,cases)], _word_rows(caps),
+                  [.9, 2.2]+[4.0/len(cases)]*len(cases))
             paragraph(doc,'输入与输出电容按本颗支路的稳态电流统计 ESR 损耗。C_R 承受全谐振电流，半桥的 C_R 峰值包含直流偏置。')
 
         _heading(doc,'固定补偿器与双端点环路',chapter_level)
@@ -425,7 +427,7 @@ def export_design(path, bundle, *, document=None, save=True, chapter_level=1, in
         _bode(doc,res.get('loop'))
         if case.get('loop_error'):
             paragraph(doc,case['loop_error'])
-        checks=_report_checks(res,capacitor_refs)
+        checks=_report_checks(res)
         table(doc,['项目','计算值','限值','结论'],[(check['name'],
               _show(check['value'])+' '+check['unit'],_show(check['limit']),_verdict([check['state']]))
               for check in checks],[3.9,1.13,1.,1.07])
@@ -468,9 +470,10 @@ def _xlsx_grid(sheet, row, title, headers, rows, spans=None):
 
 def export_xlsx(path, bundle):
     import engineering_workbook as layout
+    from design_report_identity import design_report_title
     from report_architecture import acceptance_group_line, acceptance_snapshot, acceptance_columns
     from report_docx import _chart
-    from report_xlsx import write_acceptance_details
+    from report_xlsx import append_transformer_figure, write_acceptance_details, write_review_summary
     from topology_diagram import draw_topology
     from xlsx_report_writer import SIDE_PX, WIDTHS, Sheet, save_workbook
 
@@ -478,10 +481,12 @@ def export_xlsx(path, bundle):
     acceptance = acceptance_snapshot(bundle['base_spec'], bundle)
     labels, acceptance_rows = acceptance_columns(acceptance, bundle)
     width = 8 if len(labels) == 1 else 17
-    checks = layout.page('00 工程验收', 'LLC 谐振变换器 · 工程验收', widths=WIDTHS[:width])
+    title = design_report_title(bundle['base_spec'], bundle.get('power_supply_name'))
+    checks = layout.page('00 工程验收', title, widths=WIDTHS[:width])
     summary = acceptance['summary']
     state = 'fail' if summary['state'] == 'review' else summary['state']
     row = layout.verdict(checks, 5, '工程验收 ' + summary['label'], acceptance_group_line(acceptance), state)
+    row = write_review_summary(checks,row,acceptance,labels)
     write_acceptance_details(checks, row+1, acceptance, labels, acceptance_rows)
     overview=Sheet('LLC 两端总览',column_count=8)
     sheets=[checks, overview]
@@ -508,13 +513,12 @@ def export_xlsx(path, bundle):
                             list(zip(summary_titles,*summary_values)),(4,)+((2,2) if len(cases)==2 else (4,)))
     failed=[]
     check_count=0
-    capacitor_refs=set()
     good=next((case for case in cases if case.get('result')),None)
     if good:
-        from component_management import evaluate_components,rating_text
+        from component_management import component_registry
 
         first=good['result']
-        components=evaluate_components(good['p'],first).get('rows',[])
+        components=component_registry(good['p'])
         project=Sheet('LLC 冻结硬件',column_count=8)
         sheets.append(project)
         project.span(1,0,8,'同一套磁件与功率器件',1)
@@ -523,9 +527,7 @@ def export_xlsx(path, bundle):
         if windows := _winding_evidence(good):
             row=_xlsx_grid(project,row,'绕制窗口与物理层序',('磁件','绕制项目','当前工程'),
                            _winding_rows(windows),(1,2,5))
-        _xlsx_grid(project,row,'实装器件资料',('位号','用途','厂家 / 型号','额定值'),
-                   [(item['ref'],item['role'],' / '.join(str(item.get(k)) for k in ('manufacturer','model') if item.get(k)) or '—',
-                     rating_text(item)) for item in components],(1,3,2,2))
+        append_transformer_figure(project, row, bundle)
 
         proof=Sheet('LLC 磁件与 PI 核算',column_count=8)
         sheets.append(proof)
@@ -537,12 +539,10 @@ def export_xlsx(path, bundle):
                    (4,)+((2,2) if len(cases)==2 else (4,)))
 
         if caps := _capacitor_rows(cases,components):
-            capacitor_refs={row[0] for row in caps}
             detail=Sheet('LLC 电容逐颗核算',column_count=8)
             detail.span(1,0,8,'电压、有效值纹波电流与 ESR 损耗',1)
-            _xlsx_grid(detail,3,'电容应力与降额',
-                       ('位号','量','额定值','降额限值',*labels,'结论'),caps,
-                       (1,2,1,1)+((1,1) if len(cases)==2 else (2,))+(1,))
+            _xlsx_grid(detail,3,'逐颗电容稳态计算',('位号','计算量',*labels),caps,
+                       (1,3)+((2,2) if len(cases)==2 else (4,)))
             sheets.append(detail)
     for case in cases:
         result=case.get('result')
@@ -557,7 +557,7 @@ def export_xlsx(path, bundle):
         _xlsx_grid(detail,3,'工程核查',('项目','计算值','限值','单位','结论','备注'),[
             (check['name'],_scale(check['value']),_scale(check['limit']),check['unit'],
              _verdict([check['state']]),check['note'])
-            for check in _report_checks(result,capacitor_refs)],(2,1,1,1,1,2))
+            for check in _report_checks(result)],(2,1,1,1,1,2))
     if good:
         overview.span(topology_row,0,8,'桥式 LLC 功率级',2)
         first_image_row=topology_row+1
@@ -569,11 +569,12 @@ def export_xlsx(path, bundle):
     save_workbook(path,sheets)
     return dict(path=str(path),case_count=len(cases),displayed_case_count=len(cases),
                 successful_cases=len(cases)-len(failed),failed_cases=failed,incomplete=bool(failed),
-                hardware_fixed=bool(bundle.get('fixed_hardware')),figure_count=int(bool(good)),check_count=check_count,
+                hardware_fixed=bool(bundle.get('fixed_hardware')),figure_count=sum(len(sheet.images) for sheet in sheets),
+                check_count=check_count,
                 cross_regulation_complete=None, acceptance_summary=summary)
 
 
-def export_comparison(path, results):
+def export_comparison(path, results, *, accuracy=None):
     from report_docx import _chart
     from spice_analysis import llc_fra_phase_margin
     from spice_black_box import PHASE_MARGIN_RULE, phase_margin_conclusion
@@ -592,8 +593,20 @@ def export_comparison(path, results):
         for row in results])
     if any(row.get('fra_status', '未启用') != '未启用' for row in results):
         paragraph(doc,PHASE_MARGIN_RULE+'按双幅复核通过的测点插值，取带内各交越的最小值。')
+    from acceptance_ports import REPORT_COLUMNS, report_cells
+    for case in results:
+        if case.get('output_acceptance'):
+            _heading(doc, case['label']+' · 输出规格验收', 2)
+            table(doc, REPORT_COLUMNS, list(report_cells(case)))
     paragraph(doc,'计算采用周期功率级；LTspice 采用独立开关网络与实际门极时序。稳态以整数个开关周期统计。启动和切换边沿的峰值按原始时间采样提取。')
     paragraph(doc,'电容对比采用与电路仿真相同的固定 C／ESR 和 ESL 选择，输入分流补入仿真所用的源阻抗。实测阻抗曲线的分流另见设计计算。',True)
+    if accuracy:
+        from spice_accuracy import summary_text
+        _heading(doc, '非环路一致性', 2)
+        paragraph(doc, summary_text(accuracy), True)
+        table(doc,['工况','波形','最低相关系数','趋势'],[
+            (case['id'],item['metric'],_show(item['minimum_correlation']),item['status'])
+            for case in accuracy['cases'] for item in case['trends']])
     for row in results:
         _heading(doc,row['label']+' 黑盒性能',1)
         measured = row.get('measured')

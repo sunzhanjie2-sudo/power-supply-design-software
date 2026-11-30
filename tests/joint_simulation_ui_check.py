@@ -92,9 +92,11 @@ class JointDesktopChecks(unittest.TestCase):
             options['progress']({'stage':stage, 'status':'complete', 'message':stage+'完成'})
         report = self.directory/'联合报告.docx'
         report.write_bytes(b'fixture, not a generated Word document')
+        html = report.with_suffix('.html')
+        html.write_text('<html lang="zh-CN">联合报告</html>',encoding='utf-8')
         config['L'] = .00081
         self.assertEqual(original['L'], .0008)
-        return dict(directory=str(self.directory), report_path=str(report),
+        return dict(directory=str(self.directory), report_path=str(report), html_path=str(html),
                     manifest_path=str(self.directory/'manifest.json'), status='complete',
                     proposed_config=config, input_id='run-input', summary='验证链完成',
                     evidence={'do_not_embed':['large values']})
@@ -110,10 +112,15 @@ class JointDesktopChecks(unittest.TestCase):
         self.assertEqual(self.applied, [])
         self.assertEqual(float(dialog.bar['value']), 5)
         self.assertFalse(dialog.open_report.instate(['disabled']))
+        self.assertFalse(dialog.open_html.instate(['disabled']))
+        with patch('joint_simulation_ui.os.startfile') as open_report:
+            dialog.open_html.invoke()
+            open_report.assert_called_once_with(str((self.directory/'联合报告.html').resolve()))
         dialog.adopt.invoke()
         self.assertEqual(self.config['L'], .00081)
         record = self.config['__joint_simulation']
         self.assertEqual(record['report_path'], str(self.directory/'联合报告.docx'))
+        self.assertEqual(record['html_path'], str(self.directory/'联合报告.html'))
         self.assertNotIn('proposed_config', record)
         self.assertNotIn('evidence', record)
         dialog.adopt.invoke()
@@ -123,6 +130,7 @@ class JointDesktopChecks(unittest.TestCase):
         dialog.win.destroy()
         reopened = self.dialog()
         self.assertFalse(reopened.open_report.instate(['disabled']))
+        self.assertFalse(reopened.open_html.instate(['disabled']))
         self.assertTrue(reopened.adopt.instate(['disabled']), '历史引用不应重新采用旧结果')
 
     def test_builtin_default_uses_plain_environment_off_tk_thread(self):

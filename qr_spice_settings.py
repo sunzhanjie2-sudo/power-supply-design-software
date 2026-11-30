@@ -11,13 +11,23 @@ QR_SETTINGS = {
     'qr_off_min_us': (3.5, .1, 100., '重载最短关断消隐时间', 'µs'),
     'qr_off_light_us': (18., .1, 200., '轻载关断消隐时间（COMP=2.5 V）', 'µs'),
     'qr_starter_us': (400., 20., 2000., '无 ZCD 时启动定时器', 'µs'),
-    'qr_vcc_v': (15., 10.4, 18., '外部理想 VCC 供电', 'V'),
+    'qr_vcc_mode': (0., 0., 1., '控制器 VCC 供电方式', ''),
+    'qr_vcc_v': (15., 10.4, 18., '外部理想 VCC 电压', 'V'),
     'qr_uvlo_on_v': (13.5, 10.4, 18., 'VCC 启动阈值', 'V'),
     'qr_uvlo_off_v': (9.5, 1., 15., 'VCC 关断阈值', 'V'),
+    'qr_vcc_start_r': (330000., 1000., 1e8, '母线至 VCC 启动电阻', 'Ω'),
+    'qr_vcc_aux_r': (22., .001, 10000., '辅助整流后串联限流电阻', 'Ω'),
+    'qr_vcc_start_ua': (45., 0., 1000., '芯片启动静态电流', 'µA'),
+    'qr_vcc_run_ma': (1.6, .01, 50., '芯片运行静态电流（另计栅极）', 'mA'),
+    'qr_vcc_clamp_v': (18.5, 14., 40., 'VCC 钳位拐点', 'V'),
+    'qr_vcc_clamp_r': (20., .01, 10000., 'VCC 钳位动态电阻', 'Ω'),
+    'qr_vcc_drive_drop': (.7, 0., 4., '栅极驱动高电平压降', 'V'),
+    'qr_coss_energy_pf': (0., 0., 100000., '开通储能等效电容 Co(er)，0=沿用 Coss 近似', 'pF'),
     'qr_vff_v': (0., 0., 2.9, '线电压前馈 VFF（固定测试值）', 'V'),
     'qr_cs_clamp_v': (1.4, .01, 2., 'VFF=0 时逐周期 CS 钳位', 'V'),
     'qr_ocp_v': (2., .1, 5., '异常 CS 故障锁存阈值', 'V'),
     'qr_max_on_us': (100., 1., 1000., '最长导通看门狗（模型安全约束）', 'µs'),
+    'qr_dense_replay': (1., 0., 2., '原厂整流管稳态加密采样', ''),
 }
 COMMON = {'line_load_enabled','blanking_ns','min_on_ns','delay_ns','driver_resistance','soft_start_ms',
     'stop_ms','step_ms','load_after','feedback_scale','cs_filter_ns','kp','fz1','fp1','fz2','fp2',
@@ -41,7 +51,8 @@ def applicable_keys(topology):
 def l6565_preset(current=None):
     from spice_export import normalize_settings
     s=dict(current or {})
-    s.update({k:v[0] for k,v in QR_SETTINGS.items()})
+    keep={'qr_coss_energy_pf',*(key for key in QR_SETTINGS if key.startswith('qr_vcc_'))}
+    s.update({k:v[0] for k,v in QR_SETTINGS.items() if k not in keep or k not in s})
     s.update(soft_start_ms=20.,step_ms=80.,stop_ms=100.,blanking_ns=50.,min_on_ns=100.,
         delay_ns=200.,driver_resistance=3.,cs_filter_ns=200.,fra_start_hz=100.,fra_stop_hz=4000.,
         fra_cycles=300.,fra_enabled=1.,cross_enabled=0.,short_mode=0.,frequency_hz=0.)

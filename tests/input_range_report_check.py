@@ -65,7 +65,11 @@ class RangeReportChecks(unittest.TestCase):
         chapter_links = doc.element.xpath('.//w:hyperlink/@w:anchor')
         chapter_targets = doc.element.xpath('.//w:bookmarkStart/@w:name')
         self.assertEqual(len(chapter_links), len([p for p in doc.paragraphs if p.style.name=='Heading 1']))
-        self.assertEqual(set(chapter_links),set(chapter_targets))
+        issue_targets = set(name for name in chapter_targets if name.startswith('design_metric_'))
+        page_fields = doc.element.xpath('.//w:fldSimple/@w:instr')
+        issue_links = {f.split()[1] for f in page_fields if f.strip().startswith('PAGEREF design_metric_')}
+        self.assertEqual(set(chapter_links)|issue_links,set(chapter_targets))
+        self.assertEqual(issue_links,issue_targets)
         table_captions = [p.text for p in doc.paragraphs if p.style.name=='Report Table Caption']
         data_tables = [t for t in doc.tables if not t._tbl.xpath('.//w:drawing')]
         self.assertEqual(len(table_captions), len(data_tables))

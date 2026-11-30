@@ -465,9 +465,9 @@ export function spiceProject(run: Spec): Record<string, Uint8Array> {
     const idx = inc.findIndex((s) => s.startsWith(".param VM="));
     inc.splice(idx, 1);
   }
+  const transient = ".tran 0 {TSTOP} 0 {1/FSW/60}";
   const analysis = [
     `.options threads=${Math.trunc(settings.simulation_threads)} method=gear reltol=0.003 plotwinsize=300`,
-    ".tran 0 {TSTOP} 0 {1/FSW/60}",
     `.save V(input) V(drain) V(sense) V(gate) V(comp) V(ramp) V(ss) V(fault) I(${niso ? "L1" : "LP"})`,
   ];
   const measure = (
@@ -570,6 +570,12 @@ export function spiceProject(run: Spec): Record<string, Uint8Array> {
         );
     files["parasitics.inc"] = ascii(parasiticCards.join("\n") + "\n");
   }
+  const analysisAnchor = /^TEXT (-?\d+) (-?\d+) Left \d+ !\.include analysis\.inc[ \t]*(?=\r?$)/im;
+  if (!analysisAnchor.test(sheet)) throw Error("原生 ASC 模板缺少 analysis.inc 引用");
+  const newline = sheet.includes("\r\n") ? "\r\n" : "\n";
+  sheet = sheet.replace(analysisAnchor, (line, x, y) =>
+    `${line}${newline}TEXT ${Number(x) + 400} ${y} Left 2 !${transient}`,
+  );
   const libs = [
       "GenericFlybackPWM.lib",
       ...(niso
@@ -589,6 +595,7 @@ export function spiceProject(run: Spec): Record<string, Uint8Array> {
       ".include support.inc",
       ...(files["parasitics.inc"] ? [".include parasitics.inc"] : []),
       ".include analysis.inc",
+      transient,
       ".end",
     ];
   Object.assign(files, {
@@ -617,7 +624,7 @@ export function spiceProject(run: Spec): Record<string, Uint8Array> {
         main +
         ".asc 或 " +
         main +
-        ".cir。参数在 design_params.inc，Vin 端点用 .step；原生 ASC 与 CIR 使用同套参数和功率网络。\n软件仅生成文件，未调用 LTspice，未生成实际仿真或对比结论。\n\n模型与原计算器的通用行为库一致：常数 Coss/Cj、线性磁件、理想隔离反馈，非原厂精确芯片模型。整流/防反为固定压降，未含反向恢复、温度与实测非线性。输出在防反后，反馈在防反前。额外并联电容与吸收位于 include 文件，图上首两颗为代表。\n",
+        ".cir，点击 Run。分析指令已写在各自入口。参数在 design_params.inc，Vin 端点使用 .step。\n软件仅生成文件，未调用 LTspice，未生成实际仿真或对比结论。\n\n模型与原计算器的通用行为库一致：常数 Coss/Cj、线性磁件、理想隔离反馈，非原厂精确芯片模型。整流/防反为固定压降，未含反向恢复、温度与实测非线性。输出在防反后，反馈在防反前。额外并联电容与吸收位于 include 文件，图上首两颗为代表。\n",
     ),
   });
   const plot =

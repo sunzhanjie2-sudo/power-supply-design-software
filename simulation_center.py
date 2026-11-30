@@ -33,12 +33,16 @@ class SimulationCenter:
         tab_style = 'SimulationCenter.TNotebook'
         ttk.Style(win).configure(tab_style+'.Tab', font=('Microsoft YaHei UI', -15),
                                  padding=(12,7))
-        win.protocol('WM_DELETE_WINDOW', self.close)
+        win.protocol('WM_DELETE_WINDOW', self.dismiss)
         win.bind('<Destroy>', self.destroyed, add='+')
 
         outer = ttk.Frame(win, padding=(10, 7))
         outer.pack(fill='both', expand=True)
-        ttk.Label(outer, text='仿真配置中心', font=('Microsoft YaHei UI', -18, 'bold')).pack(anchor='w', pady=(0, 8))
+        header = ttk.Frame(outer)
+        header.pack(fill='x', pady=(0, 8))
+        ttk.Label(header, text='仿真配置中心', font=('Microsoft YaHei UI', -18, 'bold')).pack(side='left')
+        if getattr(owner, '_workspace_tasks', None):
+            ttk.Button(header, text='返回画布 · 仿真在后台继续', command=owner.on_close).pack(side='right')
         self.note = ttk.Label(outer, style='ResultConclusion.TLabel', wraplength=900, justify='left')
         self.tabs = ttk.Notebook(outer, style=tab_style)
         self.tabs.pack(fill='both', expand=True)
@@ -166,9 +170,7 @@ class SimulationCenter:
         return panel
 
     def _parameters(self):
-        parameters = self.owner.get_params(check_curve_sources=False)
-        parameters.update(self.owner._rcd_parameters())
-        return parameters
+        return self.owner._current_spec(check_curve_sources=False)
 
     def _ensure_circuit(self):
         from cot_settings import active as cot_active
@@ -195,8 +197,13 @@ class SimulationCenter:
             self.owner.schedule_update()
             self.owner.status_var.set('电路仿真配置已应用，可随设计工程保存。')
 
+        stress_editor = None
+        if parameters['topology'] == 'QR-FLYBACK':
+            from switching_stress_ui import open_editor
+            stress_editor = lambda: open_editor(self.owner)
         panel = open_export_dialog(self.owner.root, parameters, apply, get_parameters=self._parameters,
-            container=self.pages['circuit'], settings_context=self.environment, navigate=self.go)
+            container=self.pages['circuit'], settings_context=self.environment, navigate=self.go,
+            open_stress_editor=stress_editor, task_owner=self.owner)
         self.panels['circuit'] = panel
         return panel
 
@@ -243,6 +250,12 @@ class SimulationCenter:
     def running(self):
         return any(panel.busy() if key == 'circuit' else panel.job is not None
                    for key,panel in self.panels.items())
+
+    def dismiss(self):
+        if getattr(self.owner, '_workspace_tasks', None) and self.running():
+            self.window.withdraw()
+        else:
+            self.close()
 
     def close(self):
         if self.closed:

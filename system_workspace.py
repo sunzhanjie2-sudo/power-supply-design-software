@@ -154,15 +154,8 @@ def next_id(project, prefix):
 
 
 def auto_layout(project):
-    depths, bottoms, positions = {}, {}, {}
-    for identity in net.topological_order(project):
-        ins = incoming(project, identity)
-        d = max([depths[e['source']['id']] + 1 for e in ins] + [0])
-        depths[identity] = d
-        kind, n = next((k, n) for k, n in all_nodes(project) if n['id'] == identity)
-        positions[kind + ':' + identity] = dict(x=40 + d * 385, y=bottoms.get(d, 50))
-        bottoms[d] = bottoms.get(d, 50) + 220 + 26 * max(0, len(n.get('rails', [])) - 1)
-    project['layout'] = dict(nodes=positions)
+    from network_layout import auto_positions
+    project['layout'] = dict(nodes=auto_positions(project), diodes={})
 
 
 def save_project(project, path):

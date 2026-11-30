@@ -102,6 +102,13 @@ def full_load_ports(raw, case, *, end_s, frequency_hz, return_node, comparable, 
         rows.append(row)
         try:
             result = _port_window(raw,rail,return_node,float(raw.time[0]),end_s,reference,reference*band_pct/100)
+            if comparable and end_s-hold >= raw.time[0]:
+                steady = _port_window(raw, rail, return_node, end_s-hold, end_s, reference, reference*band_pct/100)
+                row.update(steady_min_v=steady['low'], steady_max_v=steady['high'],
+                           steady_pp_v=steady['high']-steady['low'], steady_window_s=[end_s-hold, end_s])
+                if hasattr(raw, 'plot_samples'):
+                    name = f'v(out{rail})'
+                    row['steady_waveform'] = raw.plot_samples({name: (name, return_node)}, end_s-hold, end_s, bins=240)
             t10,t90 = result['t10'],result['t90']
             row.update(t10_s=t10, t90_s=t90, rise_s=(t90-t10 if t10 is not None and t90 is not None
                        and result['initial']<.1*reference else None), peak_v=result['high'],
@@ -110,6 +117,101 @@ def full_load_ports(raw, case, *, end_s, frequency_hz, return_node, comparable, 
         except (KeyError,ValueError) as exc:
             row['error'] = str(exc)
     return dict(ports=rows, band_pct=band_pct, sustained_s=hold, steady_qualified=bool(comparable))
+
+
+def paired_voltage(calculated_raw, native_raw, rail, start, end, *, native_return_node=None):
+    """Sample both solved waveforms on a common time axis for trend and display."""
+    from spice_accuracy import _cycle_correlation
+
+    first = max(float(calculated_raw.time[0]),float(native_raw.time[0]))
+    last = min(float(calculated_raw.time[-1]),float(native_raw.time[-1]))
+    if start < first-1e-12 or end > last+1e-12:
+        raise ValueError('两条波形没有完全覆盖所选对照窗口')
+    start,end = max(start,first),min(end,last)
+    if end<=start:
+        raise ValueError('时域对照需要非空的公共窗口')
+    axis = np.linspace(start,end,4097)
+
+    def resample(raw, return_node):
+        values = np.full_like(axis,np.nan)
+        for time, voltage in _chunks(raw,rail,return_node,start,end):
+            a,b = np.searchsorted(axis,[time[0],time[-1]],side='right')
+            a = 0 if time[0]==start else a
+            values[a:b] = np.interp(axis[a:b],time,voltage)
+        if not np.isfinite(values).all():
+            raise ValueError('两条波形没有完全覆盖所选对照窗口')
+        return values
+
+    expected = resample(calculated_raw,None)
+    actual = resample(native_raw,native_return_node)
+    return dict(correlation=_cycle_correlation(expected,actual),
+                waveform=dict(time_s=(axis-start).tolist(),design_voltage_V=expected.tolist(),
+                              simulation_voltage_V=actual.tolist()))
+
+
+def pair_startup(calculated_raw,native_raw,case,*,end_s,frequency_hz,native_return_node,band_pct=2.):
+    design = full_load_ports(calculated_raw,case,end_s=end_s,frequency_hz=frequency_hz,
+                             return_node=None,comparable=True,band_pct=band_pct)
+    native = full_load_ports(native_raw,case,end_s=end_s,frequency_hz=frequency_hz,
+                             return_node=native_return_node,comparable=True,band_pct=band_pct)
+    rows = []
+    for expected,observed in zip(design['ports'],native['ports'],strict=True):
+        rail = expected['rail']
+        if problem := expected.get('error') or observed.get('error'):
+            return dict(available=False,reason=problem,ports=[])
+        start = max(float(calculated_raw.time[0]),float(native_raw.time[0]))
+        paired = paired_voltage(calculated_raw,native_raw,rail,start,end_s,native_return_node=native_return_node)
+        if start:
+            paired['waveform']['time_s'] = [start+offset for offset in paired['waveform']['time_s']]
+        rows.append(dict(rail=rail,expected=expected,observed=observed,band_pct=band_pct,**paired))
+    return dict(available=bool(rows),reason='' if rows else '未取得有效端口',ports=rows)
+
+
+def startup_current_rows(calculated, native, probes, *, end_s, frequency_hz):
+    """Measure the same signed branch on both absolute startup clocks."""
+    from spice_accuracy import _cycle_correlation
+    from spice_analysis import statistics
+
+    start = max(float(calculated.time[0]),float(native.time[0]))
+    if not start < end_s <= min(calculated.time[-1],native.time[-1])+1e-12:
+        return []
+    elapsed = end_s-start
+    bins = min(4096,math.floor(elapsed*frequency_hz))
+    edges = np.linspace(start,end_s,bins+1)
+
+    def measure(record, signal, direction):
+        a,b = np.searchsorted(record.time,[start,end_s],side='right')
+        span = slice(max(0,a-1),b+1)
+        t = record.time[span]
+        current = direction*np.asarray(record.trace(signal)[span],float)
+        if not np.isfinite(current).all():
+            raise ValueError('启动窗电流存在非有限值')
+        stats = statistics(t,current,start,end_s)
+        marks = np.searchsorted(t,edges)
+        edge_current = np.interp(edges,t,current)
+        maxima = np.maximum(edge_current[:-1],edge_current[1:])
+        for index,(lo,hi) in enumerate(zip(marks,marks[1:])):
+            if lo<hi:
+                maxima[index] = max(maxima[index],float(np.max(current[lo:hi])))
+        return stats,maxima
+
+    rows = []
+    for ref, design_signal, native_signal, direction in probes:
+        try:
+            expected, ep = measure(calculated,design_signal,1.)
+            observed, op = measure(native,native_signal,direction)
+        except (KeyError,ValueError) as error:
+            rows.append(dict(ref=ref,metric='启动窗端子电流',unit='A',reason=str(error)))
+            continue
+        trend = _cycle_correlation(ep,op) if bins>=3 else None
+        trace = dict(time_s=((edges[:-1]+edges[1:])*.5).tolist(),
+                     design_current_A=ep.tolist(),simulation_current_A=op.tolist())
+        rows.append(dict(ref=ref,metric='启动窗支路电流正峰',unit='A',
+                         design=expected['maximum'],simulation=observed['maximum'],correlation=trend,
+                         trend_metric=ref+' 启动电流峰值包络',waveform=trace))
+        rows.append(dict(ref=ref,metric='启动窗支路电流 RMS',unit='A',
+                         design=expected['rms'],simulation=observed['rms']))
+    return rows
 
 
 def measure_load_steps(raw, events, *, reference_v, frequency_hz, stop_s, return_node=None, band_pct=2.):
@@ -194,12 +296,18 @@ def black_box_sections(case, settings):
     response = transient.get('response_by_port') or {}
     feedback = transient.get('feedback_output') or case.get('feedback_output') or 1
     steps = [event for port in sorted(response,key=int) for event in response[port]] if response else transient.get('events') or []
+    bias_supply=(case.get('qr') or {}).get('vcc_supply') or {}
+    load_note=(transient.get('other_outputs') or '其余端口保持额定负载').rstrip('。')
+    def rail_label(rail):
+        return 'OUT2 VCC · 观测' if bias_supply.get('mode')=='auxiliary' and rail==2 else (
+            f"OUT{rail} {'激励' if rail==feedback else '观测'}")
     section('双向负载阶跃与恢复',['端口 / 跳变','阶跃前 / V','最低 / V','最高 / V','压降 / mV','过冲 / mV','入带时间 / ms'],
-        [(f"OUT{r['rail']} {'激励' if r['rail']==feedback else '观测'} · {_fmt(r['before'],100)}%→{_fmt(r['after'],100)}%",_fmt(r.get('before_v')),
+        [(f"{rail_label(r['rail'])} · {_fmt(r['before'],100)}%→{_fmt(r['after'],100)}%",_fmt(r.get('before_v')),
           _fmt(r.get('min_v')),_fmt(r.get('max_v')),_fmt(r.get('droop_v'),1000),_fmt(r.get('overshoot_v'),1000),
           _fmt(r.get('recovery_s'),1000,'未取得')) for r in steps],
         (transient.get('error') or transient.get('reason') or '未执行或未取得独立阶跃测量')+
-        f'。负载只在 OUT{feedback} 跳变，其余端口保持额定负载。压降和过冲相对各路阶跃前的实测均值。恢复要求回到参考电压 ±'+_fmt(transient.get('band_pct',2))+
+        f'。负载只在 OUT{feedback} 跳变。{load_note}。'
+        '压降和过冲相对各路阶跃前的实测均值。恢复要求回到参考电压 ±'+_fmt(transient.get('band_pct',2))+
         '% 并持续至观察窗末（至少 8 个周期）。该带宽用于读数，不是产品验收限值。')
     loop = case.get('loop') or {}
     designed = (loop.get('design') or {}).get('loop') or {}

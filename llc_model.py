@@ -36,7 +36,7 @@ class Segment:
 class Tank:
     """Time-domain state equations, with ideal transformer and affine diodes."""
 
-    def __init__(self, p):
+    def __init__(self, p, *, include_rectifier_charge=False):
         from output_capacitors import build_output_filters
         from voltage_nodes import input_drop, output_drop
 
@@ -64,15 +64,20 @@ class Tank:
         self.b = self.filters.B[:, 0]
         self.cv = self.filters.C[0]
         self.dv = float(self.filters.D[0, 0])
-        self.size = 3 + len(self.a)
+        self.cap_end = 3 + len(self.a)
+        # Each series pair contributes Cj/2 to the differential secondary
+        # port. The two pairs act in parallel. Refer that Cj to the primary.
+        self.rect_c = self.c['llc_diode_cj']/self.n**2 if include_rectifier_charge else 0.
+        self.size = self.cap_end + bool(self.rect_c)
         rc_rate = max(abs(np.diag(self.a)))
         self.method = 'Radau' if rc_rate/max(self.c['llc_fmin'], 1.) > 100. else 'DOP853'
         self.scale = np.array([max(power / self.amplitude, 1.), self.amplitude,
-                               max(power / self.amplitude, 1.)] + [1.] * len(self.a))
+                               max(power / self.amplitude, 1.)] + [1.] * len(self.a) +
+                              ([self.amplitude] if self.rect_c else []))
         self.sense = self.c['llc_hhc_sense']
         self.ramp = self.c['llc_hhc_ramp']
         self.resonance = 1 / (2 * math.pi * math.sqrt(self.l * self.cr))
-        self.antiperiod = np.r_[-np.ones(3), np.ones(len(self.a))]
+        self.antiperiod = np.r_[-np.ones(3), np.ones(len(self.a)), ([-1] if self.rect_c else [])]
 
     def current(self, x, rectifier):
         return self.n * rectifier * (x[0] - x[2])
@@ -81,7 +86,7 @@ class Tank:
         # The capacitor coordinates describe the load-side voltage plus the
         # fixed blocking drop. Dynamics see the actual post-diode load.
         inj = self.current(x, rectifier) - load_step
-        return float(self.cv @ x[3:self.size] + self.dv * inj)
+        return float(self.cv @ x[3:self.cap_end] + self.dv * inj)
 
     def bridge_voltage(self, x, bridge):
         if bridge == 'slew':
@@ -95,6 +100,8 @@ class Tank:
         out = self.output(x, rectifier, load_step)
         if rectifier:
             vp = rectifier*self.n*(out + self.vblock + self.vf2) + self.n**2*self.rrect2*(x[0] - x[2])
+        elif self.rect_c:
+            vp = x[self.cap_end]
         else:
             vp = self.lm / (self.l + self.lm) * vl
         return drive, vp, out, vl
@@ -103,12 +110,24 @@ class Tank:
         _, vp, _, vl = self.voltages(x, rectifier, bridge, load_step)
         y = np.empty_like(x)
         y[0], y[1], y[2] = (vl-vp)/self.l, x[0]/self.cr, vp/self.lm
-        y[3:self.size] = self.a @ x[3:self.size] + self.b * (self.current(x, rectifier) - load_step)
+        caps = slice(3, self.cap_end)
+        y[caps] = self.a @ x[caps] + self.b * (self.current(x, rectifier) - load_step)
+        if self.rect_c:
+            if rectifier:
+                y[self.cap_end] = (rectifier*self.n*(self.cv @ y[caps]) +
+                                   self.n**2*(self.rrect2+self.dv)*(y[0]-y[2]))
+            else:
+                y[self.cap_end] = (x[0]-x[2])/self.rect_c
         y[-1] = -x[0]/self.ceq if bridge == 'slew' else 0.
         return y
 
     def initial_rectifier(self, x, bridge, load_step):
         diff = x[0] - x[2]
+        if self.rect_c:
+            vp = x[self.cap_end]
+            sign = 1 if vp > 0 else -1
+            clamp = self.n*(self.output(x, 0, load_step)+self.vblock+self.vf2)
+            return sign if abs(vp) >= clamp-1e-6 and sign*diff > 2e-8 else 0
         if abs(diff) > 2e-8:
             return 1 if diff > 0 else -1
         _, vp, out, _ = self.voltages(x, 0, bridge, load_step)
@@ -127,6 +146,8 @@ class Tank:
         else:
             bridge = 'slew' if x[0] < 0 else 'low'
         rectifier = self.initial_rectifier(x, bridge, load_step)
+        if self.rect_c and rectifier:
+            x[self.cap_end] = self.voltages(x, rectifier, bridge, load_step)[1]
         segments = []
         residual_v = 2*self.amplitude if not self.dead and self.ceq else (0. if not self.dead else None)
         start_i = x[0]
@@ -192,10 +213,10 @@ class Tank:
                 # voltage state only when the diode complementarity allows it.
                 new_rectifier = self.initial_rectifier(x, bridge, load_step)
                 rectifier = new_rectifier if new_rectifier == -rectifier else 0
-            elif fired == 'rect-pos':
-                rectifier = 1
-            elif fired == 'rect-neg':
-                rectifier = -1
+            elif fired in ('rect-pos', 'rect-neg'):
+                rectifier = 1 if fired == 'rect-pos' else -1
+                if self.rect_c:
+                    x[self.cap_end] = self.voltages(x, rectifier, bridge, load_step)[1]
             elif fired == 'rail-high':
                 bridge = 'high'
                 x[-1] = self.amplitude
@@ -210,7 +231,8 @@ class Tank:
                     residual_v = 0.
                 bridge = 'on'
                 x[-1] = self.amplitude
-                rectifier = self.initial_rectifier(x, bridge, load_step)
+                if not self.rect_c:
+                    rectifier = self.initial_rectifier(x, bridge, load_step)
         else:
             raise ValueError('LLC 半周期内换流事件过密，请检查死区、寄生与工作区')
         if residual_v is None:
@@ -227,7 +249,10 @@ class Tank:
         vc = ir/(1j*w*self.cr)
         im = ir*zpar/(1j*w*self.lm)
         estimate = abs(ir*zpar)/(4/math.pi*self.n) - self.vf2 - self.vblock
-        return np.r_[ir.imag, vc.imag, im.imag, np.full(len(self.a), max(.05, estimate/self.target))]
+        guess = np.r_[ir.imag, vc.imag, im.imag, np.full(len(self.a), max(.05, estimate/self.target))]
+        if self.rect_c:
+            guess = np.r_[guess, -self.n*(max(.05, estimate)+self.vblock+self.vf2)]
+        return guess
 
     def fixed_point(self, fs, guess=None):
         period = .5 / fs
@@ -245,7 +270,7 @@ class Tank:
                 # Match the finite-difference increment to the integration
                 # tolerance, especially for grazing rectifier transitions.
                 fit = root(closure, start/self.scale, tol=6e-8, options={'eps': 1e-9})
-                if np.linalg.norm(closure(fit.x), ord=np.inf) <= 2e-6 and np.min(fit.x[3:]) > 0:
+                if np.linalg.norm(closure(fit.x), ord=np.inf) <= 2e-6 and np.min(fit.x[3:self.cap_end]) > 0:
                     return fit.x*self.scale
             except ValueError:
                 continue
@@ -282,7 +307,7 @@ class Tank:
             midpoint = .5 * (seg.start + seg.end)
             radius = .5 * (seg.end - seg.start)
             states = seg.dense(midpoint + radius*_GAUSS_X)
-            output = self.cv @ states[3:self.size] + self.dv * (self.current(states, seg.rectifier) - load_step)
+            output = self.cv @ states[3:self.cap_end] + self.dv * (self.current(states, seg.rectifier) - load_step)
             total += radius*float(_GAUSS_W @ output)
         return total/duration
 
@@ -290,21 +315,28 @@ class Tank:
 _GAUSS_X, _GAUSS_W = np.polynomial.legendre.leggauss(12)
 
 
-def solve(p, *, points=320):
+def solve(p, *, points=320, charge_reference=None):
     """Solve the periodic steady state at the fixed resistive load.
 
     The preferred solution is the highest-frequency usable crossing of the
     target voltage. A constrained frequency is reported with actual voltage.
     """
-    tank = Tank(p)
+    tank = Tank(p, include_rectifier_charge=charge_reference is not None)
     cfg = tank.c
     fmin, fmax = cfg['llc_fmin'], cfg['llc_fmax']
     crossings = {}
+    seeded = bool(tank.rect_c and charge_reference is not None)
+    initial_state = None
+    if seeded:
+        if not charge_reference['regulation_ok']:
+            raise ValueError('整流结电容周期解需要有效的基础稳压工作点')
+        center = charge_reference['frequency_Hz']
+        initial_state = np.r_[charge_reference['state_initial'], charge_reference['v_primary_V'][0]]
 
     def evaluate(fs):
         if fs not in crossings:
             nearest = min(crossings, key=lambda old: abs(old-fs), default=None)
-            start = tank.fixed_point(fs, crossings[nearest][0] if nearest is not None else None)
+            start = tank.fixed_point(fs, crossings[nearest][0] if nearest is not None else initial_state)
             mapped, duration, segments, info = tank.half_map(start, .5/fs, save=True)
             average = tank.mean_output(segments, duration)
             crossings[fs] = start, average, duration, segments, info, mapped
@@ -318,6 +350,11 @@ def solve(p, *, points=320):
     failed = []
     frequencies = sorted(set(np.geomspace(fmin, fmax, 13)) |
                          {fmin, fmax, float(np.clip(tank.resonance, fmin, fmax))}, reverse=True)
+    if seeded:
+        # Stay on the descending operating branch selected independently by
+        # the fast model. None of these trial frequencies comes from SPICE.
+        frequencies = sorted({float(np.clip(center*ratio, fmin, fmax))
+                              for ratio in (.97, .995, 1., 1.005, 1.03)}, reverse=True)
     for candidate in frequencies:
         try:
             error = evaluate(candidate)
@@ -430,6 +467,8 @@ def solve(p, *, points=320):
         hhc_turnoff_s=hhc_result[1] if hhc_result else None, hhc_crossing_slew_V_per_s=threshold_slew,
         hhc_timing_ok=hhc_timing_ok,
         residual=float(max(abs(actual_end-start)/tank.scale)), notes=notes,
+        rectifier_capacitance_primary_F=tank.rect_c,
+        output_charge_balance_rel=abs(rectified_mean*tank.rload/vout-1.),
         time_s=time, i_res_A=wave[0], v_res_V=wave[1], v_cr_V=raw_vcr, i_mag_A=wave[2],
         i_rect_A=wave[3], v_drive_V=wave[4], v_primary_V=wave[5], v_out_V=wave[6],
         i_in_A=wave[7], gate_state=wave[8], ir_peak_A=max_current, ir_rms_A=irms,

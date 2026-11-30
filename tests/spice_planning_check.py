@@ -88,6 +88,25 @@ class PlanningChecks(unittest.TestCase):
         varied=recommend_settings(p,full,'full')
         self.assertTrue(execution_plan(p,varied)['cross_enabled'])
 
+    def test_qr_dense_replay_is_planned_only_for_bound_rectifiers(self):
+        p=copy.deepcopy(self.p);p['topology']='QR-FLYBACK'
+        settings=normalize_settings(dict(fra_enabled=0,cross_enabled=0))
+        self.assertFalse(execution_plan(p,settings)['qr_dense_replay'])
+        p['parasitic_config'] = dict(vendor_models={'D_O2':dict(path='fixture.lib',subcircuit='D2',pins=['A','K'],
+            manufacturer='Fixture',part_number='D2',source_url='https://example.com/d2')})
+        plan=execution_plan(p,settings)
+        self.assertTrue(plan['qr_dense_replay'])
+        stages=[stage for stage in plan['stages'] if stage['kind']=='qr_dense_replay']
+        self.assertEqual([stage['vin'] for stage in stages],[20.,30.])
+        self.assertEqual(stages[0]['duration_s'],settings['stop_ms']/1000)
+        quick=execution_plan(p,recommend_settings(p,settings,'quick'))
+        self.assertFalse(quick['qr_dense_replay'])
+        self.assertTrue(execution_plan(p,recommend_settings(p,settings,'full'))['qr_dense_replay'])
+        whole = execution_plan(p,dict(settings,qr_dense_replay=2.))
+        self.assertTrue(whole['qr_whole_cycle'])
+        self.assertEqual(len([row for row in whole['stages'] if row['kind']=='qr_dense_replay']),len(whole['voltages']))
+        self.assertFalse(execution_plan(p,recommend_settings(p,dict(settings,qr_dense_replay=2.),'quick'))['qr_whole_cycle'])
+
     def test_key_tracks_circuit_simulator_calculation_and_tolerances(self):
         bundle=self.design_run.runtime_bundle();case=bundle['cases'][0]
         files=project_files(bundle['base_spec'],bundle=bundle);s=normalize_settings()

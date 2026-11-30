@@ -85,7 +85,7 @@
 | `pg_threshold_V`、`pg_delay_s` | 前者为旧单一等待端口门限；后者为全部外部就绪条件连续成立后允许 EN 的延时。任何外部就绪条件退出都会重置该计时 |
 | `pg_hysteresis_V` | 默认 0；正值时 PG 就绪条件在 `pg_threshold_V` 开启，在 `pg_threshold_V−pg_hysteresis_V` 关闭，迟滞须小于正启动阈值 |
 | `ready_conditions` | 可选最多 32 项 `{port,on_V,off_V}`；每项有独立迟滞，所有项按 AND 合成，并与旧 `wait_for_port` 共同参与连续就绪计时 |
-| `vcc_mode` | `ideal` 为独立恒定理想 VCC；`enable_follow` 为理想 VCC 跟随 EN |
+| `vcc_mode` | `ideal` 由固定外部电源供电。`enable_follow` 由随 EN 启停的外部电源供电。QR 单元启用辅助供电时使用 `auxiliary`，保留原单元的启动电阻、OUT2 整流与 VCC 储能电容。 |
 
 实际 EN 是“画布单元启用、当前时间位于允许区间、已配置输入 UVLO 允许、等待端口条件满足”共同成立的结果。时间条件不是最终开关脉冲时间；单元内部 VCC UVLO、使能延时、软启动、反馈和保护仍可阻止开关或改变输出。
 

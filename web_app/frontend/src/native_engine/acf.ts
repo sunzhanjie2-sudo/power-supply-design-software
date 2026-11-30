@@ -725,12 +725,12 @@ export function solveForward(p: Spec, nominal: Spec): Spec {
     ilo = x.slice(n + 1, 2 * n + 1),
     vn = x.slice(circuit.base, circuit.c),
     main = t.map((v) => v < D * T),
-    aux = t.map((v) => v > D * T + circuit.dead && v < T - circuit.dead),
     iw = ip.map((v, i) => (main[i] ? v : 0)),
     ic = vn[0].map(
       (v, i) => (v - vn[1][i] - x[circuit.c][i]) / Math.max(p.ESR_clamp, 1e-5),
     ),
-    ia = ic.map((v, i) => (aux[i] ? v : 0)),
+    // The clamp-capacitor branch also carries body-diode and Coss current.
+    ia = vn[1].map((v, i) => (z.aux_gate[i] ? v / Math.max(p.Rds_aux, 1e-5) : 0)),
     linkage = ip.map((_, i) =>
       dot(
         circuit.L[0],

@@ -23,8 +23,8 @@ SETTINGS = {
     'driver_resistance': (2., .01, 1000., '驱动输出串联电阻', 'Ω'),
     'uvlo': (4.5, .1, 100., '驱动供电欠压阈值', 'V'),
     'soft_start_ms': (1., .01, 100., '软启动时间', 'ms'),
-    'stop_ms': (12., .1, 5000., '仿真结束时间', 'ms'),
-    'step_ms': (8., .05, 4999., '负载阶跃时刻', 'ms'),
+    'stop_ms': (12., .1, 60000., '仿真结束时间', 'ms'),
+    'step_ms': (8., .05, 59999., '负载阶跃时刻', 'ms'),
     'load_after': (.5, .01, 2., '独立 ASC 阶跃后负载／额定（对比报告固定 10% ↔ 90%）', ''),
     'feedback_scale': (1., .001, 1., '理想隔离反馈比例', ''),
     'cs_limit': (0., 0., 10., 'Vcs 逐周期钳位，0=自动', 'V'),
@@ -85,8 +85,10 @@ from nonisolated import SETTINGS as NISO_SETTINGS
 SETTINGS.update(NISO_SETTINGS)
 
 CHOICES = {
+    'qr_vcc_mode': {0:'外部理想 VCC',1:'启动电阻 + OUT2 辅助绕组'},
     'qr_zcd_winding': {-1:'自动选择辅助绕组',0:'历史原边端电压',
                        **{i:f'OUT{i} 绕组电压副本' for i in range(1,7)}},
+    'qr_dense_replay': {0:'关闭加密',1:'换流尖峰局部加密',2:'换流尖峰与一个整周期加密'},
     'niso_profile': {0:'未启用（沿用原计算）',1:'TPS40200 · Buck 电压模式',2:'LTC3864 · Buck 峰值电流',3:'LM5022 · Boost 峰值电流'},
     'niso_edge_model': {0:'快速闭环：不含结电容尖峰',1:'常数 Coss / Cj 开关边沿'},
     'soft_start_mode': {0:'输出参考缓升',1:'CS 限流阈值缓升',2:'COMP 上限缓升（MP6005 SSR 思路）'},
@@ -116,9 +118,10 @@ def mp6005_preset(current=None):
 
 
 def setting_group(key):
-    if key=='line_load_enabled':return '测试与对比报告'
+    if key in ('line_load_enabled','qr_dense_replay'):return '测试与对比报告'
     if key.startswith('niso_'):return 'Buck / Boost 原型'
     if key.startswith('acf_'):return '有源钳位与 SYNC'
+    if key.startswith(('qr_vcc_', 'qr_uvlo_')):return 'VCC 偏置与启停'
     if key.startswith('qr_'):return '准谐振与 ZCD'
     if key in ('frequency_hz','duty_max','blanking_ns','min_on_ns','delay_ns','driver_resistance','uvlo','cs_limit','slope_mode','slope','cs_filter_ns'):return '频率与 PWM'
     if key in ('soft_start_mode','soft_start_ms','soft_start_current_fraction','comp_offset_v','ss_comp_start_v','ss_comp_end_v','enable_delay_ms'):return '软启动逻辑'
@@ -129,7 +132,7 @@ def setting_group(key):
 
 
 def ordered_setting_keys():
-    groups=('Buck / Boost 原型','准谐振与 ZCD','有源钳位与 SYNC','频率与 PWM','软启动逻辑','短路与过载保护','测试与对比报告','环路与交叉调整率','补偿与寄生')
+    groups=('Buck / Boost 原型','准谐振与 ZCD','VCC 偏置与启停','有源钳位与 SYNC','频率与 PWM','软启动逻辑','短路与过载保护','测试与对比报告','环路与交叉调整率','补偿与寄生')
     return sorted(SETTINGS,key=lambda k:(groups.index(setting_group(k)),0 if k=='frequency_hz' else 1,list(SETTINGS).index(k)))
 
 
@@ -166,6 +169,8 @@ def normalize_settings(value=None):
     if result['qr_zcd_arm_v']<=result['qr_zcd_trigger_v']:raise ValueError('ZCD 预备阈值必须高于触发阈值')
     if result['qr_zcd_delay_ns']<0 and result['qr_zcd_delay_ns']!=-1:raise ValueError('QR 延时只接受 -1 自动估算或非负值')
     if result['qr_uvlo_on_v']<=result['qr_uvlo_off_v']:raise ValueError('VCC 启动阈值必须高于关断阈值')
+    if result['qr_vcc_mode'] and result['qr_vcc_clamp_v'] <= result['qr_uvlo_on_v']:
+        raise ValueError('VCC 钳位拐点必须高于启动阈值')
     return result
 
 
@@ -412,7 +417,8 @@ def _project_files(parameters, *, bundle=None):
         'ASC 原生展示输入、RCD、主 MOS、变压器各绕组、整流、电容、负载及闭环控制器，支持直接查看连线和器件。\n'
         '有 Vinmin/Vinmax 时一次运行两个 .step，使用 Select Steps 切换。\n\n'
         '参数入口：`design_params.inc`；CIR 功率连接：`power_stage.inc`；ASC 已直接放置这些元件，不能重复包含 power_stage.inc。\n'
-        '互感在 coupling.inc，短路注入与监测在 support.inc，瞬态与测量在 analysis.inc。\n'
+        '瞬态指令已写在 ASC 和 CIR 各自的入口。修改时间时在 design_params.inc 调整 TSTOP 与 TLOAD。\n'
+        '互感在 coupling.inc，短路注入与监测在 support.inc，保存与测量指令在 analysis.inc。\n'
         '模型库可独立复制。GFLY_CTRL2 集成可配置软启动与保护；GPWM_CORE2 可接任意外部补偿器及电流钳位信号；GCOMP 为二/三型补偿。\n'
         '所有模型参数均为局部子电路参数。详细引脚、方程、修改示例见 `MODEL_GUIDE.md`。\n\n'
         '端口电压 V(outN,sgnd) 在防反管后；反馈固定取防反管前 V(capN,sgnd)。VSET=(主反馈端口目标+该路固定防反压降)×FB_SCALE；未启用防反管时两节点重合。\n'
@@ -469,7 +475,9 @@ def _project_files(parameters, *, bundle=None):
 
 def export_project(path, parameters, *, bundle=None):
     """Atomically write a portable ZIP; no extracted file paths come from users."""
-    files = project_files(parameters, bundle=bundle)
+    from spice_schematic_analysis import expose_analysis
+
+    files = expose_analysis(project_files(parameters, bundle=bundle))
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
