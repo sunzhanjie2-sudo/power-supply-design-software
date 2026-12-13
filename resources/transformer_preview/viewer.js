@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { buildWindingPaths } from './winding_paths.js';
+import { buildWindingPaths, makeRoute } from './winding_paths.js';
 
 // A presentation-only mesh. Electrical and FEM inputs are never written here.
 const $ = id => document.getElementById(id);
@@ -102,6 +102,28 @@ function conductorGeometry(samples) {
   return geometry;
 }
 
+function addDivider(divider, placement) {
+  const route = makeRoute(placement), vertices = [], faces = [], steps = 96;
+  for (let i = 0; i <= steps; i++) {
+    for (const [v,u] of [[0,divider.lower_mm],[divider.height_mm,divider.lower_mm],
+                          [divider.height_mm,divider.upper_mm],[0,divider.upper_mm]]) {
+      const [x,y] = route(2*Math.PI*i/steps,v);
+      vertices.push(x,y,(placement.z0_mm || 0)+u);
+    }
+    if (i < steps) for (let j=0;j<4;j++) {
+      const a=4*i+j,b=4*i+(j+1)%4;
+      faces.push(a,b,b+4,a,b+4,a+4);
+    }
+  }
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
+  geometry.setIndex(faces); geometry.computeVertexNormals();
+  const part=mesh(geometry,new THREE.MeshStandardMaterial({color:0xceae79,opacity:.47,transparent:true,
+    side:THREE.DoubleSide,depthWrite:false}));
+  part.userData={kind:'divider',name:'轴向非磁性隔板',origin:part.position.clone(),layer:1};
+  state.insulation.push(part);
+}
+
 function buildWindings(payload) {
   const total = (payload.windings || []).reduce((n, w) => n + w.sections.reduce((s, l) => s + l.turns.length, 0), 0);
   if (total > 12000) throw Error(`当前共有 ${total.toLocaleString()} 个线束截面，超过单次 3D 预览的 12,000 个上限；请减少预览工程规模，计算数据未删减。`);
@@ -110,6 +132,7 @@ function buildWindings(payload) {
   if (!total) return;
   const placement = payload.placement;
   if (!placement) throw Error('当前工程未给出绕组路径');
+  if (payload.divider) addDivider(payload.divider,placement);
   const paths = buildWindingPaths(payload, state.curveSteps);
   state.windingPaths = paths;
   const groups = new Map();
@@ -143,7 +166,7 @@ function buildWindings(payload) {
     }
     for (const link of paths.links.filter(l => l.winding === winding)) {
       const m = mesh(conductorGeometry(link.samples), conductorMaterial(color));
-      const type = link.connection.kind === 'pin_return' ? '针脚侧回线' : link.connection.kind === 'declared' ? '已声明跨层引线' : '相邻层折返';
+      const type = ({pin_return:'针脚侧回线',declared:'已声明跨层引线',chamber_bridge:'跨槽原边串联过线'})[link.connection.kind] || '相邻层折返';
       m.userData = {kind: 'crossover', winding: winding.id, sections: [link.from.section.id, link.to.section.id],
         name: `${winding.name || winding.id} · ${link.from.section.id} → ${link.to.section.id} · ${type} · 线束 ${link.key}`};
       state.crossovers.push(m);
@@ -184,7 +207,12 @@ function applyVisibility(){
   for(const m of state.coreParts){m.visible=state.mode!=='windings'&&(opacity>0||$('edges').checked)&&(m.userData.half===0||half==='both'||(half==='lower'?m.userData.half<0:m.userData.half>0));const transparent=opacity<.999;if(m.material.transparent!==transparent){m.material.transparent=transparent;m.material.depthWrite=!transparent;m.material.needsUpdate=true;}m.material.opacity=opacity;m.material.visible=opacity>0;m.userData.edge.visible=$('edges').checked;m.userData.edge.material.opacity=.32+.5*opacity;m.position.copy(m.userData.origin);m.position.z+=m.userData.half*explode*span*1.1;}
   for(const group of state.sectionGroups){group.visible=state.mode!=='core'&&group.userData.enabled;group.position.copy(group.userData.origin);group.position.x+=explode*(group.userData.layer-1)*span*.55;}
   for(const connector of state.crossovers){connector.visible=state.mode!=='core'&&explode===0&&connector.userData.sections.every(id=>state.sectionGroups.some(group=>group.userData.id===id&&group.userData.enabled));}
-  for(const m of state.insulation){const owner=state.sectionGroups.find(g=>g.userData.layer===m.userData.layer);m.visible=$('insulation').checked&&state.mode!=='core'&&(owner?.userData.enabled??true);m.position.copy(m.userData.origin);m.position.x+=explode*(m.userData.layer-1)*span*.55;}
+  for(const m of state.insulation){
+    if(m.userData.kind==='divider'){m.visible=state.mode!=='core';continue;}
+    const owner=state.sectionGroups.find(g=>g.userData.layer===m.userData.layer);
+    m.visible=$('insulation').checked&&state.mode!=='core'&&(owner?.userData.enabled??true);
+    m.position.copy(m.userData.origin);m.position.x+=explode*(m.userData.layer-1)*span*.55;
+  }
   if(grid)grid.visible=$('grid').checked;
   for(const lead of state.leads)lead.visible=state.mode!=='core';
   $('opacityValue').textContent=`${$('opacity').value}%`;$('explodeValue').textContent=`${$('explode').value}%`;queueRender();

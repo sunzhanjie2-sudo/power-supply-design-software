@@ -429,6 +429,9 @@ class JointSimulationDialog:
         self.applied = False
         self.directory = output
         self.job = cancel = threading.Event()
+        from report_demo_ui import begin_demo
+        name = getattr(self.app, 'power_supply_name', None) or _readable(config.get('topology', '隔离电源'))
+        self.demo = begin_demo(self.app.root, 'joint', f'{name} · 电磁与电路联合报告', origin=self.win, cancel=self.cancel)
         tasks = getattr(self.app, '_workspace_tasks', None)
         self.task = tasks.start(self.app, 'joint', '电磁与电路联合仿真', config, self.cancel, self.status.get) if tasks else None
         for value in self.stages.values():
@@ -439,6 +442,8 @@ class JointSimulationDialog:
             self.notebook.select(0)
         self.refresh()
         mailbox = self.mailbox
+        demo = self.demo
+        show_previews = demo is not None
         def work():
             try:
                 current_environment = environment
@@ -456,7 +461,10 @@ class JointSimulationDialog:
                     progress=lambda event:mailbox.put(('progress', event)))
                 if current_environment is not None:
                     options['environment'] = current_environment
-                result = run_joint_simulation(config, **options)
+                if show_previews:
+                    options['preview_progress'] = True
+                from solver_presentation import with_presentation
+                result = with_presentation(demo, run_joint_simulation, config, **options)
                 mailbox.put(('done', result))
             except Exception as exc:
                 mailbox.put(('error', (str(exc) or type(exc).__name__,
@@ -484,6 +492,10 @@ class JointSimulationDialog:
         if message:
             self.status.set('运行中 · ' + str(message))
             self.write(message)
+        demo = getattr(self, 'demo', None)
+        if demo and stage in self.stages:
+            demo.post(stage, message or '', state='complete' if state == 'completed' else state,
+                      count=event.get('count'), trace=event.get('trace'), metrics=event.get('metrics'))
 
     def poll(self):
         self.poll_id = None
@@ -528,6 +540,11 @@ class JointSimulationDialog:
             self.write(self.status.get())
             if self.directory:
                 self.write('运行目录：' + str(self.directory))
+            if demo := getattr(self, 'demo', None):
+                state = ('cancelled' if requested_cancel else 'failed') if kind == 'error' else self.result.get('status', 'partial')
+                demo.finish('complete' if state == 'completed' else state, self.status.get(),
+                    self.result.get('html_path'), self.result.get('report_path'), self.result.get('xlsx_path'))
+                self.demo = None
             if getattr(self, 'task', None):
                 self.app._workspace_tasks.finish(self.task, self.status.get().split(' · ')[0], self.status.get(),
                                                  self.result.get('html_path') or self.result.get('report_path') or self.directory)

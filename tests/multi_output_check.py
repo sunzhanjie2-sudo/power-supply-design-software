@@ -123,7 +123,9 @@ class PSRChecks(unittest.TestCase):
         self.assertEqual(op['f_sw'],250e3); self.assertEqual(d['region'],'PWM')
         self.assertAlmostEqual(d['Vfb'],2.)
         self.assertAlmostEqual(d['Vout_set'],op['V_out'])
-        reflected=d['Np']/d['Ns']*(op['V_out']+p['Vf_diode'])
+        rail = output_specs(p)[0]
+        self.assertAlmostEqual(op['V_out_cap']-op['V_out'], rail['Vf_dout'] if rail['d_out_enable'] else 0.)
+        reflected=d['Np']/d['Ns']*(op['V_out_cap']+rail['Vf_diode'])
         self.assertAlmostEqual(d['Lpri_min'],reflected*.7e-6*p['Rs']/.033)
         self.assertAlmostEqual(d['tcon_min33'],p['L']*.033/p['Rs']/reflected)
         self.assertAlmostEqual(d['Rs_recommended'],.128/op['I_sw_pk'])
@@ -162,6 +164,7 @@ class UIChecks(unittest.TestCase):
         import main
         root=tk.Tk(); root.withdraw(); app=main.PowerSupplyAnalyzer(root)
         try:
+            root.update()
             p=multi(n=6); app._apply_config(p); self.assertTrue(app.update_all())
             self.assertEqual(app.get_params()['Vgs'],8.5)
             self.assertEqual(app.get_params()['Rs'],.015)
@@ -170,7 +173,15 @@ class UIChecks(unittest.TestCase):
             voltage=output_specs(app.get_params())[1]['V_out']
             app.feedback_output.set(2); self.assertTrue(app.update_all()); self.assertAlmostEqual(app._last['op']['V_out'],voltage)
             app._apply_config(multi(mode='PSR-MP6005')); self.assertTrue(app.update_all())
-            app._update_loop(app._last['p']); self.assertIsNotNone(app._loop_result)
+            app.nb.select(app.tab_loop)
+            app._update_loop(app._last['p'])
+            # The sampled winding model is solved on the normal GUI worker.
+            import time
+            deadline = time.monotonic() + 20
+            while app._loop_result is None and not app._loop_error and time.monotonic() < deadline:
+                root.update()
+                time.sleep(.01)
+            self.assertIsNotNone(app._loop_result, app._loop_error or app.status_var.get())
             q=scale_load(multi(mode='PSR-MP6005'),.04); app._apply_config(q); self.assertTrue(app.update_all())
             app._update_loop(app._last['p']); self.assertIsNone(app._loop_result)
             self.assertFalse(any(ax.lines for ax in app.ax_loop.flat))

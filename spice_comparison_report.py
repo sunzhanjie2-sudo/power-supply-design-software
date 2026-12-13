@@ -68,6 +68,48 @@ def _startup_peak(case, ref, channel):
                  and row.get('simulation') is not None), {})
 
 
+def _case_state(case):
+    if not case.get('complete'):
+        return '未完成'
+    if case.get('fault_test'):
+        return '保护试验'
+    stable = (case.get('periodicity') or {}).get('stable')
+    if (case.get('steady_before_step') or {}).get('passed') is False or case.get('nominal_comparable') is False:
+        return '待复核'
+    if stable is True:
+        return '通过'
+    return '待复核' if stable is not None else '证据不足'
+
+
+def _flag(enabled, result, key='complete', *, applicable=True):
+    if not applicable:
+        return '不适用'
+    if not enabled:
+        return '未启用'
+    if result and result.get(key):
+        return '完成'
+    return '待复核' if result else '未取得'
+
+
+def coverage_table(evidence, fixed_voltage):
+    """Availability is distinct from compliance. A finished sweep can still fail."""
+    settings = evidence.get('settings') or {}
+    plan = evidence.get('plan') or {}
+    rows = []
+    for case in evidence.get('cases') or ():
+        if case.get('fault_test'):
+            continue
+        cross = case.get('cross') or {}
+        rows.append((_case_label(case, fixed_voltage),
+                     _flag(True, case.get('white_box_startup'), 'complete_window'), _case_state(case),
+                     _flag(True, case.get('load_transient')),
+                     _flag(settings.get('fra_enabled'), case.get('loop'), 'available'),
+                     _flag(settings.get('cross_enabled'), cross, applicable=(
+                         not plan.get('cross_skip_reason') and cross.get('supported',True)
+                         and evidence.get('topology') not in ('BUCK','BOOST')))))
+    return ('工况','开机波形','满载稳态','双向阶跃','开关 FRA','交叉调整率'), rows
+
+
 def simulation_summary(evidence):
     """Project recorded simulation checks and comparisons for either cover."""
     cases = evidence.get('cases') or []
@@ -604,6 +646,9 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
         conclusion_line(doc, summary['conclusion'], summary['state'])
         table(['优先复核', '本次记录'], summary['findings'][:4], [2.8, 4.3])
         table(['待补数据', '缺项'], summary['pending'][:2], [2.8, 4.3])
+        remaining = max(0,len(summary['findings'])-4) + max(0,len(summary['pending'])-2)
+        if remaining:
+            paragraph(f'另有 {remaining} 项，详见第 4 章的复核清单。', True)
         if summary['comparison_tolerance_pct'] is not None:
             paragraph('计算与仿真偏差复核线 '+fmt(summary['comparison_tolerance_pct'], '%')+'。', True)
         key_rows = []
@@ -633,6 +678,10 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
               startup_rows, [2, 1.7, 1.7, 1.4])
     if summary_voltage is not None:
         paragraph('固定输入 '+fmt(summary_voltage,'V')+'。')
+    coverage_headers, coverage = coverage_table(evidence, summary['single_label_voltage'])
+    if coverage:
+        table(coverage_headers, coverage, [1.9,1,1,1,1,1.2])
+        paragraph('“完成”表示已取得记录。满载稳态按周期检查判定，器件和端口另按限值判定。', True)
     if document is None:
         paragraph('第 2 章列端口黑盒试验，第 3 章列启动和稳态器件白盒试验，第 4 章记录模型与判定依据。', True)
         if not single_chart and evidence['cases']:
@@ -1379,6 +1428,10 @@ def write_report(path,evidence,*,chart_images=None,document=None,save=True,
     for topic in ('启动过程应力', '稳态器件应力', '开关与磁件波形'):
         render_topic('white', topic)
     chapter(4, '配置与判定依据')
+    if include_conclusion and remaining:
+        subsection('复核清单（续）')
+        table(['复核项目','本次记录'],summary['findings'][4:],[2,5])
+        table(['待补数据','缺项'],summary['pending'][2:],[2,5])
     page('控制器与仿真配置')
     keys=('frequency_hz','soft_start_mode','soft_start_ms','enable_delay_ms','cs_limit','comp_offset_v',
         'ss_comp_start_v','ss_comp_end_v','short_mode','scp_threshold_v','olp_enabled','olp_ms','ocp_hold_us','hiccup_off_ms',

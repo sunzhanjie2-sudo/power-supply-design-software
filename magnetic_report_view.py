@@ -47,6 +47,20 @@ def build_report(p, result):
     def conclusion(device, title, state, detail):
         conclusions.append(dict(device=device, title=title, state=state, detail=detail))
 
+    model = md.get('llc_magnetic') or {}
+    if model.get('integrated'):
+        from llc_magnetic_model import integration_rows, LIMITS, SOURCES
+        detail = f"电路采用 Lr {_number(model['lr'],1e6)} µH、Lm {_number(model['lm'],1e6)} µH。"
+        if model['source'] == 'target' and model.get('layer_estimate'):
+            layout = model['layer_estimate']
+            detail += (f"等安匝反接时，{layout['method']} {_number(layout['energy_H'],1e6)} µH，"
+                       f"目标矩阵对应 {_number(layout['matrix_energy_H'],1e6)} µH。请用场解或开短路测量定值。")
+        if model['source'] == 'target':
+            conclusion('T1', SOURCES['target'], 'warning', detail)
+        section('T1 / 集成谐振电感与变压器', [
+            text(label, _number(value) if isinstance(value, float) else value)
+            for label,value in integration_rows(model)], LIMITS)
+
     for title, d, is_transformer in devices:
         if not d.get('ok'):
             conclusion(title, '未完成设计', 'warning', d.get('reason', '缺少磁件结果'))
@@ -63,7 +77,11 @@ def build_report(p, result):
                 state = 'warning' if rating <= 0 else 'success' if d[actual] <= rating else 'danger'
                 detail = '厂家额定值未提供' if rating <= 0 else f"实际 {_number(d[actual])} A / 额定 {_number(rating)} A"
                 conclusion(title, label, state, detail)
-            conclusion(title, '磁芯与温升未评估', 'warning', '未进行磁密、绕制和温升计算；应核对厂家规格。')
+            if d.get('dT') is None:
+                conclusion(title, '磁芯与温升未评估', 'warning', '估温升需提供 DCR、附加损耗和等效热阻。')
+            else:
+                conclusion(title, '成品电感估算温升', 'success' if d['dT'] <= p['temp_rise_limit'] else 'danger',
+                           f"{d['P_total']:.3g} W × {d['inductor_thermal_resistance']:g} K/W = {d['dT']:.1f} K。需复核实物散热条件。")
             continue
 
         section(title + ' / 磁芯与材料', [

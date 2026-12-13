@@ -45,10 +45,10 @@ def architecture_figure(project):
         stream=BytesIO();fig.savefig(stream,format='png',dpi=170);return stream.getvalue()
 
 
-def export_workspace(project, destination, *, cancelled=lambda:False, progress=lambda *args:None):
+def export_workspace(project, destination, *, cancelled=lambda:False, progress=lambda *args:None, report_progress=None):
     if project.get('schema_version') == 'power.system-network/2':
         from network_report import export_network
-        return export_network(project,destination,cancelled=cancelled,progress=progress)
+        return export_network(project,destination,cancelled=cancelled,progress=progress,report_progress=report_progress)
     from pcs_workspace import validate_project,capacity_checks,interface_checks
     from design_engine.service import calculate,export_report
     from calculation_scheduler import CalculationCancelled
@@ -63,17 +63,27 @@ def export_workspace(project, destination, *, cancelled=lambda:False, progress=l
     budget=capacity_checks(p)
     interfaces=interface_checks(p)
     overview.add_heading('关键结论',1)
-    paragraph(overview,f"容量待复核 {sum(not row['ok'] for row in budget)} 处，输入接口待复核 {sum(not row['ok'] for row in interfaces)} 处。").runs[0].bold=True
+    from report_architecture import conclusion_line
+    capacity_gaps = [r for r in budget if not r['ok']]
+    input_gaps = [r for r in interfaces if not r['ok']]
+    conclusion_line(overview,f"容量待复核 {len(capacity_gaps)} 处，输入接口待复核 {len(input_gaps)} 处。",
+                    'review' if capacity_gaps or input_gaps else 'pass')
+    if capacity_gaps:
+        tight = min(capacity_gaps, key=lambda r: r['remaining'])
+        paragraph(overview, f"先核对 {tight['port']}，下级预算超出配置容量 {-tight['remaining']:.5g} W。")
+    if input_gaps:
+        def upstream(item):
+            if item['source_min'] is None:
+                return '未连接'
+            return f"{item['source_min']:g}–{item['source_max']:g}"
+        table(overview,['待复核单元','上游范围 / V','设计范围 / V','下一步'],
+              [(i['unit'], upstream(i), f"{i['design_min']:g}–{i['design_max']:g}",
+                '连接输入端' if i['source_min'] is None else '核对输入上下限') for i in input_gaps])
     figure(overview,architecture_figure(p),area+'供电架构  连线为供电关系，非安规或生产原理图')
     table(overview,['单元','名称与拓扑','输入来源','输出配置功率 / W'],[(u['id'],u['name']+'\n'+u['spec']['topology'],u['source']['id']+('/OUT'+str(u['source']['output']) if u['source']['kind']=='unit' else ''),f"{sum(r['P_out'] for r in u['rails']):.5g}") for u in p['units']],[.8,2.8,1.8,1.7])
     overview.add_heading('容量分配初查',1)
     table(overview,['输入源或输出端口','配置容量 / W','下级预算 / W','剩余 / W','初查'],[(r['port'],f"{r['capacity']:.5g}",f"{r['allocated']:.5g}",f"{r['remaining']:.5g}",'容量不足' if not r['ok'] else '未超配置') for r in budget],[2.1,1.3,1.3,1.2,1.2])
     paragraph(overview,'按各单元总输出功率除以预设效率分配上游容量。启动、掉电与隔离检查另见专项验证。',True)
-    for item in interfaces:
-        if not item['ok']:
-            if item['source_min'] is None:
-                paragraph(overview,f"{item['unit']} 输入未连接。",True);continue
-            paragraph(overview,f"{item['unit']} 设计输入 {item['design_min']:g}–{item['design_max']:g} V，需覆盖上游 {item['source_min']:g}–{item['source_max']:g} V。",True)
     outcomes=[];files=[]
     for i,u in enumerate(p['units']):
         if cancelled():raise CalculationCancelled()
@@ -95,13 +105,18 @@ def export_workspace(project, destination, *, cancelled=lambda:False, progress=l
         except Exception as exc:
             outcomes.append(dict(id=u['id'],name=u['name'],status='计算或报告失败',error=str(exc)))
         progress(i+1,len(p['units']),u['id']+' '+outcomes[-1]['status'])
+    if report_progress:
+        report_progress('汇总系统架构、预算和逐单元结果。')
     overview.add_heading('逐单元交付状态',1)
+    paragraph(overview, f"已完成 {sum(r['status']=='完成' for r in outcomes)} / {len(outcomes)} 个单元的计算与报告导出。器件及外特性结论见各单元首页。")
     table(overview,['单元','名称','状态','说明'],[(r['id'],r['name'],r['status'],r.get('error','详见单元报告')) for r in outcomes],[.8,1.7,1.4,3.2])
     paragraph(overview,'交叉负载角点：'+('已请求计算，是否成功以单元报告为准。' if p['includeCrossRegulation'] else '本次未执行；可在工作区报告页启用，或在单元设计中单独计算。'),True)
     finalize_book_report(overview)
     overview_path=work/('00_'+area+'架构与设计总览.docx');overview.save(overview_path);files.insert(0,overview_path)
     manifest=dict(schema_version='pcs.aux-delivery/1',title=p['title'],revision=p['revision'],presentation='default' if system else 'pcs',budget=budget,interfaces=interfaces,units=outcomes)
     if cancelled():raise CalculationCancelled()
+    if report_progress:
+        report_progress('正在打包单元报告和系统工程。')
     with ZipFile(destination,'w',compression=ZIP_DEFLATED) as z:
         for f in files:z.write(f,f.name)
         from system_workspace import normalize_project

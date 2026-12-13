@@ -94,6 +94,77 @@ class LLCInputChecks(unittest.TestCase):
                 links.select(ref)
                 self.assertTrue(app._param_widgets[key][0].cget('style').startswith('TopologyLinked.'))
 
+    def test_magnetic_page_selector_measurements_and_old_project(self):
+        app = self.app
+        saved = json.loads((Path(__file__).resolve().parents[1]/'examples/300W_LLC_HALF_HHC.json').read_bytes())
+        app._apply_config(saved)
+        editor = app.llc_mag_editor
+        editor.selector.set('T1 磁集成')
+        editor.selector.event_generate('<<ComboboxSelected>>')
+        app.nb.select(app.tab_mag)
+        app.mag_nb.select(app.tab_mag_design)
+        self.root.update()
+        self.assertTrue(editor.selector.winfo_ismapped())
+        self.assertTrue(editor.configure_button.winfo_ismapped())
+        self.assertLessEqual(editor.configure_button.winfo_rootx()+editor.configure_button.winfo_width(),
+                             editor.winfo_rootx()+editor.winfo_width())
+        self.assertFalse(app._param_widgets['llc_lr_turns'][1].winfo_manager())
+        win = editor.edit()
+        body = win.winfo_children()[0]
+        source = next(w for w in body.winfo_children() if isinstance(w,ttk.Combobox))
+        source.set('LCR 开路与短路测量')
+        source.event_generate('<<ComboboxSelected>>')
+        self.root.update()
+        entries=[w for w in body.winfo_children() if isinstance(w,ttk.Entry)
+                 and not isinstance(w,ttk.Combobox) and w.winfo_manager()]
+        self.assertEqual(len(entries),3)
+        for entry,value in zip(entries,('300','18.75','40')):
+            entry.delete(0,'end')
+            entry.insert(0,value)
+        footer=next(w for w in body.winfo_children() if isinstance(w,ttk.Frame))
+        apply=next(w for w in footer.winfo_children() if w.cget('text')=='应用并重新计算')
+        apply.invoke()
+        self.root.update()
+        archive=app._config_dict()
+        self.assertAlmostEqual(archive['llc_magnetic_config']['short_H'],40e-6)
+        self.assertIn('Lr 40 µH',editor.reading.cget('text'))
+        app._apply_config(saved)
+        self.assertEqual(editor.mode.get(),'外置谐振电感')
+        app._apply_config(archive)
+        self.assertEqual(editor.mode.get(),'T1 磁集成')
+
+    def test_winding_designer_preview_apply_and_reopen(self):
+        from llc_winding import STYLES
+        app=self.app
+        p=json.loads((Path(__file__).resolve().parents[1]/'examples/300W_LLC_HALF_HHC.json').read_bytes())
+        p['llc_magnetic_config']=dict(mode='integrated',source='lcr',lp_H=300e-6,ls_H=18.75e-6,short_H=42e-6)
+        app._apply_config(p)
+        editor=app.llc_mag_editor
+        app.nb.select(app.tab_mag); app.mag_nb.select(app.tab_mag_design); self.root.update()
+        self.assertTrue(editor.winding_button.winfo_ismapped())
+        dlg=editor.edit_winding(); self.root.update()
+        self.assertIsNotNone(dlg.candidate,dlg.details.cget('text'))
+        dlg.destroy()
+        self.assertEqual(app._llc_magnetic_config['source'],'lcr')
+        dlg=editor.edit_winding(); dlg.choice.set(STYLES['partial']); dlg.refresh(); self.root.update()
+        self.assertTrue(dlg.canvas.find_all())
+        dlg.fields['primary_right_turns'][0].set('24'); dlg.refresh()
+        self.assertIn('disabled',dlg.apply_button.state())
+        dlg.fields['primary_right_turns'][0].set('4'); dlg.apply()
+        saved=app._config_dict()
+        self.assertEqual(saved['llc_magnetic_config']['source'],'target')
+        self.assertEqual(saved['llc_magnetic_config']['short_H'],42e-6)
+        c=saved['winding_config']; self.assertEqual(c['llc_winding']['style'],'partial')
+        self.assertEqual(sum(s['turns'] for s in c['layer_plan'] if s['zone']=='right' and s['winding_id']=='P'),4)
+        app._apply_config(saved)
+        dlg=editor.edit_winding(); self.assertEqual(dlg.choice.get(),STYLES['partial']); dlg.destroy()
+        field=json.loads((Path(__file__).resolve().parents[1]/'examples/300W_LLC_HALF_SPLIT.json').read_bytes())
+        app._apply_config(field)
+        self.assertEqual(app._config_dict()['llc_magnetic_config']['source'],'matrix')
+        app._winding_vars['wire_gap'].set('.09')
+        self.assertEqual(app.get_params()['llc_magnetic_config']['source'],'target')
+        self.assertIn('绕制已修改',editor.reading.cget('text'))
+
     def test_turns_define_readonly_ratio_in_llc(self):
         app = self.app
         app.params['N'].set(4)

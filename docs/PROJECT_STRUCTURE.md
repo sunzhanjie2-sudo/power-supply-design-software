@@ -37,7 +37,11 @@
 
 ## 发布
 
-`tools/build_release.ps1 -Target all -ReleaseId <新版本号>` 生成独立 Windows 运行包。已有版本不会覆盖；复制完整程序文件夹，保留 `_internal`。`tools/release_manifest.ps1` 校验文件，`tools/zip_release.ps1` 生成 ZIP。
+在 `CHANGELOG.md` 顶部用 `## [YYYY.MM.DD.N] 更新主题` 和项目符号记录改动。同一天从 `.1` 起递增。程序标题、Windows EXE 属性、离线帮助与发布清单由同一条记录取得版本号。
+
+运行 `tools/publish_release.ps1` 发布桌面与本地网页版。脚本先校验文件和两端启动，再写入 `releases/Windows-x64/current.json`，随后清理已被替代的程序目录和对应 ZIP。单端更新可用 `-Target desktop` 或 `-Target web`，另一端沿用其最近验证的版本。旧包含另存资料、有改动或仍在运行时，终端列出保留原因。
+
+运行 `tools/publish_release.ps1 -UseBuiltPackages` 可继续校验并发布本版本已有的构建结果，也可在关闭旧程序后重试清理。临时构建用 `tools/build_release.ps1 -ReleaseId my-build`。`tools/release_manifest.ps1` 校验文件清单，`tools/zip_release.ps1 -ReleaseId <版本号>` 生成 ZIP。复制或解压后使用完整程序文件夹，保留 `_internal`。
 
 `releases/`、`artifacts/`、`output/`、`user_data/`、虚拟环境和个人设置不进 Git。第三方资料、独立子项目、外部组织的部署与验收资料不属于本公开仓库。公开版本只保留已获得授权的通用画布代码，其他集成材料继续在本地维护。
 

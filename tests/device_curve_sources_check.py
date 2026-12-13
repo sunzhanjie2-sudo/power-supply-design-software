@@ -19,6 +19,13 @@ from mos_gate_charge_curve_check import profile
 from loss_model import compute_design
 
 
+class HiddenDialog(tk.Toplevel):
+    """Preserve Tk's type checks in wheel routing while hiding the test dialog."""
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.withdraw()
+
+
 def complete():
     p = spec()
     p.update(mos_miller_mode='curve', mos_miller_curve=demo(), mos_charge_mode='curve',
@@ -130,7 +137,11 @@ class SourceUI(unittest.TestCase):
                 yield from buttons(child)
 
         self.assertEqual(list(a._param_sections)[:3],['spec','curves','stage'])
-        self.assertFalse(list(buttons(a._param_sections['curves'])))
+        # The selector now owns the level and navigation actions. Editing curve
+        # points and unbinding must still live in the device-specific dialogs.
+        actions = {str(item.cget('text')) for item in buttons(a._param_sections['curves'])}
+        self.assertTrue({'配置等级', '原厂模型库', '切换模型', '器件资料', '曲线数据…'} <= actions)
+        self.assertFalse(any('解绑' in label or '替换' in label for label in actions))
         device_buttons = {item.cget('text'): item for item in buttons(a._param_sections['device'])}
         self.assertIn('整流与续流曲线数据…',device_buttons)
         device_buttons['Q1 曲线数据…'].invoke()
@@ -195,9 +206,7 @@ class SourceUI(unittest.TestCase):
         a=self.app; a._diode_curves={'D1':curve('仅复用所选')}; a._set_curve_override('D1','curve')
         a._curve_tree.selection_set('D1')
         original=tk.Toplevel
-        def hidden(*args,**kwargs):
-            dialog=original(*args,**kwargs); dialog.withdraw(); return dialog
-        with patch('device_curve_ui.tk.Toplevel',side_effect=hidden):
+        with patch('device_curve_ui.tk.Toplevel',HiddenDialog):
             a._reuse_diode_curve(a._selected_curve_row())
         dialog=next(w for w in self.root.winfo_children() if isinstance(w,original))
         checks=[w for w in dialog.winfo_children() if isinstance(w,ttk.Checkbutton)]
@@ -212,10 +221,7 @@ class SourceUI(unittest.TestCase):
     def test_preview_and_curve_hub_folding_release_content(self):
         a=self.app; a._diode_curves={'D1':curve('预览校核')}; a._set_curve_override('D1','curve')
         a._curve_tree.selection_set('D1')
-        original=tk.Toplevel
-        def hidden(*args,**kwargs):
-            dialog=original(*args,**kwargs); dialog.withdraw(); return dialog
-        with patch('device_curve_ui.tk.Toplevel',side_effect=hidden): a._preview_selected_curve(a._selected_curve_row())
+        with patch('device_curve_ui.tk.Toplevel',HiddenDialog): a._preview_selected_curve(a._selected_curve_row())
         dialog=a._device_curve_preview; self.assertIsNotNone(dialog)
         dialog.destroy(); self.assertIsNone(a._device_curve_preview)
         frame=a._param_sections['curves']; a._folded_sections.discard(frame); a._filter_params(); self.root.update_idletasks()

@@ -11,6 +11,22 @@ def internal_port(parameters, index):
     return index == 2 and uses_auxiliary(parameters)
 
 
+def auxiliary_export(meta):
+    """Identify the actual bias network in an exported QR circuit."""
+    supply = (meta.get('qr') or {}).get('vcc_supply') or {}
+    return supply.get('mode') == 'auxiliary' or (meta.get('settings') or {}).get('qr_vcc_mode') == 1
+
+
+def rectifier_probes(index, probe=None, *, auxiliary=False):
+    """Return (K, A) voltage traces. A series VCC resistor separates K and cap2."""
+    probe = probe or {}
+    cathode = probe.get('positive') or f'cap{index}'
+    if index == 2 and auxiliary:
+        cathode = 'vcc_rect'
+    anode = probe.get('negative') or f'rect{index}'
+    return f'v({cathode})', f'v({anode})'
+
+
 def steady_current(vcc, vin_bus, frequency, gate_charge, settings):
     """Positive rectifier demand, with startup feed and clamp accounted for."""
     startup = max(0., (vin_bus - vcc - .7) / settings['qr_vcc_start_r'])

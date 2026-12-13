@@ -410,9 +410,9 @@ class GUIIntegrationChecks(unittest.TestCase):
         with patch('loss_model.compute_design', side_effect=ValueError('new invalid design')):
             app.request_update()
             self.pump_until(lambda: not app._calculation_worker.busy and
-                            app.status_var.get().startswith('Error:'))
+                            'new invalid design' in app.status_var.get())
+        self.assertIn('计算失败', app.status_var.get())
         self.assertFalse(app._snapshot_valid)
-        self.assertIn('new invalid design', app.status_var.get())
         self.assertTrue(all('未计算' in var.get() for var in app.margin_info.values()))
 
     def test_efficiency_curve_does_not_block_the_gui_and_stale_curve_is_rejected(self):
@@ -450,6 +450,54 @@ class GUIIntegrationChecks(unittest.TestCase):
             app._snapshot_valid = False
             app._refresh_components()
         self.assertEqual(editor.tree.set('Q1', 'status'), '待重新计算')
+
+    def test_rejected_component_or_output_leaves_the_previous_editor_live(self):
+        app = self.app
+        app.load_isolated_example('40W_CCM_3OUT_FLYBACK.json')
+        self.pump_until(lambda: app._snapshot_valid)
+        previous = app._config_dict()
+        geometry_source = app._geometry_source
+        for bad in (dict(input_capacitors=[]), dict(outputs=[dict(V_out=30, P_out=-1)])):
+            with self.subTest(field=next(iter(bad))):
+                with self.assertRaises(ValueError):
+                    app._apply_config(dict(topology='FLYBACK', V_in_min=12, **bad))
+                self.assertFalse(app._building)
+                self.assertEqual(app._config_dict(), previous)
+                self.assertEqual(app._geometry_source, geometry_source)
+        app.set_param('V_in_min', 21.)
+        self.pump_until(lambda: app._snapshot_valid and app._last['p']['V_in'] == 21.)
+
+    def test_hidden_acceptance_waits_until_viewed_and_failed_page_can_retry(self):
+        app = self.app
+        with patch.object(app.acceptance_panel, 'refresh', wraps=app.acceptance_panel.refresh) as refresh:
+            self.assertTrue(app.update_all())
+            refresh.assert_not_called()
+            app.nb.select(app.tab_review)
+            app._refresh_visible_tab()
+            self.assertIsNotNone(app.acceptance_panel.snapshot)
+            self.assertTrue(refresh.called)
+            app.acceptance_panel.open_evidence('Vinmin')
+            try:
+                self.assertIsNotNone(app.acceptance_panel.evidence_window)
+                app.nb.select(app.tab_topology)
+                refresh.reset_mock()
+                changed_vin = app.get_param('V_in_min') * .95
+                app.set_param('V_in_min', changed_vin)
+                self.assertTrue(app.update_all(), app.status_var.get())
+                refresh.assert_called_once()
+                self.assertAlmostEqual(app._last['p']['V_in_min'], changed_vin)
+            finally:
+                app.acceptance_panel.close_evidence()
+        app.nb.select(app.tab_topology)
+        index = app.nb.index(app.tab_topology)
+        app._rendered_tabs.discard(index)
+        with patch.object(app, '_update_topology', side_effect=RuntimeError('临时绘图错误')):
+            app._refresh_visible_tab()
+        self.assertNotIn(index, app._rendered_tabs)
+        with patch.object(app, '_update_topology', wraps=app._update_topology) as draw:
+            app._refresh_visible_tab()
+            draw.assert_called_once()
+        self.assertIn(index, app._rendered_tabs)
 
     def test_cancel_while_waiting_for_layout_never_starts_numerical_work(self):
         app = self.app

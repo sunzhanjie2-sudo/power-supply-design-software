@@ -110,50 +110,56 @@
       "Q1": {
         "manufacturer": "Infineon",
         "model": "IPP65R190CFD7",
-        "conditions": "190 mΩ 最大（25 °C、Vgs 10 V），Qg 典型 23 nC；启动尖峰按 SOA 复核。",
+        "conditions": "示例设计预算 · 单颗 RMS 4 A，需按实板散热和结温复核。190 mΩ 最大（25 °C、Vgs 10 V），Qg 典型 23 nC；启动尖峰按 SOA 复核。",
         "note": "https://www.infineon.com/assets/row/public/documents/24/49/infineon-ipp65r190cfd7-datasheet-en.pdf",
         "voltage_V": 650,
-        "package": "TO-220"
+        "package": "TO-220",
+        "current_rms_A": 4.0
       },
       "Q2": {
         "manufacturer": "Infineon",
         "model": "IPP65R190CFD7",
-        "conditions": "190 mΩ 最大（25 °C、Vgs 10 V），Qg 典型 23 nC；启动尖峰按 SOA 复核。",
+        "conditions": "示例设计预算 · 单颗 RMS 4 A，需按实板散热和结温复核。190 mΩ 最大（25 °C、Vgs 10 V），Qg 典型 23 nC；启动尖峰按 SOA 复核。",
         "note": "https://www.infineon.com/assets/row/public/documents/24/49/infineon-ipp65r190cfd7-datasheet-en.pdf",
         "voltage_V": 650,
-        "package": "TO-220"
+        "package": "TO-220",
+        "current_rms_A": 4.0
       },
       "D1": {
         "manufacturer": "STMicroelectronics",
         "model": "STPST10H100",
-        "conditions": "VRRM 100 V、IF(AV) 10 A；0.405 V + 16 mΩ 为软件典型拟合；启动按脉宽与热阻复核。",
+        "conditions": "示例设计预算 · 单颗正向平均 6 A，需按实板散热和结温复核。VRRM 100 V、IF(AV) 10 A；0.405 V + 16 mΩ 为软件典型拟合；启动按脉宽与热阻复核。",
         "note": "https://www.st.com/resource/en/datasheet/stpst10h100.pdf",
         "voltage_V": 100,
-        "package": "TO-220AC"
+        "package": "TO-220AC",
+        "current_avg_A": 6.0
       },
       "D2": {
         "manufacturer": "STMicroelectronics",
         "model": "STPST10H100",
-        "conditions": "VRRM 100 V、IF(AV) 10 A；0.405 V + 16 mΩ 为软件典型拟合；启动按脉宽与热阻复核。",
+        "conditions": "示例设计预算 · 单颗正向平均 6 A，需按实板散热和结温复核。VRRM 100 V、IF(AV) 10 A；0.405 V + 16 mΩ 为软件典型拟合；启动按脉宽与热阻复核。",
         "note": "https://www.st.com/resource/en/datasheet/stpst10h100.pdf",
         "voltage_V": 100,
-        "package": "TO-220AC"
+        "package": "TO-220AC",
+        "current_avg_A": 6.0
       },
       "D3": {
         "manufacturer": "STMicroelectronics",
         "model": "STPST10H100",
-        "conditions": "VRRM 100 V、IF(AV) 10 A；0.405 V + 16 mΩ 为软件典型拟合；启动按脉宽与热阻复核。",
+        "conditions": "示例设计预算 · 单颗正向平均 6 A，需按实板散热和结温复核。VRRM 100 V、IF(AV) 10 A；0.405 V + 16 mΩ 为软件典型拟合；启动按脉宽与热阻复核。",
         "note": "https://www.st.com/resource/en/datasheet/stpst10h100.pdf",
         "voltage_V": 100,
-        "package": "TO-220AC"
+        "package": "TO-220AC",
+        "current_avg_A": 6.0
       },
       "D4": {
         "manufacturer": "STMicroelectronics",
         "model": "STPST10H100",
-        "conditions": "VRRM 100 V、IF(AV) 10 A；0.405 V + 16 mΩ 为软件典型拟合；启动按脉宽与热阻复核。",
+        "conditions": "示例设计预算 · 单颗正向平均 6 A，需按实板散热和结温复核。VRRM 100 V、IF(AV) 10 A；0.405 V + 16 mΩ 为软件典型拟合；启动按脉宽与热阻复核。",
         "note": "https://www.st.com/resource/en/datasheet/stpst10h100.pdf",
         "voltage_V": 100,
-        "package": "TO-220AC"
+        "package": "TO-220AC",
+        "current_avg_A": 6.0
       },
       "C_R": {
         "manufacturer": "KEMET",
@@ -503,5 +509,14 @@
       ]
     }
   },
-  "llc_lr_leakage_H": 0.0
+  "llc_lr_leakage_H": 0.0,
+  "external_limits": {
+    "outputs": {
+      "1": {
+        "voltage_min": 45.6,
+        "voltage_max": 50.4,
+        "transient_pp": 4.8
+      }
+    }
+  }
 }

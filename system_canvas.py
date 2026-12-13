@@ -171,7 +171,7 @@ def draw_network(ui):
         line((x+290,y+12),(x+283,y+19),color=label_ink,hit=delete)
 
         title_face = font(17, True)[1]
-        name = _fits(node['name'], title_face, 168*z, lines=2 if z >= .62 else 1)
+        name = _fits(node['name'], title_face, 158*z, lines=2 if z >= .62 else 1)
         for row, label in enumerate(name):
             text(x+16, y+(45 if len(name) == 1 else 36+18*row), label, 17, title_ink, bold=True)
 

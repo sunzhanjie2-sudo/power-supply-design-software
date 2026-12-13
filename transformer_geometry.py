@@ -247,6 +247,14 @@ def resolve_geometry(cases,snapshot_id,input_hash,design_id,profile=None,*,cance
         design_targets=dict(primary_self_inductance_H=target_inductance(p),
             coupling_enabled=bool(coupling.get('enabled')),coupling_order=power_ids if matrix_k else [],
             coupling_k=matrix_k,provenance='calculator_input_not_extracted')))
+    magnetic = case['result']['mag'].get('llc_magnetic') or {}
+    if magnetic.get('integrated'):
+        g['design_targets'].update(primary_self_inductance_H=magnetic['lp_H'],
+                                   coupling_enabled=True,coupling_order=power_ids,
+                                   coupling_k=[[1.,magnetic['k']],[magnetic['k'],1.]])
+        if zones:=assessment.get('compartments'):
+            thickness=zones['right'][0]-zones['left'][1]
+            g['assumptions'].append(f'双槽骨架轴向隔板 {thickness*1e3:.3g} mm。两槽各自逐匝导出，隔板按非磁性介质，占用窗口空间。跨槽引线形状按实际绕线图核对。')
     if tr.get('gap_design'):
         g['design_targets']['air_gap']=json_value(tr['gap_design'])
     g['source']['geometry_sha256']=_geometry_hash(g)

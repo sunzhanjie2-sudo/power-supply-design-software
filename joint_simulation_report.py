@@ -208,6 +208,7 @@ def _joint_review(record, design_spec, bundle, evidence, snapshot_issue):
         from spice_comparison_report import simulation_summary
         simulation = simulation_summary(evidence)
         findings.extend(simulation.get('findings') or [])
+        findings.extend((f'待补 · {name}', issue) for name,issue in simulation.get('pending', ()))
     summary = (acceptance or {}).get('summary') or {}
     state = summary.get('state', 'undefined')
     workflow = '联合流程需复核' if workflow_incomplete else '联合流程已完成'
@@ -363,7 +364,7 @@ def _build_joint_document(record, *, design_run=None, spice_result=None, archive
     if review_rows:
         table(doc, ['流程与仿真复核', '本次观察与要求'], review_rows[:4], [2.3, 4.8])
         if len(review_rows) > 4:
-            paragraph(doc, f'其余 {len(review_rows) - 4} 项见对应章节。', True)
+            paragraph(doc, f'另有 {len(review_rows) - 4} 项，见第 2 章复核清单。', True)
         if simulation.get('comparison_tolerance_pct') is not None and simulation.get('findings'):
             paragraph(doc, f"计算与仿真偏差复核线 {_number(simulation['comparison_tolerance_pct'])}%。", True)
     if simulation.get('state') == 'pass':
@@ -394,6 +395,8 @@ def _build_joint_document(record, *, design_run=None, spice_result=None, archive
     ] or [('联合流程', '待补阶段记录', '—', '—')], [1.55, 1.05, .85, 3.65])
     for error in unique_errors:
         paragraph(doc, error, True)
+    if native_acceptance and len(review_rows) > 4:
+        table(doc, ['复核清单（续）', '本次观察与要求'], review_rows[4:], [2.3, 4.8])
     if record.get('resumed_field'):
         paragraph(doc, '场解耗时为本次校验与衔接时间。', True)
     chapters['field'] = len(doc.element.body)-1

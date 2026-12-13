@@ -374,14 +374,48 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
         for button in run_buttons:button.configure(state='disabled')
         cancel_button.configure(state='normal');latest=['准备输入'];status.set('运行中 · '+latest[0])
         started=time.monotonic()
+        demo = None
+        if compare or stress_bench:
+            from report_demo_ui import begin_demo
+            name = getattr(task_owner, 'power_supply_name', None) or p['topology']
+            title = '双脉冲应力复核' if stress_bench else '仿真与设计计算对比报告'
+            demo = begin_demo(parent, 'circuit', f'{name} · {title}', origin=owner, cancel=cancellation.set)
+
+        def simulation_progress(done, total, label):
+            latest[0] = f'{done}/{total} {label}'
+            if demo:
+                demo.post('spice', label, count=(done, total))
+
+        def writing_report(message, evidence=None):
+            latest[0] = message
+            if evidence is not None:
+                from report_demo_data import spice_readout
+                cases = evidence['cases']
+                good = sum(bool(case.get('complete', case.get('status') == '完成')) for case in cases)
+                state = 'complete' if cases and good == len(cases) else 'partial' if good else 'failed'
+                demo.post('spice', f'已收集 {good} / {len(cases)} 个有效瞬态工况。', state=state,
+                          trace=spice_readout(evidence))
+            demo.post('report', message)
+
         executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='spice-operation')
         def operation():
             if not (compare or stress_bench):return export_project(path,p)
             from design_engine.service import calculate_parameters
             from spice_runtime import compare_design
+            progress = None
+            if demo:
+                demo.post('calculation', '正在计算输入端点及器件工作点。')
+                progress = lambda done, total, label: demo.post('calculation',
+                    f'{label} 已取得计算记录。', count=(done, total))
             run=calculate_parameters(p,analysis='endpoints',include_loop=False,include_cross_regulation=False,
-                                     include_efficiency=not stress_bench, cancelled=cancellation.is_set)
-            options=dict(cancelled=cancellation.is_set,progress=lambda d,t,label:latest.__setitem__(0,f'{d}/{t} '+label))
+                                     include_efficiency=not stress_bench, cancelled=cancellation.is_set, progress=progress)
+            options=dict(cancelled=cancellation.is_set,progress=simulation_progress)
+            if demo:
+                metrics, trace, failed = run.report_preview()
+                state = 'complete' if not failed else 'partial' if metrics else 'failed'
+                demo.post('calculation', '工作点计算完成。' if not failed else f'{failed} 个工作点计算失败。',
+                          state=state, trace=trace, metrics=metrics)
+                demo.post('spice', '正在准备网表与 LTspice 试验。')
             if settings_context is not None:
                 options['executable']=path_to_spice
             if stress_bench:
@@ -393,8 +427,13 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
                 folder = Path(path) / ('QR-开关应力-' + datetime.now().strftime('%Y%m%d-%H%M%S') + '-' + uuid4().hex[:6])
                 result = run_stress_bench(run, folder, **options)
                 workbook = folder / '双脉冲开关应力对比.xlsx'
+                if demo:
+                    demo.post('spice', '已读取双脉冲数据。', state='complete' if result.get('complete') else 'partial')
+                    demo.post('report', '正在写入双脉冲开关应力对照表。')
                 write_switching_stress_bench(workbook, result)
                 return dict(result, report_path=str(workbook))
+            if demo:
+                options['report_progress'] = writing_report
             result = compare_design(run,path,**options)
             if tasks and result.get('report_path'):
                 from acceptance_evidence_io import load_evidence
@@ -404,7 +443,8 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
                 except (OSError, ValueError) as exc:
                     result['binding_note'] = '验收证据待导入 · ' + str(exc)
             return result
-        future=executor.submit(operation)
+        from solver_presentation import with_presentation
+        future=executor.submit(with_presentation, demo, operation)
         panel_job[0]=future
         executor.shutdown(wait=False)
         def poll():
@@ -415,7 +455,10 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
                 if parent.winfo_exists():parent.after(150,poll)
                 return
             panel_job[0]=None
-            if not window.winfo_exists():return
+            if not window.winfo_exists():
+                if demo:
+                    demo.finish('cancelled' if cancellation.is_set() else 'failed', '仿真设置窗口已关闭。')
+                return
             for button in run_buttons:button.configure(state='normal')
             cancel_button.configure(state='disabled')
             try:
@@ -424,9 +467,12 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
                     title = '双脉冲应力复核已完成' if result.get('complete') else '双脉冲应力复核部分完成'
                     status.set(title+' · '+result['report_path'])
                     show = messagebox.showinfo if result.get('complete') else messagebox.showwarning
+                    if demo:
+                        demo.post('report', '双脉冲报告已保存。', state='complete')
+                        demo.finish('complete' if result.get('complete') else 'partial', title, result['report_path'])
                     if tasks:
                         tasks.finish(task, '已完成' if result.get('complete') else '部分完成', title, result['report_path'])
-                    else:
+                    elif demo is None:
                         show(title, '结果范围为预充电、外部门极驱动下的局部换流。\n\n'+result['report_path'], parent=window)
                 elif compare:
                     level,title,message=comparison_feedback(result)
@@ -434,6 +480,14 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
                     from pathlib import Path
                     names = [result[k] for k in ('report_path','xlsx_path') if result.get(k)]
                     saved = ('\n'.join(Path(name).name for name in names)+'\n'+str(Path(path).parent)) if names else str(path)
+                    if demo:
+                        state = 'failed' if not result['successful'] else 'partial' if result['incomplete'] else 'complete'
+                        if result['incomplete'] and result['successful']:
+                            demo.post('spice', '有仿真项目待复核，完整判定见报告。', state='partial')
+                        demo.post('report', '对比报告已保存。', state='complete')
+                        if Path(path).suffix.lower() == '.xlsx':
+                            names.reverse()
+                        demo.finish(state, title+'。', *names)
                     if tasks:
                         state = '失败' if not result['successful'] else '部分完成' if result['incomplete'] else '已完成'
                         note = result.get('binding_note', '')
@@ -444,7 +498,7 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
                                 linked = False
                             note = '电路证据已关联到本单元的工程验收。' if linked else '保留本次运行版本的报告，当前单元参数已变或已关闭。'
                         tasks.finish(task, state, message+saved+'\n'+note, result.get('report_path') or path)
-                    else:
+                    elif demo is None:
                         (messagebox.showwarning if level=='warning' else messagebox.showinfo)(title,message+saved,parent=window)
                 else:
                     status.set('工程已导出 · '+str(path))
@@ -457,15 +511,19 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
             except Exception as exc:
                 if cancellation.is_set():
                     status.set('已取消 · '+(str(exc) or '请查看运行记录。'))
+                    if demo:
+                        demo.finish('cancelled', status.get())
                     if tasks:
                         tasks.finish(task, '已取消', status.get())
-                    else:
+                    elif demo is None:
                         messagebox.showinfo('已取消',str(exc) or '本次操作已取消。',parent=window)
                 else:
                     status.set('失败 · '+(str(exc) or type(exc).__name__))
+                    if demo:
+                        demo.finish('failed', status.get())
                     if tasks:
                         tasks.finish(task, '失败', status.get())
-                    else:
+                    elif demo is None:
                         messagebox.showerror('仿真与导出',str(exc) or type(exc).__name__,parent=window)
         parent.after(150,poll)
     export_button=ttk.Button(bar,text='导出 ASC 工程…',command=lambda:start(False),style='Controller.TButton');export_button.pack(side='left',padx=4)

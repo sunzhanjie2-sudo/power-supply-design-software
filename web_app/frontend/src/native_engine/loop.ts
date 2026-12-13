@@ -11,8 +11,9 @@ import {
   frequencySystem,
   stepResponse,
 } from "./state_space";
-import { controllerSystem, nominalSystem } from "./nominal_system";
+import { controllerSystem, nominalSystem, referredCapacitance } from "./nominal_system";
 import { designPSR, psrCompensation } from "./psr";
+import { sampledPsrPlant } from "./psr_loop";
 import {
   type C,
   type Matrix,
@@ -84,15 +85,7 @@ function nominalPlant(p: Spec, op: Spec): Gain {
             ? u / (v + u)
             : u / (op.topology === "ACF-FORWARD" ? v / n : v),
     dp = 1 - d,
-    c = op.outputs?.length
-      ? op.outputs.reduce(
-          (s: number, r: Spec) =>
-            s + bank(r).reduce((s, x) => s + x.C, 0) * (r.V_out / o.V_out) ** 2,
-          0,
-        )
-      : q.output_capacitors != null
-        ? bank(q).reduce((s, x) => s + x.C, 0)
-        : q.C_out,
+    c = referredCapacitance(p, op),
     fi = q.Rs * q.A_sense;
   return (frequency) => {
     const s: C = [0, 2 * Math.PI * frequency],
@@ -546,11 +539,17 @@ export function loopResponse(p: Spec, op: Spec, loadOutput = 1): Spec {
     n = op.outputs?.length || 1;
   if (loadOutput < 1 || loadOutput > n) throw Error("负载扰动编号超出输出范围");
   const freq = f.map((v) => frequencySystem(closed, v));
+  const physical = g.gain.ports;
+  const portRef = physical ? f.map(hz => {
+    const ports = frequencySystem(physical, hz), gc = compensator(p,hz);
+    const common = cdiv(gc,plus(num(1),cmul(gc,g.gain(hz))));
+    return ports.map((row,i)=>cmul(row[0],cmul(common,num(2/g.metadata.outputs[i].voltage))));
+  }) : null;
   for (let i = 0; i < n; i++) {
     const ratio = actual
         ? g.metadata.outputs[fb].voltage / g.metadata.outputs[i].voltage
         : 1,
-      ref = freq.map((v) => v[actual ? i : 0][0].map((x) => x * ratio) as C),
+      ref = portRef ? portRef.map(v=>v[i]) : freq.map((v) => v[actual ? i : 0][0].map((x) => x * ratio) as C),
       ld = actual ? freq.map((v) => v[i][loadOutput]) : null;
     const phase = (a: C[]) => {
       let prev = 0,
@@ -574,7 +573,7 @@ export function loopResponse(p: Spec, op: Spec, loadOutput = 1): Spec {
   const poles = eigenvalues(closed.A),
     stable = poles.every((v) => v[0] < 0),
     dominant = Math.max(...poles.map((v) => v[0]));
-  const transient = stable
+  const transient = stable && !physical
     ? stepResponse(
         closed,
         0,
@@ -595,10 +594,10 @@ export function loopResponse(p: Spec, op: Spec, loadOutput = 1): Spec {
     closed_loop_poles: poles,
     reference_step: transient,
     notes: [
-      "只闭合主反馈路，各路共用同一闭环分母；负载响应为局部小信号。",
+      physical ? "环路闭合在辅助绕组 FB。各路端口的参考响应使用同一闭环分母。" : "只闭合主反馈路，各路共用同一闭环分母；负载响应为局部小信号。",
       ...(actual
         ? []
-        : ["标称理想匝比模型没有独立负载动态，未生成虚假负载响应。"]),
+        : [physical ? "物理端口的负载阶跃需开关瞬态验证。" : "标称理想匝比模型没有独立负载动态，未生成虚假负载响应。"]),
       ...(!stable ? ["闭环极点不稳定，未生成看似收敛的阶跃曲线。"] : []),
     ],
   };
@@ -607,9 +606,12 @@ export function plant(p: Spec, op: Spec) {
   if (p.feedback_mode === "PSR-MP6005") {
     if (op.regulation_region !== "PWM")
       throw Error("MP6005 轻载 PFM：不提供 PWM/SSR Bode 裕度");
-    const base = nominalPlant(p, op),
-      d = op.psr;
+    const d = op.psr;
     if (!d) throw Error("PSR 物理网络未计算");
+    if (p.K < 1 && p.Kc > 1 && (op.outputs || []).every((rail:Spec)=>rail.P_out>0))
+      return sampledPsrPlant(p,op,d);
+    if (p.psr_sample_fraction) throw Error("指定采样位置需要有限漏感、有效钳位和各路正负载");
+    const base = nominalPlant(p, op);
     const gain: Gain = (f: number) => {
       const s: C = [0, 2 * Math.PI * f],
         delay = cdiv(
@@ -622,8 +624,9 @@ export function plant(p: Spec, op: Spec) {
     return {
       gain,
       metadata: {
-        kind: "mp6005-psr-pwm",
-        assumptions: d.note,
+        kind: "mp6005-ideal-ratio",
+        margin_review_reason: "标称匝比模型只供补偿初选，辅助绕组的采样动态待复核。",
+        assumptions: "当前使用刚性匝比与半周期延迟的标称近似，辅助绕组采样动态待复核。",
         esr_included: false,
       },
     };
@@ -796,7 +799,7 @@ export function tune(p: Spec, op: Spec, fc: number, pm: number, type = "auto") {
       psrCompensation({ KP: kp, fz1: fz, fp1: fp, comp_type: kind }),
     );
     Object.assign(candidate, updates);
-    candidateOp.psr = designPSR(candidate, candidateOp);
+    candidateOp.psr = designPSR(candidate, candidateOp, {Np:op.psr.Np, Ns:op.psr.Ns});
     delete updates.KP;
     delete updates.fz1;
     delete updates.fp1;
@@ -808,6 +811,13 @@ export function tune(p: Spec, op: Spec, fc: number, pm: number, type = "auto") {
       achieved.closed_loop_stable === true &&
       achieved.min_pm !== null &&
       achieved.min_pm >= pm - 1;
+  const notes: string[] = [];
+  if (source.metadata.margin_review_reason) notes.push(source.metadata.margin_review_reason);
+  if (fp < fz) {
+    notes.push("本工作点要求相位滞后，极点低于零点；物理补偿电路须另核对可实现性。");
+  } else if (!feasible) {
+    notes.push("候选未通过所需相位提升、全部穿越裕度或闭环极点检查，未提出写回参数。");
+  }
   return {
     spec_updates: feasible ? updates : {},
     KP: kp,
@@ -828,13 +838,6 @@ export function tune(p: Spec, op: Spec, fc: number, pm: number, type = "auto") {
     },
     fc,
     pm,
-    notes:
-      fp < fz
-        ? ["本工作点要求相位滞后，极点低于零点；物理补偿电路须另核对可实现性。"]
-        : feasible
-          ? []
-          : [
-              "候选未通过所需相位提升、全部穿越裕度或闭环极点检查，未提出写回参数。",
-            ],
+    notes,
   };
 }

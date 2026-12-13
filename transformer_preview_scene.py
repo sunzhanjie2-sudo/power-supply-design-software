@@ -174,8 +174,11 @@ def _route_series_winding(winding, profile, declarations, leads_by_node, notes):
     used_leads = set()
     for source, target, node in zip(path, path[1:], nodes):
         adjacent = abs(target['layer_index'] - source['layer_index']) == 1
-        kind = 'adjacent' if adjacent else 'pin_return'
+        across = source.get('zone') != target.get('zone')
+        kind = 'chamber_bridge' if across else 'adjacent' if adjacent else 'pin_return'
         target['axial_start'] = 'upper' if adjacent and source['axial_start'] == 'lower' else 'lower'
+        if across:
+            target['axial_start'] = 'lower' if target['zone']=='right' else 'upper'
         crossover = dict(from_section=source['id'], to_section=target['id'], kind=kind, node=node)
         lead = leads_by_node.get(node)
         if lead:
@@ -243,6 +246,10 @@ def build_scene(core_name, windings, winding_config, *, profile=None, title=None
                   # when they belong to its intermediate node.
                   leads=[dict(node=x['node'], path_xyz_mm=[[_mm(v) for v in p] for p in x['path_xyz_m']])
                          for x in profile.get('leads', [])])
+    if zones := assessment.get('compartments'):
+        result['divider'] = dict(lower_mm=_mm(zones['left'][1]), upper_mm=_mm(zones['right'][0]),
+                                 height_mm=_mm(config['window_height']))
+        notes.append('轴向隔板按设计的槽宽与厚度绘制。原边跨槽接线按隔板外缘示意，实际过线槽和引出线以骨架绕线图为准。')
     render_windings = assessment['configured'] and not too_large and placement['route_type']
     if render_windings:
         layers = {entry['section_id']: entry for entry in assessment['physical_layers']}
@@ -273,6 +280,8 @@ def build_scene(core_name, windings, winding_config, *, profile=None, title=None
                         direction_assumed=declaration.get('status') != 'confirmed' or not declaration.get('direction'),
                         insulation_before_mm=_mm(layer['insulation_before']),
                         turn_count=int(layer['turns']), turns=[])
+                    if 'zone' in layer:
+                        grouped[sid]['zone']=layer['zone']
                     winding['sections'].append(grouped[sid])
                 grouped[sid]['turns'].append(dict(id=record['id'],
                     center_mm=[_mm(record['x'] + record['width'] / 2), _mm(record['y'] + record['height'] / 2)],

@@ -1,9 +1,12 @@
 #requires -Version 5.1
 [CmdletBinding()]
-param([string]$ReleaseId='20261023')
+param([ValidatePattern('^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$')][string]$ReleaseId)
 $ErrorActionPreference='Stop'
-if ($ReleaseId -notmatch '^[a-zA-Z0-9_-]+$') { throw 'Invalid release ID.' }
 $projectRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+if (-not $ReleaseId) {
+    $ReleaseId = & (Join-Path $projectRoot '.venv-web/Scripts/python.exe') (Join-Path $projectRoot 'app_release.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot read release version from CHANGELOG.md.' }
+}
 $versionFolder=Join-Path $projectRoot ('releases/Windows-x64/'+$ReleaseId)
 $zipFolder=Join-Path $versionFolder 'packages'
 Add-Type -AssemblyName System.IO.Compression.FileSystem

@@ -5,6 +5,7 @@ import { solveNonisolated } from "./nonisolated";
 import { inductorHardware } from "./inductor_selection";
 import {
   type Spec,
+  VERSION,
   normalize,
   clone,
   reference,
@@ -34,7 +35,7 @@ import { compensation } from "./compensation";
 import { solveForward } from "./acf";
 import { reviewCatalog } from "./checks";
 import migrationSources from "./migration-sources.json";
-export const VERSION = "0.2.0-native-ts";
+export { VERSION };
 
 function magnetic(p: Spec, op: Spec): Spec {
   if (!isolated(p)) {
@@ -215,6 +216,11 @@ export function design(raw: Spec, withLoop = true) {
   const psr = designPSR(p, op, mag.transformer);
   if (psr) {
     op.psr = psr;
+    op.psr_windings = {
+      Np: mag.transformer.Np,
+      R_dc_p: p._fixed_transformer?.R_dc_p ?? mag.transformer.R_dc_p,
+      windings: mag.transformer.windings.map((w: Spec) => ({Ns:w.Ns, R_dc:w.R_dc})),
+    };
     const tr = mag.transformer,
       ia = psr.Vaux / (psr.RfbH + psr.RfbL),
       current = (ia * op.I_d_rms) / Math.max(op.I_out, 1e-30),
@@ -343,7 +349,7 @@ export function componentEvaluation(p: Spec, res: Spec) {
     )
       throw Error("自定义降额因数无效");
   for (const [ref, item] of Object.entries(items) as [string, Spec][])
-    for (const key of ["voltage_V", "ripple_A", "power_W"])
+    for (const key of ["voltage_V", "ripple_A", "power_W", "current_rms_A", "current_avg_A", "current_peak_A", "reverse_test_V"])
       if (
         item[key] != null &&
         item[key] !== "" &&
@@ -433,7 +439,7 @@ export function componentEvaluation(p: Spec, res: Spec) {
       add(
         "voltage",
         "diode_voltage",
-        blocking || row.special === "snubber"
+        blocking ? (item.reverse_test_V ?? null) : row.special === "snubber"
           ? null
           : row.ref === "D2" || row.ref.startsWith("D_F")
             ? (rail?.op.V_free_max ?? res.op.V_free_max)
@@ -441,7 +447,7 @@ export function componentEvaluation(p: Spec, res: Spec) {
         "voltage_V",
         "V",
         blocking
-          ? "补测外部反接和回灌反压。"
+          ? (item.reverse_test_V ? "按指定外部回灌反压核对。" : "补测外部反接和回灌反压。")
           : row.special === "snubber" ? "钳位二极管反压待核。"
           : (edges.has(row.ref) ? "含局部换流峰值" :
              op.acf_solution ? "周期模型峰值" : "未考虑寄生尖峰") + "，样机复测。",
@@ -528,6 +534,8 @@ export function componentEvaluation(p: Spec, res: Spec) {
       ...row,
       ...item,
       checks,
+      credibility: ["connector", "block", "load"].includes(row.kind) || row.ref === "N_A" ? null :
+        { label: "待核对", basis: "纯浏览器计算", reason: "请在桌面版核验模型的来源与工程绑定。" },
       quantity: row.kind === "block" || row.ref === "N_A" ? 0 : 1,
       state: checks.some((r) => r.state === "review")
         ? "review"

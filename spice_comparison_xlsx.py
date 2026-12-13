@@ -12,7 +12,7 @@ from spice_black_box import PHASE_MARGIN_RULE, fra_phase_margin, phase_margin_co
 from spice_box_figures import (draw_excitation_ramps, draw_line_load, draw_load_step, draw_startup_currents,
                                input_source_comparison, overlay_startup, startup_current_channels,
                                white_sections, white_startup_sections)
-from spice_comparison_report import (_case_label, _component_subject,
+from spice_comparison_report import (_case_label, _component_subject, _case_state, _flag, coverage_table,
                                      _full_band_q1_current, simulation_summary)
 from xlsx_report_writer import save_workbook
 
@@ -99,17 +99,6 @@ def _cross_plot(fig, cross):
     _finish(a,'时间 / ms')
 
 
-def _case_state(case):
-    if not case.get('complete'):
-        return '未完成'
-    if case.get('fault_test'):
-        return '保护试验'
-    stable = (case.get('periodicity') or {}).get('stable',case.get('nominal_comparable'))
-    if stable is True and case.get('nominal_comparable') is not False:
-        return '通过'
-    return '待复核' if stable is not None else '证据不足'
-
-
 def _summary(evidence):
     summary = simulation_summary(evidence)
     cot = evidence.get('cot')
@@ -153,16 +142,6 @@ def _summary(evidence):
     return summary
 
 
-def _flag(enabled, result, key='complete', *, applicable=True):
-    if not applicable:
-        return '不适用'
-    if not enabled:
-        return '未启用'
-    if result and result.get(key):
-        return '完成'
-    return '待复核' if result else '未取得'
-
-
 def _overview(sheet, evidence, summary, destinations):
     cases = evidence.get('cases') or ()
     settings = evidence.get('settings') or {}
@@ -201,19 +180,9 @@ def _overview(sheet, evidence, summary, destinations):
         r = band(sheet,r,'仍待补的证据')
         r = table(sheet,r,('项目','说明'),summary['pending'],spans=(3,5))
     r = band(sheet,r,'试验覆盖')
-    coverage = []
-    plan = evidence.get('plan') or {}
-    for case in nominal:
-        startup = case.get('white_box_startup') or {}
-        cross = case.get('cross') or {}
-        coverage.append((case_name(case),_flag(True,startup,'complete_window'),_case_state(case),
-            _flag(True,case.get('load_transient')),
-            _flag(settings.get('fra_enabled'),case.get('loop'),'available'),
-            _flag(settings.get('cross_enabled'),cross,applicable=(
-                not plan.get('cross_skip_reason') and cross.get('supported',True)
-                and evidence.get('topology') not in ('BUCK','BOOST')))))
-    r = table(sheet,r,('工况','开机波形','满载稳态','双向阶跃','开关 FRA','交叉调整率'),
-              coverage,spans=(2,1,1,1,1,2))
+    headers, coverage = coverage_table(evidence, summary['single_label_voltage'])
+    r = table(sheet,r,headers,coverage,spans=(2,1,1,1,1,2))
+    r = note(sheet,r,'“完成”表示已取得记录。稳态、器件和端口分别判定。')
     r = note(sheet,r,'线载联合试验 '+_flag(settings.get('line_load_enabled'),evidence.get('line_load_stability'))
              +'。保护试验记录另见「工况与依据」。')
     if summary['comparison_tolerance_pct'] is not None:

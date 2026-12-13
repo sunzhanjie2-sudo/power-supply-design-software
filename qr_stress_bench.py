@@ -10,6 +10,7 @@ from scipy.signal import find_peaks
 
 from calculation_scheduler import CalculationCancelled
 from engineering_acceptance import input_fingerprint
+from qr_bias import auxiliary_export, rectifier_probes
 from qr_stress_evidence import _edges, comparison_row, observe_edge
 from spice_boundary import endpoint_cases
 from spice_export import project_files
@@ -98,6 +99,10 @@ def _fixture(files, case, *, free_ring=False, valley_time_s=None):
     signals = ['V(drain)','V(sense)','V(gate)','V(clamp)','V(vin_bus)','I(LP)']
     for i in range(1,len(outputs)+1):
         signals.extend((f'V(cap{i})',f'V(rect{i})',f'I(LS{i})'))
+        cathode, anode = rectifier_probes(i, probes.get(f'D_O{i}'), auxiliary=auxiliary_export(meta))
+        for terminal in (cathode, anode):
+            if terminal not in (f'v(cap{i})', f'v(rect{i})'):
+                signals.append(terminal)
         trace = (meta.get('current_observation',{}).get('outputs',{}).get(f'OUT{i}',{}).get('rectifier_terminal'))
         if trace:signals.append(trace)
     qtrace = meta.get('current_observation',{}).get('mos_terminal')
@@ -201,7 +206,8 @@ def _result_rows(raw, case, setup, probes, meta, *, valley_aligned=False):
     definitions = [('Q1','mos_turnoff','v(drain)','v(sense)','i(lp)',off,q_limit,
                     setup['plateau_windows_s']['Q1'])]
     for i in range(1,len(case['result'].get('outputs') or [None])+1):
-        definitions.append((f'D_O{i}','diode_reverse',f'v(cap{i})',f'v(rect{i})',f'i(ls{i})',on,
+        cathode, anode = rectifier_probes(i, probes.get(f'D_O{i}'), auxiliary=auxiliary_export(meta))
+        definitions.append((f'D_O{i}','diode_reverse',cathode,anode,f'i(ls{i})',on,
                             min(setup['end_s'],on+1e-6),setup['plateau_windows_s']['rectifier']))
     rows = []
     for ref,event,pos,neg,current,edge,end,platform in definitions:
@@ -214,6 +220,7 @@ def _result_rows(raw, case, setup, probes, meta, *, valley_aligned=False):
             tolerance=meta['settings']['comparison_tolerance_pct'],vendor_model=meta.get('vendor_models',{}).get(ref),
             limit_V=probe.get('voltage_limit'),rating_V=probe.get('voltage_rating'),event_count=int(bool(observed)),
             require_plateau=event!='diode_reverse')
+        row.update(positive=pos,negative=neg)
         if event=='diode_reverse' and not valley_aligned:
             row['comparison'].update(status='固定时序观察，谷底对照待确认',scope=_SCHEDULED_SCOPE)
         else:

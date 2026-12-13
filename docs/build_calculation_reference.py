@@ -10,9 +10,18 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from docx_layout import new_document, paragraph, table, figure, figure_pair, equation, section
 from app_resources import resource_path
 from docs.calculation_reference_layout import add_symbols, finish_book, prepare_book
+from docs.coupling_cross_teaching import IMAGE_PREFIX, insert_lesson as insert_coupling_lesson
+from docs.psr_small_signal_lesson import PSR_PREFIX, insert_psr_lesson
 from docs.spice_accuracy_reference import accuracy_figure, insert_spice_accuracy_reference
 from docs.update_calculation_control_reference import DIAGRAM_NAME_PREFIX, add_control_reference
 from docs.update_llc_reference import insert_llc_reference
+
+PSR_PWM_PARAGRAPHS = (
+    '先看取样节点。基准路用于选择反馈分压与标称输出，芯片实际读取辅助绕组。计算逐段求出各绕组电流斜率，按互感和绕组极性相加，得到采样瞬间的辅助电压。副路电容与 ESR 改变充放电及整流换流，因而也会改变返回 FB 的幅值和相位。',
+    '以原边开通为周期零点。MP6005 手册第 16 页给出关断后 300 ns 消隐。软件按开关验证网表取 3.5% 周期为采样窗宽，关窗时读取辅助电压。全窗须在消隐和钳位换流结束后，且至少一路副边持续提供退磁通路。自动保持点通常位于有效区间的 90% 处，也可按波形输入关窗时刻占周期的百分比。',
+    '在各路电荷平衡、绕组电流周期重复且 FB 达到 2 V 的工作点，分别微扰电流、电容电压和占空比。按 CS 增益 11 消去占空比，各颗电容保留独立的 C、ESR。辅助电压经分压、采样保持与物理 COMP 形成总环路。Rreg 的补偿电流冻结在工作点，保持采用半周期延迟的一阶近似。PFM 另行核算。',
+    '三路算例在 30 V 输入、28 / 8 / 4 W 时，计算为 1.080 kHz、83.39°，两档注入仿真为 1.083 / 1.084 kHz、83.19° / 81.74°。另两套电路的十个工况尚缺可重复的整环交越。断续导通时保留波特图和裕度估算用于补偿初选，工程验收需同工况稳态扫频。PFM 单列。',
+)
 
 
 def build(source,output):
@@ -24,7 +33,7 @@ def build(source,output):
     images=[]
     worked_figures={}
     for shape in old.inline_shapes:
-        if (shape._inline.docPr.get('name', '').startswith(DIAGRAM_NAME_PREFIX)
+        if (shape._inline.docPr.get('name', '').startswith((DIAGRAM_NAME_PREFIX, IMAGE_PREFIX, PSR_PREFIX))
                 or shape._inline.docPr.get('descr','').startswith(('图 22-', '图 23-'))):
             continue
         rid=shape._inline.xpath('.//a:blip')[0].get('{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed')
@@ -109,7 +118,7 @@ def build(source,output):
     P('该式描述一段线性斜坡在全开关周期内的均方贡献。Dx 是该段持续时间 / 周期；多个不重叠段的均方值相加后开方。不要将不同段的 RMS 直接相加。')
 
     chapter('1.3  预设效率与最终效率')
-    P('规格区的预设效率 eta_guess 用于构造工作点，以 0<η₀≤1 的比例值计算。默认值 0.93 即 93%。效率页的 target_eta 用于优化及评审。旧配置缺少 eta_guess 时使用默认值。')
+    P('规格区的预设效率 eta_guess 用于构造工作点，以 0<η₀≤1 的比例值计算。默认值 0.93 即 93%。效率页的 target_eta 用于优化与设计参考，效率不参与验收。旧配置缺少 eta_guess 时使用默认值。')
     E('Pin,est = ','Po','η₀')
     E('Ploss,budget=Po(1/η₀−1)；Iin,est=Pin,est/Vin')
     E('U=Vo/η₀；Req=U/Io=R/η₀；Io=Po/Vo')
@@ -1024,10 +1033,11 @@ def build(source,output):
         ('C_z，C_p','与 Rcomp 串联的 Ccomp、直接并联到地的 Cpole','F'),
         ('fz，fp','有限零点和有限极点的频率','Hz'),
         ('KP','在积分段乘以 1/s 的增益系数','s⁻¹'),
-        ('H_FB','基准路电容端电压到 FB 引脚电压的等效小信号比例','V/V'),
+        ('H_FB','理想匝比下由基准路折算到 FB 的静态比例','V/V'),
     )
     P('COMP 为 Rcomp 与 Ccomp 串联，再与 Cpole 并联到地；gm 取典型 0.59mA/V。含积分极点、一个有限零点和一个有限极点。整定仅写回 PSR 专用 Rcomp/Ccomp/Cpole，不覆盖 SSR 网络。')
-    P('PWM 小信号按通用 PCM 对象、CS 增益 11、辅助分压 H_FB 及半周期延迟的一阶 Padé 近似构造。多路电容按刚性匝比折算；内部斜坡、动态补偿及采样保持未精确建模，裕度仅供候选补偿初选，须用厂商模型或样机 FRA 验证。PFM 清空旧曲线与裕度。')
+    for explanation in PSR_PWM_PARAGRAPHS:
+        P(explanation)
     E('P_ctrl ≈ Vin·0.8mA + V_aux²/(R_FB,H + R_FB,L)')
     symbols(
         ('P_ctrl','芯片静态消耗和反馈分压网络的估算总功耗','W'),
@@ -1096,6 +1106,8 @@ def build(source,output):
     insert_spice_accuracy_reference(d, matched_accuracy_plot)
     Path(output).parent.mkdir(parents=True,exist_ok=True)
     finish_book(d)
+    insert_coupling_lesson(d, 'reference')
+    insert_psr_lesson(d)
     d.save(output)
     print(f'Saved {output}; tables={len(d.tables)}; images={len(d.inline_shapes)}; native equations={len(d.element.xpath(".//m:oMath"))}')
 

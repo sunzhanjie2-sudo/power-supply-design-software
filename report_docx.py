@@ -35,6 +35,7 @@ PARAMS = {
     'inductor_rated_current':('成品电感额定 RMS 电流','A'),
     'inductor_saturation_current':('成品电感饱和电流','A'),
     'inductor_extra_loss':('成品电感当前工况附加损耗估算','W'),
+    'inductor_thermal_resistance':('成品电感等效热阻','K/W'),
     'V_in':('输入电压','V'),'V_out':('输出电压','V'),'P_out':('输出功率','W'),
     'f_sw':('开关频率 / QR 频率上限','Hz'),'L':('电感 / 反激励磁电感','H'),
     'C_out':('主输出电容','F'),'Rc':('主输出电容 ESR','Ω'),'ESL':('主输出电容 ESL','H'),
@@ -60,7 +61,7 @@ PARAMS = {
     'Ns':('副边匝数（0=自动）',''),'d_wire_p':('原边单股线径（0=自动）','m'),
     'd_wire_s':('副边单股线径（0=自动）','m'),'n_strand_p':('原边单根线股数',''),
     'n_strand_s':('副边单根线股数',''),'parallel_wires_p':('原边线圈并绕数',''),
-    'parallel_wires_s':('副边线圈并绕数',''),'target_eta':('模型效率目标比例',''),
+    'parallel_wires_s':('副边线圈并绕数',''),'target_eta':('效率参考值',''),
     'Lm_forward':('正激励磁电感','H'),'C_clamp':('有源钳位电容','F'),
     'forward_dead_time':('设定死区','s'),'forward_d_max':('正激占空比上限',''),
     'Rds_aux':('钳位 MOSFET 导通电阻','Ω'),'Qg_aux':('钳位 MOSFET 栅电荷','C'),
@@ -423,7 +424,7 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
         ('纹波目标',value(p['ripple_target']*p['V_out'],'V'),'输出低频峰峰值目标'),
         ('环路整定目标',value(p.get('fc_target'),'Hz')+' / '+value(p.get('pm_target'),'°'),'用于自动整定'),
         ('相位裕度验收线',f'> {MIN_PHASE_MARGIN_DEG:g}°','按全部穿越的最小相位裕度及原始精度判定'),
-        ('效率目标',f"{p['target_eta']*100:.1f}%",'仅比较已建模损耗口径'),
+        ('效率参考',f"{p['target_eta']*100:.1f}%",'仅作损耗分析，不参与验收'),
         ('预设设计效率',f"{op['eta_guess']*100:.2f}%",'仅用于功耗预算，占空比由实际导通压降求解' if cot else
          '工作点与波形的设计假设；不被最终效率覆盖'),
     ],[1.65,2.25,3.2])
@@ -729,7 +730,7 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
                 ('实际 RMS 电流',value(dev['I_rms'],'A'),'厂家 RMS 额定值',rating('inductor_rated_current')),
                 ('实际峰值电流',value(dev['I_pk'],'A'),'厂家饱和电流 Isat',rating('inductor_saturation_current')),
                 ('直流铜损 Irms²×DCR',value(dev['P_cu'],'W'),'用户附加损耗估算',value(dev['P_extra'],'W')),
-                ('已计入电感损耗',value(dev['P_total'],'W'),'磁密 / 绕制 / 温升','未评估')], [1.9,1.65,1.9,1.65])
+                ('已计入电感损耗',value(dev['P_total'],'W'),'估算温升',value(dev['dT'],'K') if dev.get('dT') is not None else '未评估')], [1.9,1.65,1.9,1.65])
             equation(doc,'PL=ILrms^2·Rdc+Pextra')
             paragraph(doc,dev['note'],True)
             figure(doc,_bars(['直流铜损','用户附加损耗'],[dev['P_cu'],dev['P_extra']],
@@ -825,6 +826,15 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
             ],[4.6,2.5])
             equation(doc,'T(s) = Gvf(s)·','Kp + Ki/s','Vset')
             paragraph(doc,f'Gvf 为每相频率指令到防反管前电容端电压的传递函数（V/Hz），Vset 为该处电压设定值（V）。比例增益 Kp 与积分增益 Ki 使用{gain_source}，输入为以 Vset 归一化的误差。s 为拉普拉斯变量（s⁻¹）。')
+    elif res.get('psr'):
+        psr = res['psr']
+        table(doc,['MP6005 二型补偿','当前工况的值'],[
+            ('COMP 串联 Rcomp / Ccomp',value(psr['Rcomp'],'Ω')+' / '+value(psr['Ccomp'],'F')),
+            ('COMP 并联 Cpole',value(psr['Cpole'],'F')),
+            ('误差放大器跨导 gm',value(psr['gm'],'S')),
+            ('积分系数 KP',value(psr['KP'],'s⁻¹')),
+            ('零点 fz / 极点 fp',value(psr['fz'],'Hz')+' / '+value(psr['fp'],'Hz')),
+        ])
     else:
         kind=resolve_controller_type(p.get('controller_type','auto'),p['control_mode'])
         paragraph(doc,'二型：原点积分极点 + 一个有限零点 + 一个有限极点；三型：原点积分极点 + 两个有限零点 + 两个有限极点。名称中的原点极点不在频率输入框中另占一行。')
@@ -837,7 +847,8 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
     if loop:
         if loop.get('model') and not cot:
             model = loop['model']
-            paragraph(doc,f"唯一主反馈路：OUT{model['feedback_output']}。"+model['assumptions'],True)
+            port = '标称分压基准' if res.get('psr') else '主反馈路'
+            paragraph(doc,f"{port} OUT{model['feedback_output']}。"+model['assumptions'],True)
             from loop_report import add_capacitor_bank_snapshot
             add_capacitor_bank_snapshot(doc,model)
             if model.get('experimental'):
@@ -867,10 +878,12 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
         else:
             figure(doc,_chart((7.1,4.2),bode),('图 6-1  COT 公共电压外环 Bode 图（模型有效频带）' if cot else
                                               '图 6-1  当前参数 Bode 图；绿色线为所选下降穿越频率'))
-        pm = loop.get('min_pm')
+        from loop_acceptance import phase_margin_for_acceptance, phase_margin_review_reason
+        pm = phase_margin_for_acceptance(loop)
         table(doc,['最低相位裕度 / °','验收门槛 / °','裕量 / °','结论'],[(
-            value(pm),f'> {MIN_PHASE_MARGIN_DEG:g}',value(pm-MIN_PHASE_MARGIN_DEG) if pm is not None else '—',
-            '待补' if pm is None else ('满足' if pm>MIN_PHASE_MARGIN_DEG else '超限'))])
+            value(loop.get('min_pm')),f'> {MIN_PHASE_MARGIN_DEG:g}',value(pm-MIN_PHASE_MARGIN_DEG) if pm is not None else '—',
+            '初选参考，采样待复核' if phase_margin_review_reason(loop) else
+            ('待补' if pm is None else ('满足' if pm>MIN_PHASE_MARGIN_DEG else '超限')))])
         step = loop.get('load_step') or {}
         if step.get('available'):
             from loop_charts import draw_feedback_load_step
@@ -891,10 +904,14 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
         if multi:
             equation(doc,'T(s) = Gc(s)·Gb(s)')
             equation(doc,'Hj(s) = ','Gj(s)·Gc(s)','1 + T(s)')
-            paragraph(doc,'Gb 是主反馈路对象，Gj 是第 j 路对象。所有输出使用同一个闭环分母，不为每一路分别标注 PM。参考响应图按各路直流电压归一化为相对变化率；负载输入的正方向为增大下拉电流。')
+            if res.get('psr'):
+                paragraph(doc,'Gb 为从控制量到辅助绕组采样 FB 的传递函数，Gj 为从同一控制量到第 j 路物理端口电压的传递函数。各路共用闭环分母，图中按各自直流电压归一化参考响应。')
+            else:
+                paragraph(doc,'Gb 是主反馈路对象，Gj 是第 j 路对象。所有输出使用同一个闭环分母。参考响应图按各路直流电压归一化为相对变化率。负载输入的正方向为增大下拉电流。')
             from loop_charts import draw_multi_output_response
             selected = int(multi['feedback_output'])
             figure(doc,_chart((7.1,4.5),lambda fig: draw_multi_output_response(fig.subplots(2,2),loop,selected)),
+                   '图 6-2  各路输出对参考扰动的闭环响应' if multi['load'] is None else
                    '图 6-2  输出参考响应与主反馈路负载扰动（低频小信号）')
             if multi['dc_load'] is not None:
                 equation(doc,'Zjk(s) = Gjk(s) - ','Gj(s)·Gc(s)·Gbk(s)','1 + T(s)')
@@ -999,7 +1016,7 @@ def export_design_docx(path,p,op,wf,res,models=None,loop_error=None,corners=None
             except Exception as exc:
                 etas.append(np.nan); modes.append('无效'); curve_errors.append(f'{frac*100:.0f}%：{exc}')
     def efficiency(fig):
-        ax=fig.subplots(); ax.plot(fractions*100,etas,marker='o',ms=3); ax.axhline(p['target_eta']*100,color=COLORS[1],ls='--',label='模型目标'); ax.legend()
+        ax=fig.subplots(); ax.plot(fractions*100,etas,marker='o',ms=3); ax.axhline(p['target_eta']*100,color=COLORS[1],ls='--',label='效率参考'); ax.legend()
         ax.set(xlabel='相对本报告输出功率 / %',ylabel='模型效率 / %',
                title='同一套固定磁件下重新求解各负载点' if fixed_hardware else '每个负载点重新求解工作点与磁件'); ax.grid(alpha=.2)
     figure(doc,_chart((7.1,2.5),efficiency),('图 8-2  '+case_label+' 输入下的效率曲线；预设不变，无效点留空') if case_label else '图 8-2  标称输入下的效率曲线；预设不变，无效点留空')

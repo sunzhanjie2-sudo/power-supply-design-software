@@ -5,4 +5,4 @@ Electrical formula implementations remain in their existing modules.
 """
 
 CONTRACT_VERSION = 'power-design.snapshot.v1'
-MODEL_VERSION = 'power-model-2026-11-17-geometry-winding-length'
+MODEL_VERSION = 'power-model-2026-12-06-llc-integrated-magnetics'

@@ -10,14 +10,16 @@
   <nav aria-label="教程导航"><a href="index.html">操作教程目录</a></nav>
   <main><h1>14  导出设计与系统报告</h1>
 <p>单元设计报告说明硬件、计算结果与工程判断。整机报告包同时保留供电架构、各单元报告和输入配置，便于从整机预算追溯到具体器件。</p>
-<p class='entry'>电源单元 → 导出报告 → 设计报告 · Word / Excel / Markdown，或回画布选择“生成系统报告包”</p>
+<p class='entry'>电源单元 → 导出报告；电源树 → 文件 → 报告演示模式</p>
 <h2>操作步骤</h2><ol>
 <li><strong>确认本次工程与评审内容</strong> 保存当前单元或画布版本。检查拓扑、共同硬件、输入边界以及工程验收证据。查看单元参数时可切换端点，导出按报告的工况范围生成。</li>
-<li><strong>选择单元报告格式</strong> 在右上角选择“设计报告 · Word / Excel / Markdown”。等待两端点准备完成，在保存对话框选格式和文件路径。Word 适合完整评审，Excel 适合按模块交换数据，Markdown 适合快速浏览摘要。</li>
-<li><strong>导出整机交付包</strong> 回到画布，按需核对系统是否要运行交叉调整率计算，然后“生成系统报告包”，保存 ZIP。查看底栏进度和完成的单元数。</li>
+<li><strong>选择单元报告格式</strong> 在右上角选择“设计报告 · Word / Excel / HTML / Markdown”，指定保存位置。Word 用于评审，Excel 用于核对数据，HTML 用于离线阅读，Markdown 用于引用摘要。</li>
+<li><strong>录制计算和仿真</strong> 勾选“导出报告 → 报告演示模式 · 双窗口”，再导出。设计计算逐项显示本次工况的数值。选联合报告时，ElmerGUI 展示磁芯半剖和绕组网格，旁边显示实际求解过程。矩阵回填和复算后，LTspice 接续显示电路波形，最后显示报告写入。</li>
+<li><strong>导出整机交付包</strong> 回到画布，按需核对系统是否要运行交叉调整率计算，然后“导出系统报告”，保存 ZIP。查看底栏进度和完成的单元数。</li>
 <li><strong>核查交付缺口</strong> 先读结论，再查应力、磁件、环路、补偿和验收。整机 ZIP 先读 00 总览和 manifest.json，再按单元号找 Word、Excel 与配置。仿真证据按对应工程另行归档。</li>
 </ol>
 <figure><a href="screens/report.jpg" target="_blank" aria-label="查看原图 电源单元报告导出入口"><img src="screens/report.jpg" alt="电源单元报告导出入口"></a><figcaption>图 14-1　电源单元报告导出入口</figcaption><p>在右上角“导出报告”中区分设计报告、LTspice 对比与联合报告。系统报告包从画布顶部单独生成。</p></figure>
+<figure><a href="screens/workbench-report.jpg" target="_blank" aria-label="查看原图 三路反激的评审结论与超限表"><img src="screens/workbench-report.jpg" alt="三路反激的评审结论与超限表"></a><figcaption>图 14-2　三路反激的评审结论与超限表</figcaption><p>图中为三路 CCM 反激旧方案，T1 在 30 V 下估算温升约 50 K，超过 40 K。新版已调整磁件和滤波，打开验收表核对两端的温升与纹波。</p></figure>
 <h2>输入字段</h2><div class="table"><table><caption>表 14-1　主要字段与使用位置</caption><thead><tr>
 <th scope="col">字段或选项</th>
 <th scope="col">单位或取值</th>
@@ -25,9 +27,11 @@
 </tr></thead><tbody>
 <tr><th scope="row">Word 工程报告</th><td>.docx</td><td>先列工程判断，再附共同硬件、拓扑、工况对比、图表、假设与追溯。相同输入和结果可合并显示。</td></tr>
 <tr><th scope="row">Excel 模块对照报告</th><td>.xlsx</td><td>以功率级、损耗、磁件、环路和验收等工作表组织，双端点保持固定对照顺序。</td></tr>
+<tr><th scope="row">HTML 离线报告</th><td>.html</td><td>先点结论里的超限指标，定位到证据。按器件、输出路或输入工况筛选，在图中核对峰值与时间。点击插图可放大。打印会展开明细并显示全部指标，结束后恢复筛选。</td></tr>
 <tr><th scope="row">Markdown 摘要</th><td>.md</td><td>便于查看单元计算的文字摘要或在版本记录中引用。</td></tr>
 <tr><th scope="row">系统报告包</th><td>.zip</td><td>含总览、预算、架构图、保存的系统与单元配置、各单元报告和生成状态清单。</td></tr>
-<tr><th scope="row">电路对比与联合报告</th><td>Word、ZIP / 运行目录</td><td>两类入口分别组织 LTspice 对比，或这一硬件的场解、矩阵回填、计算和电路仿真。</td></tr>
+<tr><th scope="row">电路对比报告</th><td>Word / Excel</td><td>对照试验覆盖表检查开机、满载稳态、双向阶跃、环路和交叉调整率。再从黑盒和白盒章节分别查端口指标与器件应力。</td></tr>
+<tr><th scope="row">联合报告</th><td>Word / Excel / HTML</td><td>先按流程找到缺项，再核对场解矩阵、实际回填值、设计快照和电路证据。网页中的“有记录”只表示取得了这一项证据。</td></tr>
 </tbody></table></div><h2>结果核对</h2>
 <p>报告关注同一配置和测量节点下的结果。先读关键结论和待复核项，再按 Vinmin、Vinmax 匹配模块表及波形。</p>
 <p>ZIP 的 manifest.json 逐单元记录完成、部分工况未完成或失败。需要补齐时回到相应单元检查输入并重导。</p>

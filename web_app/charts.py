@@ -84,16 +84,17 @@ def render(run, path, case_id, kind, output=1):
                 bars=ax.barh(labels,values,color='#2676b9');ax.invert_yaxis();ax.bar_label(bars,fmt='%.3g W',padding=4);ax.set(title=title,xlabel='W');ax.set_xlim(0,max(values+[.01])*1.3)
         elif kind in ('magnetics','magnetic_flux') and (result['mag'].get('inductor') or {}).get('design_enabled') is False:
             ind = result['mag']['inductor']
+            thermal = '温升待补 DCR、附加损耗和热阻' if ind.get('dT') is None else f"单颗估算温升 {ind['dT']:.1f} K"
             ax = fig.subplots()
             if kind == 'magnetics':
                 bars=ax.bar(['直流铜损','用户附加损耗'],[ind['P_cu'],ind['P_extra']],color=['#2676b9','#4aa996'])
                 ax.bar_label(bars,fmt='%.3g W',padding=5)
                 ax.set(title='外购成品电感 · 已计入的损耗',ylabel='W')
-                ax.text(.5,-.13,'未提供的附加损耗不代表为零；温升未评估',transform=ax.transAxes,ha='center')
+                ax.text(.5,-.13,thermal,transform=ax.transAxes,ha='center')
             else:
                 ax.set_axis_off()
                 ax.text(.5,.55,'外购成品电感 · 不设计磁芯与绕组',transform=ax.transAxes,ha='center',fontsize=14)
-                ax.text(.5,.4,'L 仍参与工作点、波形与环路；磁密 / 温升未评估',transform=ax.transAxes,ha='center')
+                ax.text(.5,.4,thermal,transform=ax.transAxes,ha='center')
         elif kind in ('losses','magnetics'):
             if kind == 'losses':
                 names, values = [], []
@@ -123,9 +124,13 @@ def render(run, path, case_id, kind, output=1):
         elif kind == 'magnetic_flux':
             ax=fig.subplots();md=result['mag'];tr=md.get('transformer') or {};ind=md.get('inductor') or {}
             if tr.get('ok'):
-                current=wf['i_mag'] if op['topology']=='ACF-FORWARD' else wf['i_p']
-                inductance=op['Lm_forward'] if op['topology']=='ACF-FORWARD' else op['L']
-                ax.plot(wf['t']*1e6,inductance*np.asarray(current)/(tr['Np']*tr['Ae'])*1e3,label='T1 磁通')
+                if op.get('llc'):
+                    from llc_magnetic_model import core_linkage
+                    linkage=core_linkage(op['llc']['magnetic'],np.asarray(wf['i_p']),np.asarray(wf['i_mag']))
+                else:
+                    forward=op['topology']=='ACF-FORWARD'
+                    linkage=(op['Lm_forward'] if forward else op['L'])*np.asarray(wf['i_mag'] if forward else wf['i_p'])
+                ax.plot(wf['t']*1e6,linkage/(tr['Np']*tr['Ae'])*1e3,label='T1 磁通')
             if md.get('inductors'):
                 for index, device in enumerate(md['inductors']):
                     if not device.get('ok'):
@@ -135,7 +140,9 @@ def render(run, path, case_id, kind, output=1):
                     ax.plot(branch_wf['t']*1e6, branch['op']['L']*np.asarray(branch_wf['iL'])/(device['N']*device['Ae'])*1e3,
                         label=f'L_O{index+1} 磁通')
             elif ind.get('ok'):
-                ax.plot(wf['t']*1e6,op['L']*np.asarray(wf['iL'])/(ind['N']*ind['Ae'])*1e3,label='输出电感磁通')
+                inductance=ind['L'] if op.get('llc') else op['L']
+                ax.plot(wf['t']*1e6,inductance*np.asarray(wf['iL'])/(ind['N']*ind['Ae'])*1e3,
+                        label='谐振电感磁通' if op.get('llc') else '输出电感磁通')
             from magnetic_plot import show_flux_range
             show_flux_range(ax,[line.get_ydata() for line in ax.lines],p['Bsat']*1e3)
             ax.set(title='磁通密度与饱和界限（沿用桌面波形关系）',xlabel='时间 / µs',ylabel='B / mT');ax.legend();ax.grid(alpha=.3)
@@ -147,15 +154,15 @@ def render(run, path, case_id, kind, output=1):
                 axes[0].plot(t*1e6,signals['v_sw'],label='Q1 Vds');axes[0].plot(t*1e6,signals['v_clamp'],label='钳位电容电压')
                 axes[1].plot(t*1e6,signals['i_mag'],label='励磁电流');axes[1].plot(t*1e6,signals['i_aux'],label='辅助 MOS 电流')
             elif op['topology'] in ('FLYBACK','QR-FLYBACK'):
-                from flyback_clamp import rcd_components,clamp_current
-                rcd=rcd_components(op,p);voltage=np.full_like(t,rcd['V_clamp'])
-                if rcd['C_snub']>0 and np.isfinite(rcd['R_snub']):
-                    freq=np.fft.rfftfreq(len(t),float(t[1]-t[0]));z=rcd['R_snub']/(1+2j*np.pi*freq*rcd['R_snub']*rcd['C_snub']);z[0]=0
-                    voltage+=np.fft.irfft(np.fft.rfft(clamp_current(t,op))*z,len(t))
+                from flyback_clamp import rcd_components,rcd_capacitor_voltage
+                rcd=rcd_components(op,p)
+                voltage=rcd_capacitor_voltage(t,op,rcd)
                 axes[0].plot(t*1e6,voltage,label='钳位电容 RC 小纹波');axes[0].axhline(rcd['V_clamp'],color='#c75353',ls='--',label='钳位基准')
                 axes[1].plot(t*1e6,wf['v_sw'],label='Q1 Vds');axes[1].axhline(op['clamp']['V_plateau'],ls=':',label='反射平台');axes[1].axhline(op['clamp']['V_ceiling'],ls='--',label='Kc 应力上限')
             else:raise ValueError('当前拓扑无钳位模块')
-            for ax,title,unit in zip(axes,('钳位电压','复位电流 / MOS 电压'),('V','A' if op['topology']=='ACF-FORWARD' else 'V')):
+            active_clamp = op['topology']=='ACF-FORWARD'
+            titles = ('钳位电压','复位电流') if active_clamp else ('钳位电容电压','Q1 漏源电压')
+            for ax,title,unit in zip(axes,titles,('V','A' if active_clamp else 'V')):
                 ax.set(title=title,xlabel='时间 / µs',ylabel=unit);ax.legend();ax.grid(alpha=.3)
         elif kind == 'winding':
             from winding_layout import transformer_windings, assess_winding_window, draw_winding_cross_section
@@ -188,7 +195,7 @@ def render(run, path, case_id, kind, output=1):
                 raise ValueError('当前快照未准备效率扫描')
             ax=fig.subplots(); ax.plot(np.asarray(curve['fracs'])*100,np.asarray(curve['etas'])*100,'o-',color='#2676b9')
             ax.set(xlabel='负载比例 / %',ylabel='模型效率 / %',title=f"{case_id} · 同一套固定磁件下的模型效率")
-            ax.axhline(p['target_eta']*100,ls='--',color='#d19b42',label='目标'); ax.legend()
+            ax.axhline(p['target_eta']*100,ls='--',color='#d19b42',label='效率参考'); ax.legend()
         from matplotlib.text import Text
         for item in fig.findobj(Text):
             if item.get_text():item.set_fontsize(max(item.get_fontsize(),12))

@@ -27,6 +27,18 @@ def spec(topo='BUCK'):
 
 
 class PurchasedInductorChecks(unittest.TestCase):
+    def test_temperature_needs_all_terms_and_changes_acceptance(self):
+        p = dict(copy.deepcopy(DEFAULT_PARAMS), **spec(), V_in=24., inductor_thermal_resistance=30.)
+        result = compute_design(p)
+        expected = (result['op']['I_L_rms']**2*.035+.12)*30
+        self.assertAlmostEqual(result['mag']['inductor']['dT'], expected)
+        for key in ('inductor_dcr','inductor_thermal_resistance','inductor_extra_loss'):
+            self.assertIsNone(compute_design(dict(p, **{key:0.}))['mag']['inductor']['dT'])
+        for limit,state in ((expected+1,'pass'),(expected-1,'review')):
+            check=next(c for c in check_catalog(dict(p,temp_rise_limit=limit),result)
+                       if c['id']=='inductor_thermal')
+            self.assertEqual(check['state'],state)
+
     def test_three_topologies_keep_electrical_calculation_without_core(self):
         for topo in ('BUCK','BOOST','BUCK-BOOST'):
             p=dict(copy.deepcopy(DEFAULT_PARAMS),**spec(topo),V_in=24.)

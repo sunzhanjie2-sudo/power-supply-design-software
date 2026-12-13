@@ -35,6 +35,7 @@ class WindingUI:
         self._winding_assessment=None
         self._geometry_profile=None
         self._winding_preview_core_reference=None
+        self._llc_winding_structure=None
         self._winding_selected=tk.StringVar(value='P')
         self._winding_selected.trace_add('write',self._select_winding_details)
         self._winding_binding_details=False
@@ -61,6 +62,8 @@ class WindingUI:
                 raise ValueError(caption+' 请填写有限非负数值（mm）') from None
         values.update(order=list(self._winding_order),overrides={},layer_plan=[],
                       turn_positions=copy.deepcopy(self._winding_positions))
+        if self._llc_winding_structure and self._topo_key()=='LLC':
+            values['llc_winding']=copy.deepcopy(self._llc_winding_structure)
         if self._geometry_profile is not None:
             values['model_3d']=self._geometry_profile
         if self._winding_preview_core_reference is not None:
@@ -89,11 +92,14 @@ class WindingUI:
                 if entry.get('winding_style'):
                     row['winding_style']=entry['winding_style']
                 if 'section_id' in entry: row['section_id']=entry['section_id']
+                if 'zone' in entry and 'llc_winding' in values: row['zone']=entry['zone']
                 values['layer_plan'].append(row)
         return dict(winding_config=validate_winding_config(values))
 
     def _load_winding_config(self,cfg):
-        candidate=validate_winding_config(cfg.get('winding_config'))
+        self._set_winding_config(validate_winding_config(cfg.get('winding_config')))
+
+    def _set_winding_config(self, candidate):
         self._winding_loading=True
         try:
             for key,_caption,scale in GEOMETRY_FIELDS:
@@ -102,6 +108,7 @@ class WindingUI:
             self._winding_order=list(candidate['order'])
             self._geometry_profile=candidate.get('model_3d')
             self._winding_preview_core_reference=candidate.get('preview_core_reference')
+            self._llc_winding_structure=candidate.get('llc_winding')
             self._winding_positions=copy.deepcopy(candidate.get('turn_positions',{}))
             self._winding_position_history=[]
             self._winding_layer_plan=[dict(entry,turns=str(entry['turns'])) for entry in candidate.get('layer_plan',[])]
@@ -325,7 +332,8 @@ class WindingUI:
         tree.delete(*tree.get_children())
         for index,entry in enumerate(self._winding_layer_plan):
             style=next((label for label,value in LAYER_STYLE_CHOICES.items() if value==entry.get('winding_style')),'跟随该绕组')
-            tree.insert('', 'end',iid=str(index),values=(index+1,entry['winding_id'],entry['turns'],style,'待评估','—'))
+            where={'left':' · 左槽','right':' · 右槽'}.get(entry.get('zone'),'')
+            tree.insert('', 'end',iid=str(index),values=(index+1,entry['winding_id']+where,entry['turns'],style,'待评估','—'))
         if self._winding_layer_plan:
             selected=min(max(0,selected or 0),len(self._winding_layer_plan)-1)
             tree.selection_set(str(selected));tree.see(str(selected))
@@ -414,7 +422,10 @@ class WindingUI:
         if key not in {row['id'] for row in rows}:key=rows[0]['id']
         position=index+1 if index is not None else len(self._winding_layer_plan)
         from uuid import uuid4
-        self._winding_layer_plan.insert(position,dict(winding_id=key,turns='1',section_id='SEC_'+uuid4().hex))
+        row=dict(winding_id=key,turns='1',section_id='SEC_'+uuid4().hex)
+        if (self._llc_winding_structure or {}).get('style') in ('split','partial'):
+            row['zone']=self._winding_layer_plan[index]['zone'] if index is not None else 'left' if key=='P' else 'right'
+        self._winding_layer_plan.insert(position,row)
         identify_layers(self._winding_layer_plan)
         self._render_winding_plan(position);self._schedule_winding_redraw()
 

@@ -34,6 +34,15 @@ export function controllerSystem(p: Spec): System {
         ),
   );
 }
+export function referredCapacitance(p: Spec, op: Spec): number {
+  const q = op.aggregate_params || p;
+  if (!op.outputs?.length)
+    return q.output_capacitors != null ? bank(q).reduce((sum, c) => sum + c.C, 0) : q.C_out;
+  return op.outputs.reduce((sum: number, rail: Spec, i: number) => {
+    const turnsRatio = q.N / op.output_ops[i].N;
+    return sum + turnsRatio ** 2 * bank(rail).reduce((total, c) => total + c.C, 0);
+  }, 0);
+}
 export function nominalSystem(p: Spec, op: Spec): System {
   const q = op.aggregate_params || p,
     o = op.aggregate_op || op,
@@ -45,15 +54,7 @@ export function nominalSystem(p: Spec, op: Spec): System {
     n = q.N,
     eta = o.eta_guess,
     fi = q.Rs * q.A_sense,
-    c = op.outputs?.length
-      ? op.outputs.reduce(
-          (s: number, r: Spec) =>
-            s + bank(r).reduce((a, x) => a + x.C, 0) * (r.V_out / o.V_out) ** 2,
-          0,
-        )
-      : q.output_capacitors != null
-        ? bank(q).reduce((s, x) => s + x.C, 0)
-        : q.C_out,
+    c = referredCapacitance(p, op),
     d =
       kind === "FLYBACK"
         ? (n * u) / (v + n * u)

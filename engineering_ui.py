@@ -104,24 +104,132 @@ class EngineeringUI:
         self._work_poll = None
 
     def _build_param_filters(self, parent):
+        from parameter_layout import SECTION_TITLES
+
         self.left_canvas.bind('<Map>', self._schedule_parameter_scrollregion, add='+')
-        frame = ttk.Frame(parent, style='WorkspaceToolbar.TFrame', padding=(4, 3, 4, 4))
+        style = ttk.Style(parent)
+        style.configure('ParamNav.TButton', padding=(5, 4), width=0, foreground='#1764D9',
+                        background='#F1F5FA', bordercolor='#F1F5FA')
+        style.map('ParamNav.TButton', background=[('pressed', '#D1E4FF'), ('active', '#E0EDFF')])
+        style.configure('ParamSearch.TEntry', padding=(8, 6))
+        style.map('ParamSearch.TEntry', bordercolor=[('focus', '#1764D9')])
+        frame = ttk.Frame(parent, style='WorkspaceToolbar.TFrame', padding=(2, 0))
         frame.pack(fill='x')
         frame.columnconfigure(0, weight=1)
-        ttk.Label(frame, text='设计参数', style='WorkspaceHeading.TLabel').grid(
-            row=0, column=0, columnspan=2, sticky='w', pady=(0, 8))
+        self._param_heading = ttk.Label(frame, text='设计参数', style='WorkspaceHeading.TLabel')
+        self._param_heading.grid(row=0, column=0, sticky='w')
+        groups = self._param_groups = ttk.Menubutton(frame, text='分组 ▾', style='ParamNav.TButton')
+        groups.grid(row=0, column=1, padx=(3, 5))
+        menu = tk.Menu(groups, tearoff=False)
+        for section, title in SECTION_TITLES.items():
+            menu.add_command(label=title, command=lambda key=section: self._focus_inline_section(key))
+        groups.configure(menu=menu)
+        Tooltip(groups, '直接跳到指定分组，保留其他组的展开状态。')
+        self._param_action = ttk.Button(frame, text='收起全部', style='ParamNav.TButton',
+                                        command=self._parameter_action)
+        self._param_action.grid(row=0, column=2)
         self.param_search = tk.StringVar()
-        search = ttk.Entry(frame, textvariable=self.param_search, width=8)
-        search.grid(row=1, column=0, sticky='ew', padx=(0, 6))
-        Tooltip(search, '参数搜索。可输入中文名称、符号或字段名。')
+        search = self._param_search_entry = ttk.Entry(frame, textvariable=self.param_search,
+                                                     style='ParamSearch.TEntry', width=8)
+        search.grid(row=2, column=0, columnspan=3, sticky='ew', pady=(6, 0))
+        self._param_prompt = ttk.Label(search, text='搜索名称或符号    Ctrl+F', cursor='xterm',
+                                       style='WorkspaceHint.TLabel')
+        self._param_prompt.bind('<Button-1>', self._focus_parameter_search)
+        search.bind('<FocusIn>', lambda _event: self._param_prompt.place_forget())
+        search.bind('<FocusOut>', self._show_search_prompt)
+        search.bind('<Escape>', self._clear_parameter_search)
+        search.bind('<Return>', self._locate_parameter_match)
+        search.bind('<KP_Enter>', self._locate_parameter_match)
+        binding = self.root.bind('<Control-f>', self._focus_parameter_search, add='+')
+        search.bind('<Destroy>', lambda _event: self.root.unbind('<Control-f>', binding), add='+')
+        Tooltip(search, '输入名称、符号或字段名。回车定位首个匹配项，Esc 清除。')
+        self._param_compact = False
+        frame.bind('<Configure>', self._layout_parameter_navigation)
+        self._show_search_prompt()
         # Compatibility handle for older integrations/tests only. There is no
         # basic/advanced switch and this value no longer filters any inputs.
         self.advanced_params = tk.BooleanVar(value=True)
-        ttk.Button(frame, text='展开全部', command=self._expand_params).grid(
-            row=1, column=1, sticky='ew')
-        ttk.Label(frame, text='搜索名称或符号', style='WorkspaceHint.TLabel').grid(
-            row=2, column=0, columnspan=2, sticky='w', pady=(5, 0))
-        self.param_search.trace_add('write', lambda *_: self._filter_parameter_panel(refresh_rows=False))
+        self.param_search.trace_add('write', self._parameter_query_changed)
+
+    def _layout_parameter_navigation(self, event):
+        compact = event.width < 52 + self._font_k * 145
+        if compact == self._param_compact:
+            return
+        self._param_compact = compact
+        self._param_heading.grid_configure(columnspan=3 if compact else 1)
+        self._param_groups.grid_configure(row=int(compact), column=0 if compact else 1,
+                                          columnspan=2 if compact else 1, sticky='ew')
+        self._param_action.grid_configure(row=int(compact))
+        self._param_prompt.configure(text='搜索参数' if compact else '搜索名称或符号    Ctrl+F')
+        self._refresh_parameter_navigation()
+
+    def _show_search_prompt(self, _event=None):
+        if not self.param_search.get():
+            self._param_prompt.place(x=8, rely=.5, anchor='w')
+
+    def _focus_parameter_search(self, _event=None):
+        if self._closing or not self.container.winfo_ismapped():
+            return
+        self._set_parameter_pane_visible(True)
+        search = self._param_search_entry
+        search.focus_set()
+        search.selection_range(0, 'end')
+        return 'break'
+
+    def _clear_parameter_search(self, _event=None):
+        self.param_search.set('')
+        self._param_search_entry.focus_set()
+        return 'break'
+
+    def _parameter_query_changed(self, *_args):
+        if self.param_search.get():
+            self._param_prompt.place_forget()
+            self._cancel_parameter_scroll()
+            self.left_canvas.yview_moveto(0)
+        elif not self._param_search_entry.instate(['focus']):
+            self._show_search_prompt()
+        self._filter_parameter_panel(refresh_rows=False)
+        self._refresh_parameter_navigation()
+
+    def _refresh_parameter_navigation(self):
+        if self.param_search.get():
+            matches = sum(any(rows.values()) for rows in self._param_row_layout.values())
+            self._param_heading.configure(text=f'匹配 {matches} 组' if matches else '无匹配项',
+                                          foreground='#087F80' if matches else '#A34D11')
+            action = '清除搜索'
+        else:
+            self._param_heading.configure(text='设计参数', foreground='#10243D')
+            action = '展开全部' if self._folded_sections else '收起全部'
+        self._param_action.configure(text=action[:2] if self._param_compact else action)
+
+    def _parameter_action(self):
+        if self.param_search.get():
+            self._clear_parameter_search()
+        elif self._folded_sections:
+            self._expand_params()
+        else:
+            self._cancel_parameter_scroll()
+            self._folded_sections.update(self._param_sections.values())
+            self.left_canvas.yview_moveto(0)
+            self._apply_parameter_folds(self._param_sections.values())
+
+    def _locate_parameter_match(self, _event=None):
+        if not self.param_search.get().strip():
+            return 'break'
+        for section, frame in self._param_sections.items():
+            rows = self._param_row_layout[frame]
+            if not any(rows.values()):
+                continue
+            target = next((self._param_widgets[key][1] for key in self._param_group_keys[section]
+                           if rows.get(self._param_widgets[key][1])), None)
+            self._focus_inline_section(section, widget=target)
+            if target is None or target.instate(['disabled']):
+                frame._section_header.focus_set()
+            else:
+                target.focus_set()
+                target.selection_range(0, 'end')
+            break
+        return 'break'
 
     def _expand_params(self):
         self._cancel_parameter_scroll()
@@ -133,6 +241,9 @@ class EngineeringUI:
             self._apply_parameter_folds(folded)
 
     def _fold_section(self, frame):
+        if self.param_search.get().strip():
+            self._focus_inline_section(next(key for key, group in self._param_sections.items() if group is frame))
+            return
         self._cancel_parameter_scroll()
         if frame in self._folded_sections:
             self._folded_sections.remove(frame)
@@ -146,11 +257,14 @@ class EngineeringUI:
             return
         for frame in frames:
             self._apply_parameter_section(frame)
+        self._refresh_parameter_navigation()
         self._schedule_parameter_scrollregion()
 
     def _filter_params(self):
-        if hasattr(self, 'param_search'):
+        if not self._building and hasattr(self, 'param_search'):
             self._filter_parameter_panel()
+            if self.param_search.get():
+                self._refresh_parameter_navigation()
 
     def _sync_parameter_scrollregion(self):
         self._param_layout_job = None
@@ -226,6 +340,17 @@ class EngineeringUI:
         # geometry change. Also request alignment when the actual field maps.
         self._parameter_scroll_map_binding = (widget.bind('<Map>', self._schedule_parameter_scrollregion, add='+')
                                               if widget is not None else None)
+
+    def _parameter_content_resized(self, event):
+        # A folded panel can shrink past the old scroll offset before the
+        # throttled layout pass runs. Clamp it without re-entering layout.
+        if self._closing or not self._parameter_pane_visible:
+            return
+        canvas = self.left_canvas
+        height = canvas.winfo_height()
+        if event.height <= height and height > 1:
+            canvas.configure(scrollregion=(0, 0, event.width, height))
+        self._schedule_parameter_scrollregion()
 
     def _schedule_parameter_scrollregion(self,_event=None):
         if not getattr(self,'_closing',False) and not getattr(self,'_param_scroll_syncing',False) and self._param_layout_job is None:

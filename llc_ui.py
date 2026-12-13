@@ -37,10 +37,18 @@ def llc_component_rows(p):
     for index, role in enumerate(switch_roles[:4 if p.get('llc_bridge') == 'full' else 2], 1):
         add(f'Q{index}', 'mos', role+' N-MOS，桥臂共用模型参数',
             [('Rds_on', 'Ω'), ('Qg', 'C'), ('Coss', 'F'), ('llc_qoss', 'C')])
-    add('L_R', 'magnetic', '原边等效串联谐振电感，含计入的漏感',
-        [('llc_lr', 'H'), ('llc_tank_r', 'Ω')])
+    from llc_magnetic_model import integrated
+    if not integrated(p):
+        add('L_R', 'magnetic', '原边外置谐振电感，电路 Lr 含计入的漏感',
+            [('llc_lr', 'H'), ('llc_tank_r', 'Ω')])
     add('C_R', 'capacitor', '串联谐振电容', [('llc_cr', 'F')])
-    add('T1', 'magnetic', '隔离变压器与励磁支路', [('N', ''), ('llc_lm', 'H')])
+    if integrated(p):
+        from llc_magnetic_model import magnetic_model
+        m = magnetic_model(p)
+        add('T1', 'magnetic', '集成变压器 · 漏感承担全部 Lr', [('Np', ''), ('Ns', '')],
+            values=f"Lr={fmt_eng(m['lr'],'H')} / Lm={fmt_eng(m['lm'],'H')} / k={m['k']:.5g}")
+    else:
+        add('T1', 'magnetic', '隔离变压器与励磁支路', [('N', ''), ('llc_lm', 'H')])
     for index in range(1, 5):
         add(f'D{index}', 'diode', '副边桥式整流二极管，共用模型参数',
             [('Vf_diode', 'V'), ('llc_rect_r', 'Ω'), ('llc_diode_cj', 'F')])
@@ -126,10 +134,18 @@ def draw_llc(ax, p, solved, show_values, interactive, hits, *, control_ports=Fal
         s.node(6.3, vin)
         s.node(6.3, pgnd)
 
+    def resonant_winding(x):
+        if 'L_R' in refs:
+            return s.inductor(x, sw_a, 'L_R')
+        with s.mark('T1'):
+            ends = s.inductor(x, sw_a, None)
+            s.text(x, sw_a-.65, 'T1 · Lσ', fontsize=8)
+            return ends
+
     if control_ports:
         # Match the controller's differential Cr probe in the LLC deck.
         ca, cb = s._part((12.4, sw_a), (1, 0), 'C_R', 'capacitor')
-        la, lb = s.inductor(14.55, sw_a, 'L_R')
+        la, lb = resonant_winding(14.55)
         if full:
             import math
             hump = [(10.05+.30*math.cos(angle), sw_a+.30*math.sin(angle))
@@ -145,7 +161,7 @@ def draw_llc(ax, p, solved, show_values, interactive, hits, *, control_ports=Fal
         if p.get('llc_ocp', 0.) > 0:
             s.current_probe(14.55, sw_a+1.16, 'I_LR')
     else:
-        la, lb = s.inductor(12.4, sw_a, 'L_R')
+        la, lb = resonant_winding(12.4)
         ca, cb = s._part((14.55, sw_a), (1, 0), 'C_R', 'capacitor')
         s.wire((6.3, sw_a), la)
         s.wire(lb, ca)
@@ -158,7 +174,7 @@ def draw_llc(ax, p, solved, show_values, interactive, hits, *, control_ports=Fal
         s.wire((20.39, 4.57), (20.39, 6.25))
         s.node(18.96, 6.37)
         s.node(21.88, 6.37)
-        s.text(20.38, 7.20, 'T1 · Np/Ns')
+        s.text(20.38, 7.20, 'T1 · n = M/Lss' if 'L_R' not in refs else 'T1 · Np/Ns')
     # Lm belongs to T1; it has no independent BOM entry.
     with s.mark('T1'):
         s.inductor(16.82, 5.40, None, direction=(0, 1))
@@ -355,10 +371,11 @@ class SimulationLogicPanel(ttk.Frame):
         p = self.parameters
         bridge = '半桥' if p['llc_bridge'] == 'half' else '全桥'
         freq = f"{fmt_eng(p['llc_fmin'], 'Hz')}–{fmt_eng(p['llc_fmax'], 'Hz')}"
-        tank = ' · '.join(f"{label} {fmt_eng(p[key], unit)}" for label, key, unit in
-                          (('Lr', 'llc_lr', 'H'), ('Cr', 'llc_cr', 'F'), ('Lm', 'llc_lm', 'H')))
+        from llc_magnetic_model import magnetic_model
+        m = magnetic_model(p)
+        tank = f"Lr {fmt_eng(m['lr'],'H')} · Cr {fmt_eng(p['llc_cr'],'F')} · Lm {fmt_eng(m['lm'],'H')}"
         self.spec.configure(text=f"{bridge} · 开关频率 {freq} · 桥臂死区 {fmt_eng(p['llc_dead_time'], 's')}\n"
-                                 f"{tank} · 原副边匝比 {p['N']:.4g}:1")
+                                 f"{tank} · 电路等效匝比 {m['n']:.4g}:1")
         key = self._active
         context = f'{SETTINGS[key][3]}\n{self._HELP[key]}' if key in SETTINGS and key in self._HELP else (
             '仿真沿用当前桥式、谐振腔、外环和保护参数。选择左侧字段可查看用途。')

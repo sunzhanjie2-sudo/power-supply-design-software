@@ -1,7 +1,7 @@
 """Single review catalog. A model check is not hardware certification."""
 import math
 
-from loop_acceptance import MIN_PHASE_MARGIN_DEG
+from loop_acceptance import MIN_PHASE_MARGIN_DEG, phase_margin_review_reason
 
 STATE_LABELS = {'pass': '满足', 'review': '需复核', 'undefined': '未计算',
                 'na': '不适用', 'reference': '初选参考'}
@@ -127,18 +127,13 @@ def check_catalog(p, res, loop=None, loop_error=None):
         note='低频并联 ESR 初筛；最终以复阻抗分流后的输出纹波检查为准。')
     add('ripple', '低频输出纹波', wf['ripple_pp'], target, unit='V',
         note='ESL 尖峰不计入此项。')
-    add('efficiency', '模型效率目标', res['eta'], p.get('target_eta', .92), '>=',
-        note='输入/输出电容 ESR 已计入；未计辅助电源、热态参数等系统损耗。')
-    if not op.get('llc'):
-        add('efficiency_preset_gap', '预设与最终效率差值', abs(res['eta_delta'])*100, 2., unit='pp',
-            note='2 个百分点为设计复核提示，不是模型精度保证；偏差较大请调整预设并重新设计/整定。最终效率不覆盖输入值。')
     devices = [(k, (res.get('mag') or {}).get(k)) for k in ('inductor', 'transformer')]
     devices = [(k, d) for k, d in devices if d]
     if not devices:
         add('magnetics', '磁件选芯', None, state='review',
             note=(res.get('mag') or {}).get('reason') or '没有有效磁件计算结果。')
     for kind, dev in devices:
-        suffix = ('_T' if kind == 'transformer' else '_L') if len(devices) > 1 else ''
+        suffix = ('_T' if kind == 'transformer' else '_L') if len(devices) > 1 or op.get('llc') else ''
         title = '变压器' if kind == 'transformer' else '电感'
         if not dev.get('ok'):
             add('magnetics'+suffix, title+'选芯', None, state='review', note=dev.get('reason', '选芯失败'))
@@ -156,8 +151,10 @@ def check_catalog(p, res, loop=None, loop_error=None):
                 note='仅确认已填入 DCR，不代表选型通过；直流铜损 Irms²×DCR。')
             add('inductor_extra_loss', '成品电感附加损耗覆盖', dev['P_extra'] or None,
                 unit='W', state='review' if dev['P_extra'] > 0 else 'undefined', note=dev['note'])
-            add('inductor_thermal', '成品电感温升', None, p['temp_rise_limit'], unit='K',state='undefined',
-                note='未输入经过验证的热模型，须按厂家温升曲线或实测核对；不使用虚构的磁芯尺寸估温升。')
+            phases = res['mag'].get('phase_inductors') or [dev]
+            rises = [phase.get('dT') for phase in phases]
+            add('inductor_thermal', '成品电感最高温升', max(rises) if None not in rises else None,
+                p['temp_rise_limit'], unit='K', note=dev['note'])
             continue
         add('B_sat'+suffix, title+'峰值磁密', dev['B_pk'], p['Bsat'], '<', unit='T')
         add('temp_rise'+suffix, title+'估算温升', dev['dT'], p.get('temp_rise_limit', 40), unit='K')
@@ -173,8 +170,10 @@ def check_catalog(p, res, loop=None, loop_error=None):
     elif loop['fc'] is None:
         add('loop', '环路 0 dB 下降穿越', None, state='review', note='扫描范围内无下降穿越，PM 未定义，不能据此判稳定。')
     else:
+        pm_review = phase_margin_review_reason(loop)
         add('phase_margin', '全部穿越的最小相位裕度', loop['min_pm'], MIN_PHASE_MARGIN_DEG, '>', 'deg',
-            note='按验收线判定。环路页的整定目标可单独设置。')
+            state='reference' if pm_review else None,
+            note=pm_review or '按验收线判定。环路页的整定目标可单独设置。')
         highest = max(v['fc'] for v in loop['all_crosses'])
         model_limit = loop.get('model', {}).get('recommended_fc_max')
         add('fc_vs_fsw', '最高穿越与模型带宽建议' if model_limit else '最高穿越与开关频率建议', highest,

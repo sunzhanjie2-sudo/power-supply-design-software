@@ -2,6 +2,7 @@ import data from "./reference-data.json";
 import { single } from "./power";
 import { core } from "./magnetics";
 export type Spec = Record<string, any>;
+export const VERSION = "0.2.1-native-ts";
 export const reference = data as any;
 export const clone = <T>(x: T): T => structuredClone(x);
 const prefixes: Record<string, number> = {

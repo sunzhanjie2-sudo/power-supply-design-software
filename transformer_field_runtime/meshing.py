@@ -76,6 +76,37 @@ def gap_planes(core, gap, center_z, tolerance):
     return sorted(selected)
 
 
+def _tetrahedra_quality():
+    types,blocks,_=gmsh.model.mesh.getElements(3)
+    if not len(types) or any(int(t)!=4 for t in types):
+        raise ValueError('需要一次四面体网格。')
+    tags=np.concatenate(blocks)
+    return (tags,np.asarray(gmsh.model.mesh.getElementQualities(tags,'volume')),
+            np.asarray(gmsh.model.mesh.getElementQualities(tags,'minSICN')))
+
+
+def _refine_degenerate_cells(tags, background, minimum_length, far_length):
+    """Refine around flat cells on the original CAD with all region boundaries fixed."""
+    fields=[background]
+    for tag in tags:
+        _,nodes,_,_=gmsh.model.mesh.getElement(int(tag))
+        xyz=np.array([gmsh.model.mesh.getNode(n)[0] for n in nodes])
+        center=xyz.mean(axis=0)
+        radius=max(6*minimum_length,float(np.linalg.norm(xyz-center,axis=1).max())*1.4)
+        ball=gmsh.model.mesh.field.add('Ball')
+        for key,value in dict(XCenter=center[0],YCenter=center[1],ZCenter=center[2],
+                              Radius=radius,Thickness=radius*.5,VIn=radius/9,VOut=far_length).items():
+            gmsh.model.mesh.field.setNumber(ball,key,value)
+        fields.append(ball)
+    gmsh.model.mesh.clear()
+    field=gmsh.model.mesh.field.add('Min')
+    gmsh.model.mesh.field.setNumbers(field,'FieldsList',fields)
+    gmsh.model.mesh.field.setAsBackgroundMesh(field)
+    gmsh.model.mesh.generate(3)
+    gmsh.model.mesh.optimize('',niter=5)
+    return field
+
+
 def build(out,config,g,make_mesh=True):
     out=Path(out);geo=out/'geometry';geo.mkdir(parents=True,exist_ok=True)
     gmsh.initialize();gmsh.logger.start()
@@ -185,12 +216,7 @@ def build(out,config,g,make_mesh=True):
             if len(gmsh.model.getBoundary([(2,tag)],oriented=False))==4 and gmsh.model.getType(2,tag)!='Plane':gmsh.model.mesh.setTransfiniteSurface(tag)
         event('mesh','正在生成并优化三维网格',20)
         gmsh.model.mesh.generate(3)
-        initial_types,initial_tags,_=gmsh.model.mesh.getElements(3)
-        if any(int(t)!=4 for t in initial_types):
-            raise ValueError('首版需要一次四面体网格。')
-        initial_tags=np.concatenate(initial_tags)
-        initial_volumes=np.asarray(gmsh.model.mesh.getElementQualities(initial_tags,'volume'))
-        initial_quality=np.asarray(gmsh.model.mesh.getElementQualities(initial_tags,'minSICN'))
+        initial_tags,initial_volumes,initial_quality=_tetrahedra_quality()
         initial_nodes=len(gmsh.model.mesh.getNodes()[0])
         write(out/'mesh-initial-quality.json',dict(nodes=initial_nodes,tetrahedra=len(initial_tags),
               nonpositive_tetrahedra=int((initial_volumes<=0).sum()),minimum_signed_volume_m3=float(initial_volumes.min()),
@@ -199,12 +225,19 @@ def build(out,config,g,make_mesh=True):
         # Keep constrained conductor surfaces fixed. Native tetrahedral swaps
         # avoid the Netgen access violation observed on the QR97 thin toroids.
         gmsh.model.mesh.optimize('',niter=5)
-        types,tags,_=gmsh.model.mesh.getElements(3)
-        if any(int(t)!=4 for t in types):raise ValueError('首版需要一次四面体网格。')
-        tags=np.concatenate(tags);signed=np.asarray(gmsh.model.mesh.getElementQualities(tags,'volume'))
-        quality=np.asarray(gmsh.model.mesh.getElementQualities(tags,'minSICN'))
+        tags,signed,quality=_tetrahedra_quality()
+        refinements=[]
+        for _ in range(2):
+            invalid=tags[(signed<=0)|(quality<=0)]
+            if not 0<len(invalid)<=32:
+                break
+            refinements.append(len(invalid))
+            event('mesh',f'正在原 CAD 上局部细化 {len(invalid)} 个退化单元并重新检查',25)
+            minimum=_refine_degenerate_cells(invalid,minimum,min(.00009*scale*factor,gap_size),large)
+            tags,signed,quality=_tetrahedra_quality()
         quality_report=dict(nonpositive_tetrahedra=int((signed<=0).sum()),minimum_signed_volume_m3=float(signed.min()),
-                            minSICN=float(quality.min()),quality_quantiles=np.quantile(quality,[0,.001,.01,.1,.5]).tolist())
+                            minSICN=float(quality.min()),quality_quantiles=np.quantile(quality,[0,.001,.01,.1,.5]).tolist(),
+                            local_refinement_cell_counts=refinements)
         write(out/'mesh-quality.json',quality_report)
         if np.any(signed<=0) or quality.min()<=0:raise ValueError('网格包含非正体积或无效单元，未启动求解。')
         nodes=len(gmsh.model.mesh.getNodes()[0])

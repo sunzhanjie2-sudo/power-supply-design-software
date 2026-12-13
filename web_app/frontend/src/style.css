@@ -195,6 +195,11 @@ a {
   position: relative;
   flex-shrink: 0;
 }
+.button.help-center-link {
+  background: #c9f3eb; color: #123e42; border-color: #86cfc0;
+  text-decoration: none; font-weight: 700; white-space: nowrap;
+}
+.button.help-center-link:hover { background: #ade9dd; color: #123e42; }
 .help-documents summary {
   cursor: pointer;
   list-style: none;

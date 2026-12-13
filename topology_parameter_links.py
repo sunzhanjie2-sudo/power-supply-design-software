@@ -20,7 +20,7 @@ _FIELDS = {
     'D_IN': ('Vf_din',),
     'D_OUT': ('Vf_dout',),
     'L1': ('L', 'inductor_dcr', 'inductor_rated_current', 'inductor_saturation_current',
-           'inductor_extra_loss'),
+           'inductor_extra_loss','inductor_thermal_resistance'),
     'C_CL1': ('C_clamp', 'ESR_clamp'),
 }
 _RAIL_FIELDS = {

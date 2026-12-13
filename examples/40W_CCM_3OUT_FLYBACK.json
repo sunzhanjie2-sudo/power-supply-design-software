@@ -91,9 +91,9 @@
   "C_out": 0.00033,
   "Rc": 0.022,
   "ESL": 5e-09,
-  "C_out2": 1e-05,
-  "Rc2": 0.03,
-  "ESL2": 1e-08,
+  "C_out2": 0.00033,
+  "Rc2": 0.022,
+  "ESL2": 5e-09,
   "Cin1": 0.00033,
   "Rcin1": 0.033,
   "ESLin1": 5e-09,
@@ -256,10 +256,7 @@
     "v": "min",
     "u": ""
   },
-  "core_choice": {
-    "v": "PQ20-20",
-    "u": ""
-  },
+  "core_choice": "PQ26-25",
   "rcd_K": {
     "v": 0.99,
     "u": ""
@@ -364,9 +361,9 @@
       "C_out": 0.00033,
       "Rc": 0.022,
       "ESL": 5e-09,
-      "C_out2": 1e-05,
-      "Rc2": 0.03,
-      "ESL2": 1e-08,
+      "C_out2": 0.00033,
+      "Rc2": 0.022,
+      "ESL2": 5e-09,
       "cout2_enable": true,
       "Vf_diode": 0.9,
       "Rd_diode": 0.0,
@@ -390,9 +387,9 @@
           "ESL": 5e-09
         },
         {
-          "C": 1e-05,
-          "ESR": 0.03,
-          "ESL": 1e-08
+          "C": 0.00033,
+          "ESR": 0.022,
+          "ESL": 5e-09
         }
       ]
     },
@@ -403,9 +400,9 @@
       "C_out": 0.00021999999999999998,
       "Rc": 0.03,
       "ESL": 5e-09,
-      "C_out2": 1e-05,
+      "C_out2": 0.00021999999999999998,
       "Rc2": 0.03,
-      "ESL2": 1e-08,
+      "ESL2": 5e-09,
       "cout2_enable": true,
       "Vf_diode": 0.9,
       "Rd_diode": 0.0,
@@ -429,9 +426,9 @@
           "ESL": 5e-09
         },
         {
-          "C": 1e-05,
+          "C": 0.00021999999999999998,
           "ESR": 0.03,
-          "ESL": 1e-08
+          "ESL": 5e-09
         }
       ]
     },
@@ -442,9 +439,9 @@
       "C_out": 0.00047,
       "Rc": 0.022,
       "ESL": 5e-09,
-      "C_out2": 1e-05,
-      "Rc2": 0.03,
-      "ESL2": 1e-08,
+      "C_out2": 0.00047,
+      "Rc2": 0.022,
+      "ESL2": 5e-09,
       "cout2_enable": true,
       "Vf_diode": 0.9,
       "Rd_diode": 0.0,
@@ -460,7 +457,7 @@
       "L": 8e-06,
       "core_choice_L": "auto",
       "custom_core_L": {},
-      "name": "辅助5V",
+      "name": "辅助约3.6V",
       "output_capacitors": [
         {
           "C": 0.00047,
@@ -468,9 +465,24 @@
           "ESL": 5e-09
         },
         {
-          "C": 1e-05,
-          "ESR": 0.03,
-          "ESL": 1e-08
+          "C": 0.00047,
+          "ESR": 0.022,
+          "ESL": 5e-09
+        },
+        {
+          "C": 0.00047,
+          "ESR": 0.022,
+          "ESL": 5e-09
+        },
+        {
+          "C": 0.00047,
+          "ESR": 0.022,
+          "ESL": 5e-09
+        },
+        {
+          "C": 0.00047,
+          "ESR": 0.022,
+          "ESL": 5e-09
         }
       ]
     }
@@ -628,9 +640,9 @@
       "ESL": 5e-09
     },
     {
-      "C": 1e-05,
-      "ESR": 0.03,
-      "ESL": 1e-08
+      "C": 0.00033,
+      "ESR": 0.022,
+      "ESL": 5e-09
     }
   ],
   "component_management": {
@@ -641,12 +653,13 @@
         "manufacturer": "Infineon Technologies",
         "model": "BSC500N20NS3GATMA1",
         "package": "PG-TDSON-8 / SuperSO8 5x6",
-        "conditions": "BSC500N20NS3 G Rev2.1, 2023-05-31; p3 ratings, p4 Tables4-6, p5 reverse diode, p8 Fig16 charge definition；Vgs10V, Id22A, Tj25C; not a guaranteed max at8.5V or hot junction；Vds100V,Id12A,Vgs0..10V,Tj25C；N-channel",
+        "conditions": "示例设计预算 · 单颗 RMS 5 A，需按实板散热和结温复核。BSC500N20NS3 G Rev2.1, 2023-05-31; p3 ratings, p4 Tables4-6, p5 reverse diode, p8 Fig16 charge definition；Vgs10V, Id22A, Tj25C; not a guaranteed max at8.5V or hot junction；Vds100V,Id12A,Vgs0..10V,Tj25C；N-channel",
         "note": "低压N-MOS首选候选；表中平台只对应12A参考，不能说是不同输入电压下四个真实事件平台。MOS体二极管Qrr不能写入软件的主整流管Qrr字段。驱动默认10V为外部驱动假设。； MP6005 SSR/ACF若用10V栅驱动，需外部门驱动/偏置；不是内部8.5V直驱的保证Rds。；资料：https://www.infineon.com/assets/row/public/documents/24/49/infineon-bsc500n20ns3-g-datasheet-en.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 200.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_rms_A": 5.0
       },
       "C_IN1": {
         "manufacturer": "Panasonic",
@@ -675,66 +688,60 @@
         "model": "EEUFR1H331L",
         "package": "Radial Ø10×25 mm; pitch 5 mm",
         "conditions": "额定纹波：100 kHz / +105°C；阻抗上限：100 kHz / +20°C；容量±20%。",
-        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。；额定纹波仅对应所列频温条件，跨条件需修正；ESL及阻抗代理见参数来源。；资料：https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H331L https://industrial.panasonic.com/cdbs/www-data/pdf/RDF0000/ABA0000C1259.pdf",
-        "capacitor_type": "electrolytic",
-        "voltage_V": 50.0,
+        "voltage_V": 50,
         "ripple_A": 2.15,
-        "power_W": null
+        "capacitor_type": "electrolytic",
+        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。 https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H331L"
       },
       "C_O1B": {
-        "manufacturer": "TDK",
-        "model": "B32522C0106K000",
-        "package": "Radial boxed 18×9×17.5 mm; pitch 15 mm",
-        "conditions": "10µF±10%，63VDC/40VAC，额定电压上升率30V/µs；原厂该型号页未列RMS纹波、ESR或ESL。",
-        "note": "适合低压口10µF真实容量候选。RMS纹波能力保持未知，不作自动通过；30mΩ ESR和10nH ESL仅工程占位，须实测或频率损耗曲线复核。；额定纹波仅对应所列频温条件，跨条件需修正；ESL及阻抗代理见参数来源。；资料：https://product.tdk.com/en/search/capacitor/film/rfi_general/info?part_no=B32522C0106K000 https://product.tdk.com/system/files/dam/doc/product/capacitor/film/mkt/data_sheet/20/20/db/fc_2009/b32520_529.pdf",
-        "capacitor_type": "film",
-        "voltage_V": 63.0,
-        "ripple_A": null,
-        "power_W": null
+        "manufacturer": "Panasonic",
+        "model": "EEUFR1H331L",
+        "package": "Radial Ø10×25 mm; pitch 5 mm",
+        "conditions": "额定纹波：100 kHz / +105°C；阻抗上限：100 kHz / +20°C；容量±20%。",
+        "voltage_V": 50,
+        "ripple_A": 2.15,
+        "capacitor_type": "electrolytic",
+        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。 https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H331L"
       },
       "C_O2A": {
         "manufacturer": "Panasonic",
         "model": "EEUFR1H221",
         "package": "Radial Ø10×16 mm; pitch 5 mm",
         "conditions": "额定纹波：100 kHz / +105°C；阻抗上限：100 kHz / +20°C；容量±20%。",
-        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。该官网型号页把0.030 Ω错误标为0.03 mΩ；此处按系列PDF第6页0.030 Ω。；额定纹波仅对应所列频温条件，跨条件需修正；ESL及阻抗代理见参数来源。；资料：https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H221 https://industrial.panasonic.com/cdbs/www-data/pdf/RDF0000/ABA0000C1259.pdf",
-        "capacitor_type": "electrolytic",
-        "voltage_V": 50.0,
+        "voltage_V": 50,
         "ripple_A": 1.65,
-        "power_W": null
+        "capacitor_type": "electrolytic",
+        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。该官网型号页把0.030 Ω错误标为0.03 mΩ；此处按系列PDF第6页0.030 Ω。 https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H221"
       },
       "C_O2B": {
-        "manufacturer": "TDK",
-        "model": "B32522C0106K000",
-        "package": "Radial boxed 18×9×17.5 mm; pitch 15 mm",
-        "conditions": "10µF±10%，63VDC/40VAC，额定电压上升率30V/µs；原厂该型号页未列RMS纹波、ESR或ESL。",
-        "note": "适合低压口10µF真实容量候选。RMS纹波能力保持未知，不作自动通过；30mΩ ESR和10nH ESL仅工程占位，须实测或频率损耗曲线复核。；额定纹波仅对应所列频温条件，跨条件需修正；ESL及阻抗代理见参数来源。；资料：https://product.tdk.com/en/search/capacitor/film/rfi_general/info?part_no=B32522C0106K000 https://product.tdk.com/system/files/dam/doc/product/capacitor/film/mkt/data_sheet/20/20/db/fc_2009/b32520_529.pdf",
-        "capacitor_type": "film",
-        "voltage_V": 63.0,
-        "ripple_A": null,
-        "power_W": null
+        "manufacturer": "Panasonic",
+        "model": "EEUFR1H221",
+        "package": "Radial Ø10×16 mm; pitch 5 mm",
+        "conditions": "额定纹波：100 kHz / +105°C；阻抗上限：100 kHz / +20°C；容量±20%。",
+        "voltage_V": 50,
+        "ripple_A": 1.65,
+        "capacitor_type": "electrolytic",
+        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。该官网型号页把0.030 Ω错误标为0.03 mΩ；此处按系列PDF第6页0.030 Ω。 https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H221"
       },
       "C_O3A": {
         "manufacturer": "Panasonic",
         "model": "EEUFR1H471",
         "package": "Radial Ø12.5×20 mm; pitch 5 mm",
         "conditions": "额定纹波：100 kHz / +105°C；阻抗上限：100 kHz / +20°C；容量±20%。",
-        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。；额定纹波仅对应所列频温条件，跨条件需修正；ESL及阻抗代理见参数来源。；资料：https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H471 https://industrial.panasonic.com/cdbs/www-data/pdf/RDF0000/ABA0000C1259.pdf",
-        "capacitor_type": "electrolytic",
-        "voltage_V": 50.0,
+        "voltage_V": 50,
         "ripple_A": 2.26,
-        "power_W": null
+        "capacitor_type": "electrolytic",
+        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。 https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H471"
       },
       "C_O3B": {
-        "manufacturer": "TDK",
-        "model": "B32522C0106K000",
-        "package": "Radial boxed 18×9×17.5 mm; pitch 15 mm",
-        "conditions": "10µF±10%，63VDC/40VAC，额定电压上升率30V/µs；原厂该型号页未列RMS纹波、ESR或ESL。",
-        "note": "适合低压口10µF真实容量候选。RMS纹波能力保持未知，不作自动通过；30mΩ ESR和10nH ESL仅工程占位，须实测或频率损耗曲线复核。；额定纹波仅对应所列频温条件，跨条件需修正；ESL及阻抗代理见参数来源。；资料：https://product.tdk.com/en/search/capacitor/film/rfi_general/info?part_no=B32522C0106K000 https://product.tdk.com/system/files/dam/doc/product/capacitor/film/mkt/data_sheet/20/20/db/fc_2009/b32520_529.pdf",
-        "capacitor_type": "film",
-        "voltage_V": 63.0,
-        "ripple_A": null,
-        "power_W": null
+        "manufacturer": "Panasonic",
+        "model": "EEUFR1H471",
+        "package": "Radial Ø12.5×20 mm; pitch 5 mm",
+        "conditions": "额定纹波：100 kHz / +105°C；阻抗上限：100 kHz / +20°C；容量±20%。",
+        "voltage_V": 50,
+        "ripple_A": 2.26,
+        "capacitor_type": "electrolytic",
+        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。 https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H471"
       },
       "U_CTRL": {
         "manufacturer": "Monolithic Power Systems",
@@ -771,8 +778,8 @@
       },
       "T1": {
         "manufacturer": "项目定制绕制 / DMEGC磁芯",
-        "model": "DMR44 / PQ20-20 / T1（自绕）",
-        "package": "PQ20-20骨架/绕组",
+        "model": "DMR44 / PQ26-25 / T1（自绕）",
+        "package": "PQ26-25骨架/绕组",
         "conditions": "保留本例整数匝数、线径/股数/并绕与结构；并非已存在的商品变压器订货型号。",
         "note": "DMR44-REV.B：μi=2400±25%@10kHz/B<0.25mT/25°C，Bs=0.4T@100°C。自绕磁件结构来自各例实际设计，不虚构成品订货型号；项目Steinmetz拟合系数、Ri-a与几何假设仍按原配置，非此材料表直接给定。 https://www.dmegc.de/uploads/20230401/DMR44%20Material%20Characteristics.pdf",
         "capacitor_type": "unknown",
@@ -784,23 +791,26 @@
         "manufacturer": "Vishay General Semiconductor",
         "model": "SS3H10-E3/57T",
         "package": "SMC / DO-214AB",
-        "conditions": "Document88752,13-Nov2025; p1 ratings,p2 electrical",
+        "conditions": "示例设计预算 · 单颗正向平均 2.4 A，需按实板散热和结温复核。Document88752,13-Nov2025; p1 ratings,p2 electrical",
         "note": "100V低压防反/低电流辅助整流候选，0.8V只是3A/25C保守固定参考。防反管的反向应力取决于外部反接/回灌源，未指定该源时不能判已验证耐压。；未计入的Qrr/Cj保持未覆盖，不以零值宣称物理为零；反压另需实测寄生尖峰。；资料：https://www.vishay.com/docs/88752/ss3h9.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 100.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_avg_A": 2.4,
+        "reverse_test_V": 36.0
       },
       "D_SN1": {
         "manufacturer": "Nexperia",
         "model": "US3M",
         "package": "SMC / SOD1003-1",
-        "conditions": "US3M v1,20-Jan2025; p1/2 ratings,p4 electrical",
+        "conditions": "示例设计预算 · 单颗正向平均 1 A，需按实板散热和结温复核。US3M v1,20-Jan2025; p1/2 ratings,p4 electrical",
         "note": "高压RCD钳位候选。1000V不能覆盖已见1.335kV启动波形，且当前模型未独立给出钳位管实际反压。不要把通用SPICE钳位管0.7V直接描述为US3M实际Vf；本表值与Nexperia制造商严格绑定。；未计入的Qrr/Cj保持未覆盖，不以零值宣称物理为零；反压另需实测寄生尖峰。；资料：https://assets.nexperia.com/documents/data-sheet/US3M.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 1000.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_avg_A": 1.0
       },
       "R_SN1": {
         "manufacturer": "Vishay BCcomponents",
@@ -839,23 +849,26 @@
         "manufacturer": "Vishay General Semiconductor",
         "model": "ES3D-M3/57T",
         "package": "SMC / DO-214AB",
-        "conditions": "Document88589,08-Apr2020; p1 ratings,p2 electrical",
+        "conditions": "示例设计预算 · 单颗正向平均 2 A，需按实板散热和结温复核。Document88589,08-Apr2020; p1 ratings,p2 electrical",
         "note": "低压反激/正激整流候选，保留用户ES3D系列偏好但明确选择Vishay制造商。.9V是3A参考最大值，不是更高脉冲电流的保证上界。15nC是25C规定换流条件值；热态可增至35nC。反压计算不含布局/绕组寄生尖峰，必须留余量并实测。；未计入的Qrr/Cj保持未覆盖，不以零值宣称物理为零；反压另需实测寄生尖峰。；资料：https://www.vishay.com/docs/88589/es3.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 200.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_avg_A": 2.0
       },
       "D_B1": {
         "manufacturer": "Vishay General Semiconductor",
         "model": "SS3H10-E3/57T",
         "package": "SMC / DO-214AB",
-        "conditions": "Document88752,13-Nov2025; p1 ratings,p2 electrical",
+        "conditions": "示例设计预算 · 单颗正向平均 2.4 A，需按实板散热和结温复核。Document88752,13-Nov2025; p1 ratings,p2 electrical",
         "note": "100V低压防反/低电流辅助整流候选，0.8V只是3A/25C保守固定参考。防反管的反向应力取决于外部反接/回灌源，未指定该源时不能判已验证耐压。；未计入的Qrr/Cj保持未覆盖，不以零值宣称物理为零；反压另需实测寄生尖峰。；资料：https://www.vishay.com/docs/88752/ss3h9.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 100.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_avg_A": 2.4,
+        "reverse_test_V": 36.0
       },
       "J_O2": {
         "manufacturer": "Phoenix Contact",
@@ -872,23 +885,26 @@
         "manufacturer": "Vishay General Semiconductor",
         "model": "ES3D-M3/57T",
         "package": "SMC / DO-214AB",
-        "conditions": "Document88589,08-Apr2020; p1 ratings,p2 electrical",
+        "conditions": "示例设计预算 · 单颗正向平均 2 A，需按实板散热和结温复核。Document88589,08-Apr2020; p1 ratings,p2 electrical",
         "note": "低压反激/正激整流候选，保留用户ES3D系列偏好但明确选择Vishay制造商。.9V是3A参考最大值，不是更高脉冲电流的保证上界。15nC是25C规定换流条件值；热态可增至35nC。反压计算不含布局/绕组寄生尖峰，必须留余量并实测。；未计入的Qrr/Cj保持未覆盖，不以零值宣称物理为零；反压另需实测寄生尖峰。；资料：https://www.vishay.com/docs/88589/es3.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 200.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_avg_A": 2.0
       },
       "D_B2": {
         "manufacturer": "Vishay General Semiconductor",
         "model": "SS3H10-E3/57T",
         "package": "SMC / DO-214AB",
-        "conditions": "Document88752,13-Nov2025; p1 ratings,p2 electrical",
+        "conditions": "示例设计预算 · 单颗正向平均 2.4 A，需按实板散热和结温复核。Document88752,13-Nov2025; p1 ratings,p2 electrical",
         "note": "100V低压防反/低电流辅助整流候选，0.8V只是3A/25C保守固定参考。防反管的反向应力取决于外部反接/回灌源，未指定该源时不能判已验证耐压。；未计入的Qrr/Cj保持未覆盖，不以零值宣称物理为零；反压另需实测寄生尖峰。；资料：https://www.vishay.com/docs/88752/ss3h9.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 100.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_avg_A": 2.4,
+        "reverse_test_V": 15.0
       },
       "J_O3": {
         "manufacturer": "Phoenix Contact",
@@ -905,23 +921,26 @@
         "manufacturer": "Vishay General Semiconductor",
         "model": "ES3D-M3/57T",
         "package": "SMC / DO-214AB",
-        "conditions": "Document88589,08-Apr2020; p1 ratings,p2 electrical",
+        "conditions": "示例设计预算 · 单颗正向平均 2 A，需按实板散热和结温复核。Document88589,08-Apr2020; p1 ratings,p2 electrical",
         "note": "低压反激/正激整流候选，保留用户ES3D系列偏好但明确选择Vishay制造商。.9V是3A参考最大值，不是更高脉冲电流的保证上界。15nC是25C规定换流条件值；热态可增至35nC。反压计算不含布局/绕组寄生尖峰，必须留余量并实测。；未计入的Qrr/Cj保持未覆盖，不以零值宣称物理为零；反压另需实测寄生尖峰。；资料：https://www.vishay.com/docs/88589/es3.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 200.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_avg_A": 2.0
       },
       "D_B3": {
         "manufacturer": "Vishay General Semiconductor",
         "model": "SS3H10-E3/57T",
         "package": "SMC / DO-214AB",
-        "conditions": "Document88752,13-Nov2025; p1 ratings,p2 electrical",
+        "conditions": "示例设计预算 · 单颗正向平均 2.4 A，需按实板散热和结温复核。Document88752,13-Nov2025; p1 ratings,p2 electrical",
         "note": "100V低压防反/低电流辅助整流候选，0.8V只是3A/25C保守固定参考。防反管的反向应力取决于外部反接/回灌源，未指定该源时不能判已验证耐压。；未计入的Qrr/Cj保持未覆盖，不以零值宣称物理为零；反压另需实测寄生尖峰。；资料：https://www.vishay.com/docs/88752/ss3h9.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 100.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_avg_A": 2.4,
+        "reverse_test_V": 6.0
       },
       "U_FB": {
         "manufacturer": "TI / Vishay",
@@ -933,6 +952,36 @@
         "voltage_V": null,
         "ripple_A": null,
         "power_W": null
+      },
+      "C_O3C": {
+        "manufacturer": "Panasonic",
+        "model": "EEUFR1H471",
+        "package": "Radial Ø12.5×20 mm; pitch 5 mm",
+        "conditions": "额定纹波：100 kHz / +105°C；阻抗上限：100 kHz / +20°C；容量±20%。",
+        "voltage_V": 50,
+        "ripple_A": 2.26,
+        "capacitor_type": "electrolytic",
+        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。 https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H471"
+      },
+      "C_O3D": {
+        "manufacturer": "Panasonic",
+        "model": "EEUFR1H471",
+        "package": "Radial Ø12.5×20 mm; pitch 5 mm",
+        "conditions": "额定纹波：100 kHz / +105°C；阻抗上限：100 kHz / +20°C；容量±20%。",
+        "voltage_V": 50,
+        "ripple_A": 2.26,
+        "capacitor_type": "electrolytic",
+        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。 https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H471"
+      },
+      "C_O3E": {
+        "manufacturer": "Panasonic",
+        "model": "EEUFR1H471",
+        "package": "Radial Ø12.5×20 mm; pitch 5 mm",
+        "conditions": "额定纹波：100 kHz / +105°C；阻抗上限：100 kHz / +20°C；容量±20%。",
+        "voltage_V": 50,
+        "ripple_A": 2.26,
+        "capacitor_type": "electrolytic",
+        "note": "软件ESR采用原厂100 kHz阻抗上限作为电阻代理，非独立测得ESR；5 nH ESL为工程占位，原厂未给该型号值。 https://industrial.panasonic.com/ww/products/pt/aluminum-cap-lead/models/EEUFR1H471"
       }
     },
     "overrides": {},
@@ -960,7 +1009,7 @@
       },
       "C_O1B": {
         "catalog": "passive",
-        "key": "B32522C0106K000"
+        "key": "EEUFR1H331L"
       },
       "C_O2A": {
         "catalog": "passive",
@@ -968,7 +1017,7 @@
       },
       "C_O2B": {
         "catalog": "passive",
-        "key": "B32522C0106K000"
+        "key": "EEUFR1H221"
       },
       "C_O3A": {
         "catalog": "passive",
@@ -976,7 +1025,7 @@
       },
       "C_O3B": {
         "catalog": "passive",
-        "key": "B32522C0106K000"
+        "key": "EEUFR1H471"
       },
       "U_CTRL": {
         "catalog": "controller",
@@ -993,7 +1042,7 @@
       },
       "T1": {
         "catalog": "custom-winding",
-        "key": "PQ20-20"
+        "key": "PQ26-25"
       },
       "D_IN": {
         "catalog": "semiconductor",
@@ -1053,6 +1102,18 @@
       "U_FB": {
         "catalog": "feedback-reference",
         "key": "TL431A/VO617A-3"
+      },
+      "C_O3C": {
+        "catalog": "passive",
+        "key": "EEUFR1H471"
+      },
+      "C_O3D": {
+        "catalog": "passive",
+        "key": "EEUFR1H471"
+      },
+      "C_O3E": {
+        "catalog": "passive",
+        "key": "EEUFR1H471"
       }
     },
     "retired_curve_bindings": [
@@ -1068,5 +1129,24 @@
       "电解阻抗代理、ESL假设、磁件热阻/损耗系数和未知附加损耗按条件另核。"
     ]
   },
-  "__example_note": "\n已补真实器件初选；固定参考值模式。来源与限制见“关键器件BOM与降额”和docs/EXAMPLE_REAL_PARTS.md；旧匿名曲线已解除绑定。"
+  "__example_note": "主路 30 V / 30 W，副路 1 W、2 W。保留 6:12:5:2 匝数，第三路为约 3.6 V 的非反馈输出。 旧文件名和单路兼容字段保留 40 W，多路实际合计 33 W。",
+  "external_limits": {
+    "outputs": {
+      "1": {
+        "voltage_min": 28.5,
+        "voltage_max": 31.5,
+        "transient_pp": 3.0
+      },
+      "2": {
+        "voltage_min": 10.8,
+        "voltage_max": 13.2,
+        "transient_pp": 1.2
+      },
+      "3": {
+        "voltage_min": 3.24,
+        "voltage_max": 3.96,
+        "transient_pp": 0.36
+      }
+    }
+  }
 }

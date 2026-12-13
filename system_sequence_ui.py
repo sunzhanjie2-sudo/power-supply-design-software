@@ -134,6 +134,21 @@ def _observed_limits(summary):
     return ' · '.join(phrases)
 
 
+def _summary_lines(summary):
+    lines = []
+    for unit in summary.get('units') or ():
+        count = (unit.get('enable') or {}).get('on_count')
+        line = f"{unit.get('id') or '电源单元'}　使能 " + (f'{count} 次' if count is not None else '次数待补')
+        outputs = unit.get('outputs') or ()
+        if outputs:
+            reached = sum(row.get('first_90pct_s') is not None for row in outputs)
+            line += f'　达到参考电压 90% 的输出 {reached}/{len(outputs)} 路'
+        if count is not None and count > 1:
+            line += '　核对重复启机时刻'
+        lines.append(line)
+    return '\n'.join(lines) or '本次没有单元启停记录。'
+
+
 def _display(value, scale=1.):
     return '' if value is None else format(float(value) / scale, '.10g')
 
@@ -785,6 +800,16 @@ class SystemSequenceDialog:
             self.executable.set(value)
 
     def append(self, value):
+        # A serialized result event retains the full observation for log consumers.
+        # The desktop log shows only its per-unit readout.
+        if isinstance(value, str) and value.startswith('{"summary":'):
+            try:
+                record = json.loads(value)
+            except ValueError:
+                pass
+            else:
+                if isinstance(record.get('summary'), dict):
+                    value = _summary_lines(record['summary'])
         if isinstance(value, dict):
             value = value.get('message') or json.dumps(value, ensure_ascii=False, default=str)
         self.log.configure(state='normal')
@@ -812,12 +837,17 @@ class SystemSequenceDialog:
         self.status.set('运行中 · 已固定本次仿真输入。')
         self.append('开始联合启停仿真。当前画布后续编辑不会改变本次冻结输入。')
         self.tabs.select(0)
+        from report_demo_ui import begin_demo
+        self.demo = demo = begin_demo(self.workspace.root, 'circuit', self.project['title']+' · 联合启停报告',
+                                      origin=self.win, cancel=self.cancel)
 
         def worker():
             try:
                 from system_sequence_runtime import run
-                result = run(snapshot, output, ltspice=executable, cancelled=stop.is_set,
-                             progress=lambda value: mailbox.put(('progress', value)))
+                options = {'activity': demo.post} if demo else {}
+                from solver_presentation import with_presentation
+                result = with_presentation(demo, run, snapshot, output, ltspice=executable, cancelled=stop.is_set,
+                             progress=lambda value: mailbox.put(('progress', value)), **options)
                 mailbox.put(('done', result))
             except BaseException as error:
                 mailbox.put(('error', dict(message=str(error), directory=getattr(error, 'directory', None))))
@@ -860,14 +890,26 @@ class SystemSequenceDialog:
                     self.append(label)
                     if isinstance(self.result.get('summary'), str) and self.result['summary']:
                         self.append(self.result['summary'])
+                    elif isinstance(self.result.get('summary'), dict):
+                        self.append(json.dumps({'summary': self.result['summary']}, ensure_ascii=False, default=str))
                     if self.result.get('result_path'):
                         self.append('结果数据 · ' + str(self.result['result_path']))
                     self.open_report.configure(state='normal' if path and Path(path).is_file() else 'disabled')
+                    if demo := getattr(self, 'demo', None):
+                        state = 'complete' if status == 'completed' else status
+                        if self.result.get('report_error') and state == 'complete':
+                            state = 'partial'
+                        demo.finish(state if state in ('complete','cancelled','failed','partial') else 'partial',
+                                    label, self.result.get('html_path'), self.result.get('report_path'))
+                        self.demo = None
                 elif kind == 'error':
                     self.terminal_received = True
                     self.directory = payload.get('directory')
                     self.status.set('失败 · ' + payload['message'])
                     self.append(self.status.get())
+                    if demo := getattr(self, 'demo', None):
+                        demo.finish('failed', self.status.get())
+                        self.demo = None
         except queue.Empty:
             pass
         # The worker enqueues its terminal event immediately before returning.
@@ -881,6 +923,9 @@ class SystemSequenceDialog:
         if self.job is not None:
             if not self.terminal_received and self.mailbox.empty():
                 self.status.set('失败 · 未取得有效结果，请查看运行记录。')
+                if demo := getattr(self, 'demo', None):
+                    demo.finish('failed', self.status.get())
+                    self.demo = None
             self.job.join(timeout=0)
             self.job = None
         self.run_button.configure(state='normal')

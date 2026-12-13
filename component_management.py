@@ -107,7 +107,7 @@ def normalize_management(value=None):
     for ref, item in items.items():
         if not isinstance(ref, str) or not ref.strip() or len(ref) > 80 or not isinstance(item, dict):
             raise ValueError('关键器件位号/资料格式无效')
-        if set(item)-set(TEXT_FIELDS)-set(RATING_FIELDS)-{'capacitor_type'}:
+        if set(item)-set(TEXT_FIELDS)-set(RATING_FIELDS)-{'capacitor_type','reverse_test_V','model_evidence'}:
             raise ValueError(ref+' 包含未知器件资料字段')
         entry = {}
         for field in TEXT_FIELDS:
@@ -126,8 +126,21 @@ def normalize_management(value=None):
                 raise ValueError(ref+' '+field+' 必须为正数；未知请留空')
             else:
                 entry[field] = float(number)
+        reverse = item.get('reverse_test_V')
+        if reverse is not None:
+            if (not blocking_ref(ref) or isinstance(reverse, bool) or not isinstance(reverse, (float,int))
+                    or not math.isfinite(reverse) or reverse <= 0):
+                raise ValueError(ref+' 外部回灌反压应为正数，仅适用于输入或输出防反管')
+            entry['reverse_test_V'] = float(reverse)
+        if 'model_evidence' in item:
+            from model_credibility import normalize_evidence
+            entry['model_evidence'] = normalize_evidence(item['model_evidence'])
         result['items'][ref] = entry
     return result
+
+
+def blocking_ref(ref):
+    return ref in ('D_IN', 'D_OUT') or ref.startswith('D_B') and ref[3:].isdigit()
 
 
 def component_registry(p, res=None):
@@ -345,11 +358,15 @@ def stress_map(p, res):
     put('R_S1', 'power', sense, '单个采样电阻平均耗散 I_rms²·Rs。脉冲功率及热态额定另行核对。')
     if p.get('topology') in ('FLYBACK', 'QR-FLYBACK') and p.get('Kc', 0) > 1:
         put('R_SN1', 'power', res.get('P_rcd'), '同一钳位模型的平均电阻耗散；脉冲功率仍须按厂家曲线复核。')
-        voltage = c.get('V_clamp')
-        put('C_SN1', 'voltage', voltage*(1+p.get('dC', .1)/2) if voltage is not None else None,
-            '钳位电容直流加半峰峰纹波估算。')
-        put('C_SN1', 'ripple', None, '钳位模型未求解电容支路的 RMS 电流，需用支路波形核对。')
-        put('D_SN1', 'voltage', None, '钳位二极管反压未单独求解，不套用主整流二极管应力。')
+        if c and c.get('V_clamp') is not None:
+            from flyback_clamp import rcd_components, capacitor_ripple_bound
+            rc = rcd_components(op,p)
+            ceiling = rc['V_clamp'] + rc['dV_clamp']
+            put('C_SN1', 'voltage', ceiling, '直流钳位电压加整段 Q/C 纹波上界。')
+            put('C_SN1', 'ripple', capacitor_ripple_bound(op) if rc['C_snub'] > 0 else None,
+                '理想并联 RC，按钳位二极管脉冲交流分量的 RMS 上界初筛。')
+            put('D_SN1', 'voltage', op.get('V_in_bus',op['V_in']) + ceiling,
+                '主开关导通时漏极按 0 V，母线加钳位电容电压上界，寄生振铃另核。')
         diode_current('D_SN1', *_clamp_diode_current(op))
     if p.get('topology') == 'ACF-FORWARD':
         put('C_CL1', 'voltage', op['V_clamp'] + op['V_clamp_hump'], '钳位电容直流与纹波峰值之和。')
@@ -404,6 +421,10 @@ def evaluate_components(p, res=None):
         ref, kind = component['ref'], component['kind']
         item = config['items'].get(ref, {})
         row = dict(component, **{key:copy.deepcopy(item.get(key)) for key in (*TEXT_FIELDS, *RATING_FIELDS, 'capacitor_type')})
+        if blocking_ref(ref):
+            row['reverse_test_V'] = item.get('reverse_test_V')
+            if res and row['reverse_test_V'] is not None:
+                data[ref,'voltage'] = (row['reverse_test_V'], '指定外部反接或回灌工况的两端最大反压，独立于正常稳态。')
         row['quantity'] = component.get('quantity', 0 if kind == 'block' or ref == 'N_A' else 1)
         row_checks = []
         def check(metric, rule_key, rating_key, unit, actual_key=None, note=''):
@@ -457,6 +478,8 @@ def evaluate_components(p, res=None):
         rows.append(row)
         checks.extend(row_checks)
     active = {r['ref'] for r in rows}
+    from model_credibility import grades
+    grades(p, rows, config['items'])
     return dict(version=1, zone=config['zone'], source=SOURCE, note=SOURCE_NOTE, rows=rows, checks=checks,
                 counts={s:sum(c['state']==s for c in checks) for s in STATUS},
                 inactive_refs=sorted(set(config['items'])-active),

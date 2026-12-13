@@ -102,6 +102,18 @@ def example_tolerance_defaults(config):
 
 def apply_special_tolerance(spec, path, value):
     """Keep the sampled transformer/curve consistent with its nominal representation."""
+    cfg = spec.get('llc_magnetic_config') or {}
+    if (path in ('llc_lr','llc_lm') and spec.get('topology') == 'LLC'
+            and cfg.get('mode') == 'integrated' and cfg.get('source') in ('matrix','lcr')):
+        from llc_magnetic_model import magnetic_model
+        model = magnetic_model(spec)
+        # Vary the equivalent L at frozen effective ratio, preserving a positive matrix.
+        lr = value if path == 'llc_lr' else model['lr']
+        lm = value if path == 'llc_lm' else model['lm']
+        n = model['n']
+        spec['llc_magnetic_config'] = dict(cfg, lp_H=lr+lm, ls_H=lm/n**2,
+                                           short_H=lr, mutual_H=lm/n)
+        return True
     if path == PSR_AUTO_DIVIDER_SCALE:
         spec['psr_RfbL'] *= value
         return True

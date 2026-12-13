@@ -68,6 +68,42 @@ class InputRangeUIChecks(unittest.TestCase):
         self.assertIn('Vin max = 40V', self.app.input_case_note.get())
         self.assertIn('待计算', self.app.input_case_note.get())
 
+    def test_case_bar_and_jump(self):
+        from result_jump import open_jump
+        app = self.app
+        self.assertTrue(app.update_all())
+        self.root.update()
+        self.assertTrue(app._readings.winfo_ismapped())
+        app._case_choices['max'].invoke()
+        type(self).real_schedule(app)
+        self.assertFalse(app._readings.winfo_manager())
+        self.assertEqual(app.get_param('V_in'), 40)
+        app.request_update()
+        self.wait_design()
+        self.assertTrue(app._readings.winfo_ismapped())
+        app._reading_buttons[2].invoke()
+        self.assertEqual(app.selected_result_page(), 'eff')
+        popup = open_jump(app)
+        self.root.update()
+        search = popup.winfo_children()[0]
+        search.focus_force()
+        search.insert(0, 'BOM')
+        self.root.update()
+        search.event_generate('<Return>')
+        self.root.update()
+        self.assertEqual(app.selected_result_page(), 'bom')
+        self.assertIsNone(self.root.grab_current())
+        try:
+            app._parameter_toggle.invoke()
+            self.root.update()
+            self.assertTrue(app._result_nav_combo.winfo_ismapped())
+            self.assertFalse(app.left.winfo_ismapped())
+            app._focus_parameter_search()
+            self.root.update()
+            self.assertTrue(app.left.winfo_ismapped())
+        finally:
+            app._set_parameter_pane_visible(True)
+
     def test_legacy_configuration_migrates_without_invented_range(self):
         self.app._apply_config({'V_in': {'v': 25000, 'u': 'm'}})
         p = self.app.get_params()

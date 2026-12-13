@@ -63,9 +63,23 @@ def component_reference_tables(data):
         (f"{row['ref']} / {row['quantity'] or '参考'}", row['role'],
          row.get('manufacturer') or '—', row.get('model') or '—', row.get('package') or '—')
         for row in data['rows']], [.9, 2.2, 1.2, 1.7, 1.1]
+    grouped = {}
+    for row in data['rows']:
+        grade = row.get('credibility')
+        if not grade:
+            continue
+        record = grade.get('evidence') or {}
+        detail = ' · '.join(filter(None,(grade['basis'],grade['source'],grade['scope'],record.get('record'))))
+        key = (grade['label'],detail,grade['reason'])
+        grouped.setdefault(key,[]).append(row['ref'])
+    if grouped:
+        yield '器件模型可信度', ['位号','等级','模型依据与适用范围','验证记录或待补项'], [
+            ('、'.join(refs), *key) for key,refs in grouped.items()], [1.45,1.32,2.26,2.07]
     conditions = {}
     for row in data['rows']:
         detail = '。'.join(filter(None, (row.get('conditions'), row.get('note'))))
+        if row.get('reverse_test_V'):
+            detail = f"外部回灌最大反压 {row['reverse_test_V']:g} V。" + detail
         if detail:
             conditions.setdefault(detail, []).append(row['ref'])
     if conditions:

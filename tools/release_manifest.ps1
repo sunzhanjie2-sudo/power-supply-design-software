@@ -1,7 +1,7 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$Folder,
-      [switch]$Write, [string]$Target='manual', [string]$ReleaseId='20261023')
+      [switch]$Write, [string]$Target='manual', [string]$ReleaseId='20261023', [string]$Version)
 $ErrorActionPreference='Stop'
 $releaseRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../releases'))
 $bundle=(Resolve-Path -LiteralPath $Folder).Path
@@ -11,7 +11,7 @@ if ($Write) {
     $files=@(Get-ChildItem -LiteralPath $bundle -Recurse -File -Force | Where-Object FullName -ne $manifestPath | ForEach-Object {
         [ordered]@{path=$_.FullName.Substring($bundle.Length+1);bytes=$_.Length;sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash}
     })
-    [ordered]@{schema='power-design.release.v1';id=$ReleaseId;target=$Target;created=(Get-Date -Format o);
+    [ordered]@{schema='power-design.release.v1';id=$ReleaseId;version=$Version;target=$Target;created=(Get-Date -Format o);
         architecture='Windows-x64';files=$files} | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $manifestPath -Encoding UTF8
 }
 $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json

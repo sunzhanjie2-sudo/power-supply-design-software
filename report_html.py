@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 
 from docx import Document
 from docx.oxml.ns import qn
-from docx.table import Table
+from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 
 from component_report import component_reference_tables
@@ -20,12 +20,14 @@ from input_range_report import export_input_range_docx
 from report_acceptance_tables import (
     PENDING_HEADERS, SOURCE_NAMES, SUMMARY_HEADERS, _condition, _margin, _threshold, _unit,
     comparison_rows, display, endpoint_ids, simulation_step_rows, summary_tables,
+    metric_status, review_overview, STATUS_NAMES,
 )
 from report_architecture import (
     acceptance_columns, acceptance_sections, acceptance_snapshot, case_heading, missing_evidence_note,
 )
 from report_html_charts import build_charts
 from report_xlsx import _math_text
+from word_math_html import mathml as _mathml
 
 
 ASSETS = Path(__file__).resolve().parent / 'resources' / 'design_report'
@@ -83,7 +85,7 @@ def _evidence_case(item, case, label, ratings, views, links):
                      _text(_threshold(item,cell)), _text(display(margin*factor if margin is not None else None)),
                      _pill(decision), '<div class="trace-links">'+_plot_link(links,item['id'],case,source,views)+'</div>'))
     state = cell['status']
-    note = cell.get('calculation_error') or cell.get('reason') or ''
+    note = cell.get('calculation_error') or cell.get('pending_reason') or cell.get('reason') or ''
     if record := cell.get('measurement_record'):
         source = ' · '.join(filter(None,(record.get('source'),record.get('evidence_ref'))))
         if source:
@@ -120,7 +122,8 @@ def _acceptance_html(snapshot, labels, views, links, *, bom_in_calculation):
                     + _pill(item['cases'][case]['status'], f'{label} · {STATE_LABELS[item["cases"][case]["status"]]}')
                     + '</span>' for case,label in labels.items())
                 content = ''.join(_evidence_case(item,case,label,ratings,views,links) for case,label in labels.items())
-                cards.append(f'<details class="metric" id="metric-{_text(key)}" data-category="{category}" data-rail="{rail_id}">'
+                cards.append(f'<details class="metric" id="metric-{_text(key)}" data-category="{category}" data-rail="{rail_id}" '
+                             f'data-verdict="{metric_status(item, labels)}">'
                              f'<summary><span class="metric-name">{_text(name)}</span><span class="pills">{chips}</span></summary>'
                              f'<p class="muted">{_text(item["note"])}</p>{content}</details>')
             heading = f'<h4 class="device-heading">{_text(section_name)}</h4>' if section_name else ''
@@ -131,7 +134,7 @@ def _acceptance_html(snapshot, labels, views, links, *, bom_in_calculation):
         ('category', '器件 / 指标类型', '全部类型', categories),
         ('rail', '输出路', '全部输出路', {f'OUT{i}': f'OUT{i}' for i in rails}),
         ('case', '输入工况', '全部输入', labels),
-        ('state', '验收状态', '全部状态', {k:STATE_LABELS[k] for k in ('review','undefined','pass','stale')}),
+        ('state', '验收状态', '全部状态', {**STATE_LABELS, **{'metric-'+k:'综合 · '+v for k,v in STATUS_NAMES.items()}}),
     )
     select = ''.join(
         f'<label for="filter-{key}">{name}<select id="filter-{key}"><option value="">{all_items}</option>'
@@ -156,13 +159,33 @@ def _acceptance_html(snapshot, labels, views, links, *, bom_in_calculation):
         '<div class="filters js-only" aria-label="验收筛选">'
         '<label for="filter-search">搜索位号或指标<input id="filter-search" type="search" placeholder="例如 Q1 或纹波"></label>'
         f'{select}<button id="reset-filters" type="button" class="outline">清除筛选</button></div>'
+        + '<div class="metric-actions js-only"><button class="outline" id="open-visible">展开筛选结果</button> '
+          '<button class="outline" id="close-visible">收起明细</button> <a href="#review">返回评审结论</a></div>'
         + ''.join(blocks) + '<p id="empty-filter" hidden>当前筛选条件下没有指标。</p>'
         + basis + ''.join(extra) + '</section>')
 
 
+def _risk_map(snapshot, labels):
+    counts = review_overview(snapshot, labels)
+    if not sum(counts.values()):
+        return ''
+    segments, keys = [], []
+    for state, count in counts.items():
+        if not count:
+            continue
+        segments.append(f'<i class="{state}" style="flex:{count}"></i>')
+        keys.append(f'<a class="{state}" href="#acceptance" data-verdict-link="{state}">'
+                    f'{STATUS_NAMES[state]} <b>{count}</b></a>')
+    return ('<div class="risk-map"><div class="risk-bar" aria-hidden="true">'+''.join(segments)+'</div>'
+            '<div class="risk-keys">'+''.join(keys)+'<small>每项取各端点中最严的判定，点选查看明细</small></div></div>')
+
+
 def _summary_html(snapshot, evidence_columns, coverage, *, lead=''):
     summary = snapshot['summary']
-    line, failed, pending = summary_tables(snapshot, evidence_columns)
+    _, failed, pending = summary_tables(snapshot, evidence_columns)
+    keys = endpoint_ids(evidence_columns)
+    occurrences = sum(item['cases'][key]['status']=='review' for item in snapshot['rows'] for key in keys)
+    scope = '固定输入' if len(keys) == 1 else f'两端合计 {occurrences} 项次超限'
     groups = ''.join(
         _pill(group['summary']['state'],group['title']+' · '+group['summary']['label'])
         for group in snapshot['groups'])
@@ -173,7 +196,8 @@ def _summary_html(snapshot, evidence_columns, coverage, *, lead=''):
                     (*snapshot['evidence_notes'],missing_evidence_note(snapshot)) if note)
     return ('<section class="panel" id="review"><div class="section-heading"><h2>评审结论</h2>'
             f'<span class="pills">{groups}</span></div>{lead}<p class="summary-line">{_pill(summary["state"])} '
-            f'{_text(line)}</p>'
+            f'{len(snapshot["rows"])} 项独立指标 · {scope}</p>'
+            + _risk_map(snapshot, evidence_columns)
             + _table(SUMMARY_HEADERS,[row for _,row in failed],first_links=[key for key,_ in failed],compact=True)
             + coverage + pending_section + notes + '</section>')
 
@@ -240,46 +264,32 @@ def _image(doc, blip, alt):
     return f'<img loading="lazy" decoding="async" src="data:{image.content_type};base64,{encoded}" alt="{_text(alt)}">'
 
 
-def _mathml(node):
-    """Map the Word formula nodes produced by word_math to browser math."""
-    tag = node.tag.rsplit('}', 1)[-1]
-    children = {entry.tag.rsplit('}', 1)[-1]: entry for entry in node}
-
-    def body(name):
-        return _mathml(children[name]) if name in children else '<mrow></mrow>'
-
-    def prop(group, key, default):
-        entry = node.find(f'{qn("m:" + group)}/{qn("m:" + key)}')
-        return entry.get(qn('m:val'), default) if entry is not None else default
-
-    if tag == 'r':
-        value = node.findtext(qn('m:t')) or ''
-        token = ('mn' if re.fullmatch(r'[0-9.]+', value) else
-                 'mo' if value in '()[]=+-−·×±/:,;；≥≤≈<>' else 'mi')
-        style = ' mathvariant="normal"' if token == 'mi' and prop('rPr','sty','i') == 'p' else ''
-        return f'<{token}{style}>{_text(value)}</{token}>'
-    scripts = {'sSub':('msub','e','sub'), 'sSup':('msup','e','sup'), 'sSubSup':('msubsup','e','sub','sup'),
-               'f':('mfrac','num','den')}
-    if tag in scripts:
-        operator, *parts = scripts[tag]
-        return f'<{operator}>' + ''.join(map(body,parts)) + f'</{operator}>'
-    if tag == 'rad':
-        if prop('radPr','degHide','0') == '1':
-            return f'<msqrt>{body("e")}</msqrt>'
-        return f'<mroot>{body("e")}{body("deg")}</mroot>'
-    if tag == 'd':
-        expressions = [_mathml(entry) for entry in node if entry.tag == qn('m:e')]
-        separator = f'<mo>{_text(prop("dPr","sepChr",","))}</mo>'
-        return (f'<mrow><mo>{_text(prop("dPr","begChr","("))}</mo>' + separator.join(expressions)
-                + f'<mo>{_text(prop("dPr","endChr",")"))}</mo></mrow>')
-    if tag == 'nary':
-        operator = _text(prop('naryPr','chr','∑'))
-        return f'<mrow><msubsup><mo>{operator}</mo>{body("sub")}{body("sup")}</msubsup>{body("e")}</mrow>'
-    return '<mrow>' + ''.join(_mathml(entry) for entry in node if not entry.tag.endswith('Pr')) + '</mrow>'
-
-
 def _equation(node):
     return f'<math aria-label="{_text(_math_text(node))}">{_mathml(node)}</math>'
+
+
+def _native_table(grid):
+    """Read the physical cells once. Word reports repeat merged fields in row.cells."""
+    head, body = [], []
+    state_classes = {title:key for key,title in STATE_LABELS.items()}
+    for index, row in enumerate(grid.rows):
+        header = index == 0 or bool(row._tr.xpath('./w:trPr/w:tblHeader[not(@w:val="0")]'))
+        cells = []
+        for tc in row._tr.tc_lst:
+            text = _Cell(tc,grid).text
+            span = f' colspan="{tc.grid_span}"' if tc.grid_span > 1 else ''
+            content = _text(text) + ' '.join(_equation(m) for m in tc.xpath('.//m:oMath'))
+            if header:
+                role = 'colgroup' if span else 'col'
+                shade = next((k for k in ('Vinmin','Vinmax') if k in text), '')
+                cells.append(f'<th scope="{role}" class="{shade}"{span}>{content}</th>')
+            else:
+                if text in state_classes:
+                    content = _pill(state_classes[text])
+                cells.append(f'<td{span}>{content}</td>')
+        (head if header else body).append('<tr>'+''.join(cells)+'</tr>')
+    return ('<div class="table-wrap"><table><thead>'+''.join(head)+'</thead><tbody>'
+            + ''.join(body) + '</tbody></table></div>')
 
 
 def _document_sections(doc, nodes, *, level=1, leading='关键计算结果'):
@@ -292,17 +302,14 @@ def _document_sections(doc, nodes, *, level=1, leading='关键计算结果'):
                 headers = [cell.text for cell in grid.rows[0].cells]
                 pictures = [
                     '<div class="figure-cell"><strong>'+_text(headers[i])+'</strong>'
+                    + (f'<p>{_text(cell.text.strip())}</p>' if cell.text.strip() else '')
                     + ''.join(_image(doc,b,headers[i] or title or '报告图') for b in cell._tc.xpath('.//a:blip'))+'</div>'
                     for row in grid.rows if row._tr.xpath('.//a:blip')
                     for i,cell in enumerate(row.cells)
                 ]
                 blocks.append('<div class="figure-pair">'+''.join(pictures)+'</div>')
             else:
-                values = []
-                for row in grid.rows[1:]:
-                    values.append([_text(cell.text) + ' '.join(_equation(m) for m in cell._tc.xpath('.//m:oMath'))
-                                   for cell in row.cells])
-                blocks.append(_table([c.text for c in grid.rows[0].cells],values,rich=True))
+                blocks.append(_native_table(grid))
             continue
         if node.tag != qn('w:p'):
             continue
@@ -383,10 +390,15 @@ def _write_html_page(path, *, title, navigation, body, labels, views, context=''
         f'<title>{_text(title)}</title><style>{css}</style></head><body id="top">'
         '<a class="skip" href="#review">跳到评审结论</a><div class="report-layout">'
         '<aside><div class="side-brand"><span aria-hidden="true">∿</span><strong>开关电源设计</strong></div>'
+        '<button class="outline js-only" id="print-report">打印完整报告</button>'
         f'<nav aria-label="报告目录">{navigation}</nav></aside><main>'
         f'<header class="hero"><div class="report-date">{stamp} UTC+08:00</div><h1>{_text(title)}</h1>'
         f'{subtitle}{tags}</header>'
         f'{body}</main></div>'
+        '<dialog id="image-dialog" aria-labelledby="figure-title"><div class="viewer-bar">'
+        '<strong id="figure-title"></strong><button class="outline" id="actual-size">原图大小</button>'
+        '<button class="outline" id="close-image">关闭</button></div>'
+        '<div class="image-frame"><img id="enlarged" alt=""></div></dialog>'
         f'<script id="chart-data" type="application/json">{data}</script><script>{script}</script></body></html>'
     )
     target = Path(path)
@@ -403,18 +415,21 @@ def _write_html_page(path, *, title, navigation, body, labels, views, context=''
     return target
 
 
-def export_input_range_html(path, range_result, *, compensation_state=None, mos_real_time=False, tolerance_result=None):
+def export_input_range_html(path, range_result, *, compensation_state=None, mos_real_time=False, tolerance_result=None,
+                            progress=None):
     base = range_result['base_spec']
     snapshot = acceptance_snapshot(base,range_result)
     columns, _ = acceptance_columns(snapshot,range_result)
     labels = _case_labels(columns,range_result,base)
+    if progress:
+        progress('生成可交互的波形和验收图表。')
     views, links = build_charts(range_result,snapshot,labels)
 
     # Reuse the native report's tables, equations and figures.
     doc = Document()
     result = export_input_range_docx(None,range_result,document=doc,save=False,include_acceptance=False,
                                      compensation_state=compensation_state,mos_real_time=mos_real_time,
-                                     tolerance_result=tolerance_result)
+                                     tolerance_result=tolerance_result,progress=progress)
     nav, calculation = _module_markup(_document_sections(doc,list(doc.element.body)), 'calculation')
     title = design_report_title(base,range_result.get('power_supply_name'))
     notes = [f'{labels[c["id"]]} 求解失败。{c.get("error") or "该端点无结果。"}'
@@ -432,6 +447,8 @@ def export_input_range_html(path, range_result, *, compensation_state=None, mos_
         snapshot,labels,views,links,bom_in_calculation=bool(result['successful_cases']) and base['topology'] != 'LLC')
         + _curves_html(views,labels,_steps_html(range_result,snapshot,columns,labels))
         + f'<section class="panel" id="calculation"><h2>计算明细</h2>{calculation}</section>')
+    if progress:
+        progress('组装评审首页、曲线和计算明细。')
     target = _write_html_page(path,title=title,navigation=navigation,body=body,labels=labels,views=views)
     result.update(path=str(target),displayed_case_count=len(labels),chart_count=len(views),
                   acceptance_summary=snapshot['summary'])

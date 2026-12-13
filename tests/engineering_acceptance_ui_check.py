@@ -99,7 +99,7 @@ class AcceptanceUIChecks(unittest.TestCase):
         self.assertLessEqual(top + height, components.winfo_height())
         self.assertEqual(performance.get_children(),
                          tuple(f'out{index}_{kind}' for index in range(1, 7) for kind in
-                               ('voltage_low','voltage_high','ripple','transient')) + ('phase_margin', 'eta'))
+                               ('voltage_low','voltage_high','ripple','transient')) + ('phase_margin',))
         self.assertEqual(performance.yview(), (0., 1.))
 
         canvas = panel.scroll.canvas
@@ -113,7 +113,7 @@ class AcceptanceUIChecks(unittest.TestCase):
         self.assertGreater(canvas.yview()[0], 0.)
         canvas.yview_moveto(1.)
         self.root.update()
-        self.assertTrue(performance.bbox('eta'))
+        self.assertTrue(performance.bbox('phase_margin'))
         self.assertLessEqual(performance.winfo_rooty() + performance.winfo_height(),
                              canvas.winfo_rooty() + canvas.winfo_height())
 
@@ -148,21 +148,21 @@ class AcceptanceUIChecks(unittest.TestCase):
 
     def test_measurement_saves_one_endpoint_and_preserves_legacy_metadata(self):
         panel = self.panel
-        old = manual_measurement(dict(self.p, L=31.e-6), 'eta', 'Vinmax', .87,
-                                 source='旧功率计', conditions='30V/24W')
+        old = manual_measurement(dict(self.p, L=31.e-6), 'phase_margin', 'Vinmax', 43.,
+                                 source='旧频响分析仪', conditions='30V/24W')
         self.p['engineering_acceptance'] = normalize(dict(
             criteria=[dict(id='eta', enabled=False, limit=.99)],
             issues=[dict(id='I1', title='启动尖峰待改进')],
             measurements=[old]))
         panel.refresh()
-        tree = self.select('eta')
-        self.assertEqual(tree.set('eta', 'Vinmin_state'), '满足')
-        self.assertRegex(tree.set('eta', 'target'), r'≥ 0\.9\b')
+        tree = self.select('phase_margin')
+        self.assertEqual(tree.set('phase_margin', 'Vinmin_state'), '满足')
+        self.assertRegex(tree.set('phase_margin', 'target'), r'> 45\b')
         panel.detail_button.invoke()
         self.root.update()
-        self.assertIn('效率', panel.evidence_title.cget('text'))
+        self.assertIn('相位裕度', panel.evidence_title.cget('text'))
         fields = panel.measurement['Vinmin']
-        for key, value in dict(value='.88', source='功率计', conditions='20V/24W/25°C',
+        for key, value in dict(value='44', source='频响分析仪', conditions='20V/24W/25°C',
                                evidence_ref='bench.csv').items():
             fields[key].set(value)
         with patch('loss_model.compute_design', side_effect=AssertionError('editor must not calculate')):
@@ -182,8 +182,8 @@ class AcceptanceUIChecks(unittest.TestCase):
         self.assertIn('失效', panel.case_detail['Vinmax'].cget('text'))
         self.p = encoded
         panel.refresh()
-        self.assertEqual(tree.set('eta', 'Vinmin_state'), '超限')
-        self.assertEqual(panel.rows['eta']['cases']['Vinmin']['measurement'], .88)
+        self.assertEqual(tree.set('phase_margin', 'Vinmin_state'), '超限')
+        self.assertEqual(panel.rows['phase_margin']['cases']['Vinmin']['measurement'], 44.)
         panel.request_refresh()
         self.assertEqual(len(self.refreshes), 1)
         imports = []

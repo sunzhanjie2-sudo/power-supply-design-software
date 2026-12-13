@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "parts": {
+    "SS3H10-E3/57T": {
+      "manufacturer": "Vishay General Semiconductor",
+      "kind": "diode",
+      "source_url": "https://www.vishay.com/docs/98084/_p_ss3h10.txt",
+      "pins": [
+        "A",
+        "K"
+      ],
+      "note": "SS3H10，E3/57T 为订货后缀。",
+      "sha256": "be9ee3b723a351f8a9ffd18532ab2d01bcc1d632ae1b58f9306e14e18768b176",
+      "subcircuit": "ss3h10"
+    },
+    "ES3D-M3/57T": {
+      "manufacturer": "Vishay General Semiconductor",
+      "kind": "diode",
+      "source_url": "https://www.vishay.com/docs/88044/es3d.txt",
+      "pins": [
+        "A",
+        "K"
+      ],
+      "note": "Vishay ES3D 设计工具提供的 SPICE3 卡。",
+      "sha256": "e063715d155b67782b4b9ac94bcdca7ab18c258d1f421ea1b93792d74702393f",
+      "subcircuit": "ES3D"
+    },
+    "IRF9640PbF": {
+      "manufacturer": "Vishay Siliconix",
+      "kind": "pmos",
+      "source_url": "https://www.vishay.com/docs/90302/sihf9640.lib",
+      "pins": [
+        "D",
+        "G",
+        "S"
+      ],
+      "note": "Vishay 91086 对应 90302 Rev. A，1/2/3 为 D/G/S。",
+      "sha256": "a72a2e6d443704057d0b8ad82749936c57b714a696a1e89f49aba41e01d4ee71",
+      "subcircuit": "irf9640"
+    },
+    "DMP6023LE-13": {
+      "manufacturer": "Diodes Incorporated",
+      "kind": "pmos",
+      "source_url": "https://www.diodes.com/spice/download/2345/DMP6023LE.spice.txt",
+      "pins": [
+        "D",
+        "G",
+        "S"
+      ],
+      "note": "DMP6023LE，10/20/30 分别经 RD、RG、RS 接 D/G/S。",
+      "sha256": "c2beebd9c222c03f62c5d5221c0be34bfdbf24371d78535897411482aace1adf",
+      "subcircuit": "DMP6023LE"
+    },
+    "BSC500N20NS3GATMA1": {
+      "manufacturer": "Infineon Technologies",
+      "kind": "nmos",
+      "source_url": "https://www.infineon.com/assets/row/public/documents/24/50/infineon-powermosfet-optimos-pspice-200v-n-channel-simulationmodels-en.zip",
+      "pins": [
+        "D",
+        "G",
+        "S"
+      ],
+      "note": "OptiMOS 3 三端电气模型。名称中的 L1 是英飞凌模型变体编号。",
+      "sha256": "98ae8acd47b7a1f71f62a5ffe5f8764513dd85352cd0c5a047059ff24e53a743",
+      "subcircuit": "BSC500N20NS3_L1",
+      "member": "OptiMOS3/OptiMOS3_200V_LTSpice.lib",
+      "archive_sha256": "68b9a418ef021f2dfbe6a9ebed7f7fcdf64a6db145d338b71ec10df734b3dc64"
+    },
+    "IPP65R190CFD7": {
+      "manufacturer": "Infineon Technologies",
+      "kind": "nmos",
+      "source_url": "https://www.infineon.com/assets/row/public/documents/24/50/infineon-power-coolmos-cfd7-mosfet-650v-spice-simulationmodels-en.zip",
+      "pins": [
+        "D",
+        "G",
+        "S"
+      ],
+      "note": "CoolMOS CFD7 650 V 三端电气模型。厂家变体 L1 与软件证据分级独立。",
+      "sha256": "02ac6634f47c25be04e8de3c6eec4ec8cf403b659001b7f176c8f98bb6e9ce3b",
+      "subcircuit": "IPP65R190CFD7_L1",
+      "member": "IFX_CFD7_650V.lib",
+      "archive_sha256": "5a6341084202debb0f8f230b8809c090434ea9526c8e0defe3d2e07a832ff48d"
+    },
+    "CSD17577Q3A": {
+      "manufacturer": "Texas Instruments",
+      "kind": "nmos",
+      "source_url": "https://www.ti.com/lit/zip/slpm139",
+      "pins": [
+        "D",
+        "G",
+        "S"
+      ],
+      "note": "TI 未加密 PSpice Rev. B，1/2/3 为 D/G/S。",
+      "sha256": "c9005c860dcb55e2d24b8a3df9c2d2bde20bde9a5062cfae4e299d58003b682f",
+      "subcircuit": "CSD17577Q3A",
+      "member": "CSD17577Q3A.lib",
+      "archive_sha256": "ed74dd5a61110079c1ee160932bd9fb95a133a590d9e6115cad9af7129171e06"
+    },
+    "CSD17576Q5B": {
+      "manufacturer": "Texas Instruments",
+      "kind": "nmos",
+      "source_url": "https://www.ti.com/lit/zip/slpm127",
+      "pins": [
+        "D",
+        "G",
+        "S"
+      ],
+      "note": "TI 未加密 PSpice Rev. B，1/2/3 为 D/G/S。",
+      "sha256": "806dfc6a2d256500e714531eb0141f6655b73c3468785515421f7cb92ba34530",
+      "subcircuit": "CSD17576Q5B",
+      "member": "CSD17576Q5B.lib",
+      "archive_sha256": "cf9f17c203d093118a0172c5549dbf7ba3d8132932c4a61a4c07f7e6c7144ace"
+    },
+    "STPS5H100B-TR": {
+      "manufacturer": "STMicroelectronics",
+      "kind": "diode",
+      "source_url": "https://www.st.com/resource/en/spice_model/st_power_schottky_diodes_pspice_models_v6.zip",
+      "pins": [
+        "A",
+        "K"
+      ],
+      "note": "待导入 ST 原厂库，确认封装对应的模型声明与引脚。"
+    },
+    "STPST10H100": {
+      "manufacturer": "STMicroelectronics",
+      "kind": "diode",
+      "source_url": "https://www.st.com/resource/en/spice_model/st_power_schottky_diodes_pspice_models_v6.zip",
+      "pins": [
+        "A",
+        "K"
+      ],
+      "note": "待导入 ST 原厂库，确认封装对应的模型声明与引脚。"
+    },
+    "STTH8L06D": {
+      "manufacturer": "STMicroelectronics",
+      "kind": "diode",
+      "source_url": "https://www.st.com/resource/en/spice_model/st_ultrafast_600v_diodes_pspice_models_v5.zip",
+      "pins": [
+        "A",
+        "K"
+      ],
+      "note": "待导入 ST 原厂库，确认封装对应的模型声明与引脚。"
+    },
+    "STTH3R06S": {
+      "manufacturer": "STMicroelectronics",
+      "kind": "diode",
+      "source_url": "https://www.st.com/resource/en/spice_model/st_ultrafast_600v_diodes_pspice_models_v5.zip",
+      "pins": [
+        "A",
+        "K"
+      ],
+      "note": "待导入 ST 原厂库，确认封装对应的模型声明与引脚。"
+    },
+    "STP15N95K5": {
+      "manufacturer": "STMicroelectronics",
+      "kind": "nmos",
+      "source_url": "https://www.st.com/resource/en/spice_model/stp15n95k5_spice.zip",
+      "pins": [
+        "D",
+        "G",
+        "S"
+      ],
+      "note": "待导入 ST 原厂库，确认封装对应的模型声明与引脚。"
+    },
+    "US3M": {
+      "manufacturer": "Nexperia",
+      "kind": "diode",
+      "source_url": "https://www.nexperia.com/product/US3M",
+      "pins": [
+        "A",
+        "K"
+      ],
+      "note": "未确认 Nexperia 原厂 SPICE 文件。同名异厂或手册拟合不可替代。"
+    },
+    "STPSC10H12G2Y-TR": {
+      "manufacturer": "STMicroelectronics",
+      "kind": "diode",
+      "source_url": "https://www.st.com/en/diodes-and-rectifiers/stpsc10h12g2y-tr.html",
+      "pins": [
+        "A",
+        "K"
+      ],
+      "note": "本机归档的原厂模型，沿用已核对的引脚和文件摘要。",
+      "sha256": "077c6b87ca3edd7aee2b4b9e31b6df42a440e302f1a822ff4210ff3b1d7c34cc",
+      "subcircuit": "STPSC10H12G2Y-TR"
+    },
+    "US1D-13-F": {
+      "manufacturer": "Diodes Incorporated",
+      "kind": "diode",
+      "source_url": "https://www.diodes.com/part/view/US1D",
+      "pins": [
+        "A",
+        "K"
+      ],
+      "note": "本机归档的原厂模型，沿用已核对的引脚和文件摘要。",
+      "sha256": "cb8e24b43245d7038659c9d76c83cc945e15ab65985c8f2a5bcd6dd8ea3f55eb",
+      "subcircuit": "DI_US1D"
+    },
+    "STB20N95K5": {
+      "manufacturer": "STMicroelectronics",
+      "kind": "nmos",
+      "source_url": "https://www.st.com/en/power-transistors/stb20n95k5.html",
+      "pins": [
+        "D",
+        "G",
+        "S"
+      ],
+      "note": "本机归档的原厂模型，沿用已核对的引脚和文件摘要。",
+      "sha256": "e45771b3f5a92a1be8990795942c4b92d0e002dad0b2ef2cb294a95f4dc65cbc",
+      "subcircuit": "STB20N95K5_V2"
+    }
+  }
+}

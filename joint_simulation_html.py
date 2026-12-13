@@ -21,11 +21,15 @@ def _overview(context, columns, receipt):
     review = context['review']
     snapshot = review['acceptance']
     lead = '<p class="summary-line">'+_pill('review' if review['workflow_incomplete'] else 'pass',review['workflow'])+'</p>'
-    missing = [label for available,label in (
-        (context['field_available'],'电磁场解'),(context['margin_available'],'回填矩阵'),
-        (receipt['complete_design_snapshot'],'设计计算快照'),(receipt['circuit_evidence_available'],'电路仿真'))
-        if not available]
-    coverage = (f'<p class="coverage">待补主要证据 · {_text("、".join(missing))}</p>' if missing else '')
+    stages = ((context['field_available'],'电磁场解','field'),(context['margin_available'],'回填矩阵','field'),
+              (receipt['complete_design_snapshot'],'设计计算快照','calculation'),
+              (receipt['circuit_evidence_available'],'电路仿真','circuit'))
+    ribbon = ''.join(f'<a href="#{target}"><small>0{i}　{label}</small>'
+                     + _pill('pass' if ready else 'undefined','有记录' if ready else '待补')+'</a>'
+                     for i,(ready,label,target) in enumerate(stages,1))
+    lead += f'<div class="stage-ribbon" aria-label="本次证据">{ribbon}</div>'
+    coverage = ('<p class="coverage">待补主要证据见上方标记，打开对应章节核对原因。</p>'
+                if any(not ready for ready,_,_ in stages) else '')
     coverage += _table(('关键指标','本次值'),context['key_results'],compact=True)
     if review['review_rows']:
         expanded = ' open' if review['workflow_incomplete'] else ''

@@ -1,13 +1,58 @@
 """A widget-owned, vertically scrollable results host for long chart pages.
 
 Place charts and tables in ``view.content``. Their requested heights are kept;
-only their widths follow the viewport. No application-wide wheel binding or
-periodic polling is used, and dynamically created children are supported.
+only their widths follow the viewport. Wheel routes use widget classes and the
+nearest scrolling view, including for dynamically created children.
 """
 from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
+
+
+def _wheel_units(event):
+    button = getattr(event, 'num', None)
+    if button == 4:
+        return -1
+    if button == 5:
+        return 1
+    delta = getattr(event, 'delta', 0)
+    if not delta:
+        return 0
+    return (-1 if delta > 0 else 1) * max(1, abs(delta) // 120)
+
+
+def _scroll_input_form(event):
+    """Route a field's wheel to its enclosing form, stopping at its dialog."""
+    steps = _wheel_units(event)
+    widget = event.widget
+    while steps and isinstance(widget, tk.Misc) and not isinstance(widget, (tk.Tk, tk.Toplevel)):
+        if isinstance(widget, tk.Canvas) and widget.cget('yscrollcommand'):
+            start, end = widget.yview()
+            if end - start < .999999:
+                yview = getattr(widget, '_input_yview', widget.yview)
+                yview('scroll', steps, 'units')
+                return 'break'
+        widget = widget.master
+    return None
+
+
+def install_input_wheel(root):
+    """Replace wheel editing once per Tk interpreter, including future dialogs."""
+    owner = root._root()
+    if getattr(owner, '_input_wheel_installed', False):
+        return
+    window_system = owner.tk.call('tk', 'windowingsystem')
+    events = ('<MouseWheel>',)
+    if window_system == 'x11':
+        events += ('<Button-4>', '<Button-5>')
+    elif window_system == 'aqua':
+        events += ('<Option-MouseWheel>',)
+    # Keep the posted dropdown's Listbox, native tables, and canvas zoom bindings.
+    for widget_class in ('TCombobox', 'TSpinbox', 'Spinbox', 'TEntry', 'Entry', 'TScale', 'Scale'):
+        for event in events:
+            owner.bind_class(widget_class, event, _scroll_input_form)
+    owner._input_wheel_installed = True
 
 
 class ScrollableResults(ttk.Frame):
@@ -21,8 +66,7 @@ class ScrollableResults(ttk.Frame):
 
     _WHEEL_EVENTS = ('<MouseWheel>', '<Button-4>', '<Button-5>')
     _NATIVE_WHEEL_CLASSES = frozenset({
-        'TCombobox', 'Combobox', 'Spinbox', 'TSpinbox', 'Text', 'Listbox',
-        'Treeview', 'TTreeview', 'Scrollbar', 'TScrollbar',
+        'Text', 'Listbox', 'Treeview', 'TTreeview', 'Scrollbar', 'TScrollbar',
     })
 
     def __init__(self, parent, *, background=None, scroll_increment=24, **kwargs):
@@ -51,11 +95,17 @@ class ScrollableResults(ttk.Frame):
         for sequence in self._WHEEL_EVENTS:
             self._wheel_commands[sequence] = self.bind_class(
                 self._wheel_tag, sequence, self._on_mousewheel)
-        self._map_binding = self._toplevel.bind('<Map>', self._on_map, add='+')
+        # Each child gets its own Map event. Dispatch it once per window,
+        # regardless of how many result pages the notebook contains.
+        count = getattr(self._toplevel, '_result_view_count', 0)
+        if not count:
+            self._toplevel._result_map_binding = self._toplevel.bind(
+                '<Map>', self._route_map, add='+')
+        self._map_binding = self._toplevel._result_map_binding
+        self._toplevel._result_view_count = count + 1
         self.canvas.bind('<Configure>', self._schedule_sync, add='+')
         self.content.bind('<Configure>', self._schedule_sync, add='+')
         self.bind('<Destroy>', self._on_destroy, add='+')
-        self._bind_descendants(self)
         self._schedule_sync()
 
     def _belongs_to_view(self, widget):
@@ -66,7 +116,7 @@ class ScrollableResults(ttk.Frame):
         return False
 
     def _uses_native_wheel(self, widget):
-        """Do not steal selection changes or a nested table/text scroll."""
+        """Leave scrolling of text, lists and nested views to their own widget."""
         while isinstance(widget, tk.Misc) and widget is not self:
             if isinstance(widget, ScrollableResults) and widget is not self:
                 return True
@@ -75,27 +125,26 @@ class ScrollableResults(ttk.Frame):
             widget = getattr(widget, 'master', None)
         return False
 
-    def _bind_descendants(self, widget):
-        if self._closed:
+    @staticmethod
+    def _route_map(event):
+        widget = event.widget
+        if getattr(widget, '_result_wheel_routed', False):
             return
-        try:
-            if isinstance(widget, ScrollableResults) and widget is not self:
+        owner = widget
+        while isinstance(owner, tk.Misc) and not isinstance(owner, (tk.Tk, tk.Toplevel)):
+            if isinstance(owner, ScrollableResults):
+                if owner._closed:
+                    return
+                try:
+                    if not owner._uses_native_wheel(widget):
+                        tags = widget.bindtags()
+                        if owner._wheel_tag not in tags:
+                            widget.bindtags((owner._wheel_tag,) + tags)
+                    widget._result_wheel_routed = True
+                except tk.TclError:
+                    pass  # The figure was destroyed by an earlier Map binding.
                 return
-            if not self._uses_native_wheel(widget):
-                tags = widget.bindtags()
-                if self._wheel_tag not in tags:
-                    widget.bindtags((self._wheel_tag,) + tags)
-            for child in widget.winfo_children():
-                self._bind_descendants(child)
-        except tk.TclError:
-            # A figure may be replaced between a geometry notification and
-            # the idle update. Its replacement is bound when it is mapped.
-            return
-
-    def _on_map(self, event):
-        if not self._closed and self._belongs_to_view(event.widget):
-            self._bind_descendants(event.widget)
-            self._schedule_sync()
+            owner = owner.master
 
     def _schedule_sync(self, _event=None):
         if not self._closed and self._sync_job is None:
@@ -125,7 +174,7 @@ class ScrollableResults(ttk.Frame):
         return 900
 
     def sync(self):
-        """Refresh the scroll extent and wheel routes after a layout change."""
+        """Refresh the scroll extent after a layout change."""
         if self._closed:
             return
         if self._sync_job is not None:
@@ -147,7 +196,6 @@ class ScrollableResults(ttk.Frame):
             self.canvas.configure(scrollregion=(0, 0, width, max(1, height)))
             if requested <= self.canvas.winfo_height():
                 self.canvas.yview_moveto(0)
-            self._bind_descendants(self)
         except tk.TclError:
             return
 
@@ -163,18 +211,10 @@ class ScrollableResults(ttk.Frame):
             start, end = self.canvas.yview()
             if end - start >= .999999:
                 return None
-            number = getattr(event, 'num', None)
-            if number == 4:
-                steps = -3
-            elif number == 5:
-                steps = 3
-            else:
-                delta = getattr(event, 'delta', 0)
-                if not delta:
-                    return None
-                steps = -int(delta / 120) if abs(delta) >= 120 else (-1 if delta > 0 else 1)
-                steps *= 3
-            self.canvas.yview_scroll(steps, 'units')
+            steps = _wheel_units(event)
+            if not steps:
+                return None
+            self.canvas.yview_scroll(3 * steps, 'units')
             return 'break'
         except (tk.TclError, AttributeError, TypeError):
             return None
@@ -189,10 +229,12 @@ class ScrollableResults(ttk.Frame):
             except tk.TclError:
                 pass
             self._sync_job = None
-        try:
-            self._toplevel.unbind('<Map>', self._map_binding)
-        except tk.TclError:
-            pass
+        self._toplevel._result_view_count -= 1
+        if not self._toplevel._result_view_count:
+            try:
+                self._toplevel.unbind('<Map>', self._map_binding)
+            except tk.TclError:
+                pass
         for sequence, command in self._wheel_commands.items():
             try:
                 self.unbind_class(self._wheel_tag, sequence)

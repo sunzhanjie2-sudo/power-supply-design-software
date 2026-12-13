@@ -3,22 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>新建 打开与保存系统工程 · 开关电源设计软件操作教程</title>
+  <title>新建、打开与保存系统工程 · 开关电源设计软件操作教程</title>
   <link rel="stylesheet" href="book.css">
 </head>
 <body>
   <nav aria-label="教程导航"><a href="index.html">操作教程目录</a></nav>
-  <main><h1>01  新建 打开与保存系统工程</h1>
+  <main><h1>01  新建、打开与保存系统工程</h1>
 <p>系统工程保存供电节点、连接、布局和各单元参数。单元配置保存一台电源的设计。把两类文件分开命名，重开时就能找到需要继续的工作。</p>
-<p class='entry'>启动桌面程序，进入“辅源架构设计工作区”。</p>
+<p class='entry'>启动桌面程序，进入“电源树 / 系统架构”。按 F1 打开帮助中心。</p>
 <h2>操作步骤</h2><ol>
 <li><strong>选择工程起点</strong> 点“新建工程”建立项目。学习时可从“架构示例”载入“分阶段电源树 · 联合启停”。切换示例前按提示保存正在编辑的工程。</li>
 <li><strong>编辑后保存节点</strong> 在“工程名称”填写本次设计的名称。在画布选中节点或支路，在属性检查器改动后点“保存节点修改”或“保存支路修改”。</li>
 <li><strong>回存单元设计</strong> 双击开关电源模块进入计算器，改好参数后点“返回系统架构”。LDO 使用“返回系统架构并保存”。两种操作都把单元当前参数回存到系统工程。</li>
-<li><strong>保存为可交接的文件</strong> 点顶部“保存系统工程”，选择文件名与目录。另需交接单元时，在其计算器使用“文件 → 保存配置”。</li>
-<li><strong>复核重开的内容</strong> 用“打开工程 / 原配置”选择刚保存的 JSON。核对模块、供电连线、输出编号，再打开单元确认改动。若打开的是旧单元 JSON，软件会把它导入为单个电源模块。</li>
+<li><strong>保存为可交接的文件</strong> 回到电源树，点“保存工程”或按 Ctrl+S。保留原方案用“文件 → 另存为”。只交接一个电源时，在单元内用“文件 → 保存配置”。</li>
+<li><strong>核实文件</strong> 从“打开 / 导入…”重开刚保存的 JSON。看连线、输出编号，再进入单元确认改动。只看到一个电源模块时，检查是否误选了单元 JSON。</li>
 </ol>
-<figure><a href="screens/project.jpg" target="_blank" aria-label="查看原图 辅源架构工作区的工程入口"><img src="screens/project.jpg" alt="辅源架构工作区的工程入口"></a><figcaption>图 1-1　辅源架构工作区的工程入口</figcaption><p>从上方定位新建、打开和保存工程。双击画布上的电源模块可以进入单元设计。</p></figure>
+<figure><a href="screens/workbench-tree.jpg" target="_blank" aria-label="查看原图 从电源树查找单元"><img src="screens/workbench-tree.jpg" alt="从电源树查找单元"></a><figcaption>图 1-1　从电源树查找单元</figcaption><p>先看上方的系统检查摘要，再用右侧目录定位电源。双击画布上的电源模块进入单元设计。</p></figure>
 <h2>输入字段</h2><div class="table"><table><caption>表 1-1　主要字段与使用位置</caption><thead><tr>
 <th scope="col">字段或选项</th>
 <th scope="col">单位或取值</th>

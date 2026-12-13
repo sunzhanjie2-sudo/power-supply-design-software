@@ -6,13 +6,16 @@ from tkinter import font, ttk, messagebox
 
 from component_management import (normalize_management, evaluate_components, CAP_TYPES,
                                   RATINGS_BY_KIND, RATING_FIELDS, RULES, SOURCE_NOTE, TEXT_FIELDS,
-                                  rating_text, check_text)
+                                  rating_text, check_text, blocking_ref)
 
 class ComponentManager(ttk.Frame):
-    def __init__(self, parent, context, changed, *, on_select=None, on_view_topology=None, viewport=None):
+    def __init__(self, parent, context, changed, *, on_select=None, on_view_topology=None, viewport=None,
+                 on_library_change=None, on_grade_saved=None):
         super().__init__(parent, padding=8)
         self.context, self.changed = context, changed
         self.on_select = on_select
+        self.on_library_change = on_library_change
+        self.on_grade_saved = on_grade_saved
         self.config_data = normalize_management()
         self.current = None
         self.loading = False
@@ -36,11 +39,13 @@ class ComponentManager(ttk.Frame):
         scope_note.pack(side='left', fill='x', expand=True)
         policy = ttk.Button(scope, text='设置降额规则…', command=self.edit_policy)
         policy.pack(side='right', padx=(8, 0))
+        library = ttk.Button(scope, text='原厂器件模型库…', command=self.open_vendor_library)
+        library.pack(side='right', padx=(8, 0))
         box = ttk.Frame(self); box.grid(row=2, column=0, sticky='nsew')
         box.columnconfigure(0, weight=1); box.rowconfigure(0, weight=1)
-        cols = ('ref', 'role', 'manufacturer', 'model', 'package', 'rating', 'status')
+        cols = ('ref', 'role', 'confidence', 'manufacturer', 'model', 'package', 'rating', 'status')
         self.tree = ttk.Treeview(box, columns=cols, show='headings', height=15, selectmode='browse', style='BOM.Treeview')
-        for key,label,width in zip(cols, ('位号','器件与输出','制造商','型号','封装','额定值','初筛状态'), (90,220,130,160,120,250,145)):
+        for key,label,width in zip(cols, ('位号','器件与输出','模型可信度','制造商','型号','封装','额定值','初筛状态'), (90,200,160,120,160,110,235,145)):
             self.tree.heading(key, text=label); self.tree.column(key, width=width, minwidth=75, stretch=True)
         self.tree.grid(row=0, column=0, sticky='nsew')
         sy = ttk.Scrollbar(box, command=self.tree.yview); sy.grid(row=0,column=1,sticky='ns')
@@ -55,6 +60,7 @@ class ComponentManager(ttk.Frame):
         for c in (1,3,5): detail.columnconfigure(c, weight=1)
         labels = [('manufacturer','制造商'),('model','型号'),('package','封装'),
                   ('voltage_V','耐压 / V'),('current_rms_A','允许 RMS / A'),
+                  ('reverse_test_V','回灌最大反压 / V'),
                   ('current_avg_A','允许正向平均 / A'),('current_peak_A','允许重复峰值 / A'),
                   ('ripple_A','纹波能力 / A RMS'),('power_W','额定功耗 / W'),
                   ('capacitor_type','电容类型'),
@@ -77,6 +83,8 @@ class ComponentManager(ttk.Frame):
         ttk.Label(self._form_footer, textvariable=self.selected_label).pack(side='left',fill='x',expand=True)
         self._apply_button = ttk.Button(self._form_footer, text='应用当前器件', command=self.apply_item)
         self._apply_button.pack(side='right')
+        self._grade_button = ttk.Button(self._form_footer, text='配置等级…', command=self.edit_evidence)
+        self._grade_button.pack(side='right', padx=6)
         self._view_button = None
         if on_view_topology is not None:
             self._view_button = ttk.Button(self._form_footer, text='在拓扑中查看',
@@ -100,7 +108,7 @@ class ComponentManager(ttk.Frame):
         def wrap(event):
             width=max(250,event.width-20)
             summary_label.configure(wraplength=width)
-            scope_note.configure(wraplength=max(80, width - policy.winfo_reqwidth() - 8))
+            scope_note.configure(wraplength=max(80, width - policy.winfo_reqwidth() - library.winfo_reqwidth() - 16))
             footnote.configure(wraplength=width)
         self.bind('<Configure>',wrap)
         self.rows = {}
@@ -111,7 +119,7 @@ class ComponentManager(ttk.Frame):
                 if height > 1:
                     # Keep most of the first screen for the list. The outer
                     # scroll view keeps all fields below the list reachable.
-                    rows = max(10, min(24, (int(height * .65) - 24) // (table_size + 12)))
+                    rows = max(10, min(24, (int(height * .8) - 24) // (table_size + 12)))
                     if int(self.tree.cget('height')) != rows:
                         self.tree.configure(height=rows)
 
@@ -128,6 +136,8 @@ class ComponentManager(ttk.Frame):
         columns = self._form_columns or 3
         kind = self.rows.get(self.current, {}).get('kind')
         fields = set(TEXT_FIELDS).union(RATINGS_BY_KIND.get(kind, ()))
+        if self.current and blocking_ref(self.current):
+            fields.add('reverse_test_V')
         if kind == 'capacitor':
             fields.add('capacitor_type')
         for col in range(6):
@@ -163,7 +173,8 @@ class ComponentManager(ttk.Frame):
             item = previous_rows.get(ref)
             if item == row and not status_changed and not order_changed:
                 continue
-            values = (ref, row['role'], row.get('manufacturer') or '待填', row.get('model') or '待填',
+            values = (ref, row['role'], row.get('credibility',{}).get('label','—'),
+                      row.get('manufacturer') or '待填', row.get('model') or '待填',
                       row.get('package') or '待填', rating_text(row), row['status'])
             if item is None:
                 self.tree.insert('', index, iid=ref, values=values, tags=(row['state'],))
@@ -194,8 +205,10 @@ class ComponentManager(ttk.Frame):
         if self._stale:
             return
         self._stale = True
+        self._grade_button.state(['disabled'])
         for ref in self.tree.get_children():
             self.tree.set(ref,'status','待重新计算')
+            self.tree.set(ref,'confidence','待核对')
             self.tree.item(ref, tags=('stale',))
         if self._view_button is not None:
             self._view_button.state(['disabled'])
@@ -206,10 +219,15 @@ class ComponentManager(ttk.Frame):
 
     def _candidate_item(self):
         item = {key:var.get().strip() for key,var in self.draft.items()}
-        for key in RATING_FIELDS:
+        for key in (*RATING_FIELDS,'reverse_test_V'):
             text = item[key]
             try: item[key] = float(text) if text else None
             except ValueError: raise ValueError('额定值请输入数字，支持 1e-3；未知请留空') from None
+        if item['reverse_test_V'] is None:
+            del item['reverse_test_V']
+        prior = self.config_data['items'].get(self.current,{})
+        if 'model_evidence' in prior:
+            item['model_evidence'] = copy.deepcopy(prior['model_evidence'])
         item['capacitor_type'] = next(k for k,v in CAP_TYPES.items() if v==self.cap_type.get())
         return item
 
@@ -304,6 +322,7 @@ class ComponentManager(ttk.Frame):
         self.cap_type.set(CAP_TYPES['unknown'])
         self.cap_select.configure(state='disabled')
         self._apply_button.configure(state='disabled')
+        self._grade_button.state(['disabled'])
         if self._view_button is not None:
             self._view_button.state(['disabled'])
         self.selected_label.set('选择一行，查看或编辑器件资料。')
@@ -329,6 +348,8 @@ class ComponentManager(ttk.Frame):
         for key in TEXT_FIELDS:
             self.editors[key].configure(state='normal')
         self._apply_button.configure(state='normal')
+        self._grade_button.state(['!disabled' if not self._stale and row.get('credibility') else 'disabled'])
+        self.editors['reverse_test_V'].configure(state='normal' if blocking_ref(ref) else 'disabled')
         if self._view_button is not None:
             self._view_button.state(['disabled' if self._stale else '!disabled'])
         for key in RATING_FIELDS:
@@ -347,7 +368,40 @@ class ComponentManager(ttk.Frame):
             lines.insert(0, '待补资料 · ' + '、'.join(row['identity_missing']))
         if not row['checks']:
             lines.append('证据范围 · 此项用于记录器件资料。')
+        grade = row.get('credibility')
+        if grade:
+            lines.insert(0,' · '.join(filter(None,(grade['label'],grade['basis'],grade['source'],grade['scope'],grade['reason']))))
         self._write_detail('\n\n'.join(lines))
+
+    def open_vendor_library(self):
+        from vendor_library_ui import Library
+        window = getattr(self, '_bank_window', None)
+        try:
+            if self._has_draft() and not self.apply_item():
+                return
+            if window is None or not window.winfo_exists():
+                self.context()  # Check the form before creating a window.
+                window = self._bank_window = Library(self)
+            else:
+                window.all_parts.set(False)
+                window.reload()
+                window.deiconify()
+                window.lift()
+            if self.current in window.entries:
+                window.tree.focus(self.current)
+                window.tree.selection_set(self.current)
+                window.tree.see(self.current)
+                window.detail()
+            return window
+        except (ValueError, OSError) as exc:
+            messagebox.showerror('原厂器件模型库', str(exc), parent=self)
+
+    def edit_evidence(self):
+        from model_grade_editor import GradeEditor
+        if self._stale or not self.current or (self._has_draft() and not self.apply_item()):
+            return
+        if self.rows[self.current].get('credibility'):
+            return GradeEditor(self)
 
     def edit_policy(self):
         win = tk.Toplevel(self); win.title('降额规则与依据'); win.transient(self.winfo_toplevel())

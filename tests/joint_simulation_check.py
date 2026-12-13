@@ -250,6 +250,25 @@ class WorkflowChecks(unittest.TestCase):
                 self.assertIn('field mesh failed',html)
                 self.assertIn('待补主要证据',html)
 
+    def test_verified_field_survives_failed_adoption_precheck(self):
+        from contextlib import ExitStack
+        with temporary_directory() as tmp, ExitStack() as stack:
+            cfg,exe,template,patches=self.fixture(tmp)
+            mocks=[stack.enter_context(p) for p in patches]
+            field_run=mocks[6].return_value
+            field_run['proposed_config']=None
+            field_run['record']['adoption_error']='Vinmin 复算失败'
+            result=joint.run_joint_simulation(cfg,tool_root=tmp,project_file=template,
+                output_directory=tmp,executable=exe,prepare_reference_inputs=False)
+            self.assertEqual(result['status'],'failed')
+            states={s['name']:s['status'] for s in result['record']['stages']}
+            self.assertEqual(states,dict(prepare='complete',field='complete',margin='failed',
+                calculation='skipped',spice='skipped',report='complete'))
+            self.assertIn('Vinmin 复算失败',result['summary'])
+            self.assertEqual(result['record']['field']['field'],field_run['record']['field'])
+            mocks[2].assert_not_called()
+            mocks[7].assert_not_called()
+
     def test_html_export_failure_keeps_word_excel_and_stage_record(self):
         from contextlib import ExitStack
         with temporary_directory() as tmp, ExitStack() as stack:

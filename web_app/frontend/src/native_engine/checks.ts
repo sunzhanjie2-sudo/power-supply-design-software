@@ -94,26 +94,6 @@ export function reviewCatalog(source: Spec, res: Spec, evaluation: Spec) {
     undefined,
     "ESL 尖峰不计入此项。",
   );
-  add(
-    "efficiency",
-    "模型效率目标",
-    res.eta,
-    p.target_eta ?? 0.92,
-    ">=",
-    "",
-    undefined,
-    "仅包含已建模损耗，不含全部系统与热态损耗。",
-  );
-  add(
-    "efficiency_preset_gap",
-    "预设与最终效率差值",
-    Math.abs(res.eta_delta) * 100,
-    2,
-    "<=",
-    "pp",
-    undefined,
-    "2个百分点为设计复核提示，不是模型精度保证。",
-  );
   const devices = [
     ["inductor", res.mag.inductor],
     ["transformer", res.mag.transformer],
@@ -132,8 +112,8 @@ export function reviewCatalog(source: Spec, res: Spec, evaluation: Spec) {
           rating, "<=", "A", rating ? undefined : "undefined",
           "按厂家频温/降感条件初筛；不模拟 L(I)。");
       }
-      add("inductor_magnetic_coverage", "成品电感磁芯/交流损耗与温升",
-        null, null, "<=", "", "undefined", d.note);
+      add("inductor_thermal", "成品电感估算温升", d.dT, p.temp_rise_limit ?? 40,
+        "<=", "K", d.dT == null ? "undefined" : undefined, d.note);
       continue;
     }
     add("B_sat" + suffix, title + "峰值磁密", d.B_pk, p.Bsat, "<", "T");
@@ -186,8 +166,8 @@ export function reviewCatalog(source: Spec, res: Spec, evaluation: Spec) {
       MIN_PHASE_MARGIN_DEG,
       ">",
       "deg",
-      undefined,
-      "按验收线判定。环路页的整定目标可单独设置。",
+      loop.model?.margin_review_reason ? "reference" : undefined,
+      loop.model?.margin_review_reason || "按验收线判定。环路页的整定目标可单独设置。",
     );
     const highest = Math.max(...loop.all_crosses.map((c: Spec) => c.fc)),
       limit =

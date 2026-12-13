@@ -4,6 +4,8 @@ from functools import partial
 from math import erf
 
 import numpy as np
+from . import schematic_plates as plates
+from .visio_circuit import Circuit
 from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
 
 from .illustrations import BLUE, INK, MUTED, ORANGE, TEAL, figure, panel_label
@@ -154,15 +156,17 @@ def field_connection():
     ax,bx=fig.subplots(1,2)
     ax.axis('off')
     panel_label(ax,'(a) 两段串联后的电流约束')
-    ax.set(xlim=(0,4),ylim=(0,6))
-    for y,label in ((4.2,'线段 1'),(2.1,'线段 2')):
-        ax.add_patch(Rectangle((1.2,y-.48),1.6,.96,fill=False,edgecolor=BLUE,lw=1.7))
-        ax.add_patch(Circle((1.42,y+.22),.08,fc=BLUE))
-        ax.text(2,y,label,ha='center',va='center')
-    ax.plot([2,2],[2.58,3.72],color=MUTED)
-    ax.annotate('端口电流 i',xy=(2,4.73),xytext=(2,5.65),ha='center',
-                arrowprops={'arrowstyle':'->','color':BLUE})
-    ax.text(2,.7,'同向串联时 i₁ = i₂ = i',ha='center',color=BLUE)
+    c=Circuit.on_axes(ax,5.7,6.38)
+    c.terminal(2.62,5.94)
+    c.terminal(2.62,1.01)
+    c.node(2.62,3.5)
+    for y,label in ((5.94,'线段 1'),(3.5,'线段 2')):
+        c.coil((2.62,y),(2.62,y-2.44),label)
+        c.node(2.32,y-.31)
+    c.wire((2.62,1.06),(2.62,1.01))
+    c.arrow((1.58,5.31),(1.58,3.81),color=BLUE)
+    c.text(.94,4.64,'$i$',color=BLUE)
+    c.text(2.8,.43,'同向串联时 $i_1=i_2=i$',color=BLUE)
     vals=[22,11,43]
     b=bx.bar(['第一段自感','第二段自感','合计端口'],vals,color=[BLUE,TEAL,ORANGE],width=.56)
     bx.bar_label(b,labels=['22','11','43'],padding=5)
@@ -218,32 +222,11 @@ def field_checks():
 
 
 def ldo_routes():
-    fig=paper()
-    ax=fig.subplots()
-    boxes(ax,[(1.2,4.45,'输入端','5.0 V',BLUE),(5,4.45,'调整管','压降 1.7 V',ORANGE),
-              (8.8,4.45,'输出端','3.3 V',TEAL),(1.2,1.5,'芯片静态支路','50 µA',BLUE),
-              (5,1.5,'芯片热流','0.340 W',ORANGE),(8.8,1.5,'下游支路','0.200 A',TEAL)],
-          [(2.16,4.45,4.04,4.45,'通过电流'),(5.96,4.45,7.84,4.45,'通过电流'),
-           (1.2,3.9,1.2,2.05,''),(5,3.9,5,2.05,''),(8.8,3.9,8.8,2.05,'')],
-          '调整管电流走向和耗散位置')
-    return fig
+    return plates.ldo()
 
 
 def or_routes():
-    fig=paper()
-    ax,bx=fig.subplots(2,1)
-    for a,secondary in ((ax,True),(bx,False)):
-        active=BLUE if secondary else ORANGE
-        boxes(a,[(1.23,4.4,'电源 B','24.5 V' if secondary else '掉电',BLUE),
-                 (1.23,1.55,'电源 A','24.0 V',ORANGE),
-                 (5.05,3.0,'公共母线','24.0 V' if secondary else '23.7 V',active),
-                 (8.85,3.0,'负载','24 W',TEAL)],
-              [(2.2,4.4,4.1,3.3,'0.5 V' if secondary else '关断'),
-               (2.2,1.55,4.1,2.7,'截止' if secondary else '0.3 V'),
-               (6.02,3,7.88,3,'1.000 A' if secondary else '1.013 A')],
-              '(a) 两个输入均可用' if secondary else '(b) 电源 B 掉电后',
-              short_panel=True)
-    return fig
+    return plates.or_supply()
 
 
 def start_intervals():

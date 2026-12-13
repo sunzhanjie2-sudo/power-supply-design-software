@@ -134,23 +134,25 @@ class MosCurveUI:
             values=normalize_events(values)
         return values
 
-    def _load_manual_events(self,cfg):
-        from mos_manual import normalize_events
-        from config_io import decode_config
-        from power_stage import DEFAULT_PARAMS
-        legacy=dict(DEFAULT_PARAMS,**decode_config(cfg))
-        values=cfg.get('mos_manual_events')
+    def _prepare_manual_events(self, parameters):
+        values=parameters.get('mos_manual_events')
         if not values:
-            values={case:{edge:dict(Vgp=legacy['Vgp_'+edge],Qgs=legacy['Qgs']) for edge in ('on','off')} for case in ('min','max')}
+            values={case:{edge:dict(Vgp=parameters['Vgp_'+edge],Qgs=parameters['Qgs']) for edge in ('on','off')} for case in ('min','max')}
         if not isinstance(values,dict):raise ValueError('MOS 四事件配置格式错误')
+        displays = {}
+        for case,edge,key in self._manual_event_vars:
+            try:raw=values[case][edge][key]
+            except (KeyError,TypeError):raise ValueError('MOS 四事件配置缺少 '+case+'/'+edge+'/'+key) from None
+            try:display=f"{float(raw)*(1e9 if key=='Qgs' else 1):.10g}"
+            except (ValueError,TypeError,OverflowError):display=str(raw)
+            displays[case,edge,key] = display
+        return displays
+
+    def _set_manual_events(self, displays):
         self._manual_loading=True
         try:
-            for (case,edge,key),var in self._manual_event_vars.items():
-                try:raw=values[case][edge][key]
-                except (KeyError,TypeError):raise ValueError('MOS 四事件配置缺少 '+case+'/'+edge+'/'+key) from None
-                try:display=f"{float(raw)*(1e9 if key=='Qgs' else 1):.10g}"
-                except (ValueError,TypeError,OverflowError):display=str(raw)
-                var.set(display)
+            for key, display in displays.items():
+                self._manual_event_vars[key].set(display)
         finally:self._manual_loading=False
 
     def _import_gate_charge(self):

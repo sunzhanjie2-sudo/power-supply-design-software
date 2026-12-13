@@ -44,7 +44,9 @@ def automatic_field_inputs(config, environment):
     physical = profile.get('core') or {}
     gap = physical.get('gap_geometry') or {}
     frame = profile.get('frame') or {}
-    catalog = get_core_shape(model) or {}
+    shape_name = ((winding.get('preview_core_reference') or model)
+                  if model.casefold() == 'custom' else model)
+    catalog = get_core_shape(shape_name) or {}
     missing, notes = [], []
     if env.get('core_path') and saved_model and not pending_core and saved_model != model:
         missing.append('登记磁芯型号与计算磁芯不一致，请为当前磁芯重新选择实体。')
@@ -55,7 +57,7 @@ def automatic_field_inputs(config, environment):
             explicit = env['core_path'] = str(reference)
             if not env.get('core_source'):
                 env['core_source'] = '当前工程引用的磁芯实体；装配按当前设置校验。'
-    generated = not explicit and bool(catalog_field_core(model))
+    generated = not explicit and bool(catalog_field_core(shape_name))
     if generated:
         env.update(core_mode='assembled',
                    brep_unit='mm', translation_mm=[0., 0., 0.], rotation_deg=[0., 0., 0.],
@@ -63,6 +65,8 @@ def automatic_field_inputs(config, environment):
         manufacturer, reference = catalog.get('manufacturer'), catalog.get('reference_model')
         detail = ' '.join(str(v) for v in (manufacturer, reference) if v)
         env['core_source'] = '由预览共用的三视图名义轮廓和当前气隙生成封闭参考实体'
+        if shape_name != model:
+            notes.append(f'自定义磁芯使用工程指定的 {shape_name} 名义轮廓；材料及气隙沿用工程值。')
         notes.append(f'名义 CAD 轮廓的离散简化误差上限为 {OUTLINE_TOLERANCE_MM:g} mm；绕组尺寸和气隙沿用当前设计。')
         if detail:
             env['core_source'] += '，规格参考 ' + detail
@@ -128,7 +132,8 @@ def automatic_field_inputs(config, environment):
     if notes:
         summary += '\n' + '\n'.join(notes)
     return dict(ready=not missing, missing=missing, summary=summary, environment=env,
-                cad_source=cad_source, generated_core=generated, winding=winding, assumptions=notes)
+                cad_source=cad_source, generated_core=generated, catalog_shape=shape_name,
+                winding=winding, assumptions=notes)
 
 
 def _write_catalog_core(model, destination, gap_m, spacer, cancel):
@@ -333,7 +338,7 @@ def prepare_portable_reference(config, *, environment, output_directory, cancell
             raise ValueError('请选择含 ElmerSolver.exe 和 ElmerGrid.exe 的 Elmer 安装目录')
         (directory / 'models').mkdir(parents=True, exist_ok=False)
         nominal = directory / 'models/core.brep'
-        _write_catalog_core(env['core_model'], nominal, gap, physical.get('type') == 'spacer', cancel)
+        _write_catalog_core(automatic['catalog_shape'], nominal, gap, physical.get('type') == 'spacer', cancel)
         env = _environment(dict(env, core_path=str(nominal)))
     source = Path(env['core_path'])
     source_sha = _sha(source, cancel)

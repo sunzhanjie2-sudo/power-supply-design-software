@@ -65,7 +65,9 @@ import queue
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 import tkinter.font as tkfont
-from project_identity import AUTHOR, GITHUB_LABEL, GITHUB_URL, add_github_menu_item, open_github
+from project_identity import AUTHOR, GITHUB_LABEL, GITHUB_URL, open_github
+from help_library import add_help_menu, open_reader, open_word
+from desktop_design_report import CONTROLLER_NAMES, build_markdown_report, prepare_design_report, write_design_report
 import numpy as np
 class _LazyControl:
     """Import the (heavy) control package on first attribute access instead
@@ -94,12 +96,12 @@ from winding_ui import WindingUI
 # ----------------------------------------------------------------------------
 # Visual theme: modern flat palette + Segoe UI / Microsoft YaHei typography
 # ----------------------------------------------------------------------------
-BG = '#f1f5f9'          # window background
+BG = '#F1F5FA'          # window background
 PANEL = '#f8fafc'       # section panels
 CARD = '#ffffff'        # cards / trees / entries
-FG = '#102238'          # primary text
+FG = '#10243D'          # primary text
 MUTED = '#475569'       # secondary text
-ACCENT = '#1469d8'      # brand blue
+ACCENT = '#1764D9'      # brand blue
 ACCENT_DK = '#134b9b'
 ACCENT_LT = '#2d7dd2'
 BORDER = '#d5dfeb'
@@ -176,7 +178,7 @@ def _apply_fonts(style, k):
                     font=(FAM, F(13), 'bold'))
     style.configure('WorkspaceHint.TLabel', background=CARD, foreground=MUTED,
                     font=(FAM, F(11)))
-    style.configure('WorkspaceSection.TLabel', background='#e6eef8', foreground=ACCENT_DK,
+    style.configure('WorkspaceSection.TLabel', background='#E5EEFC', foreground=ACCENT_DK,
                     font=(FAM, F(12), 'bold'))
     style.configure('WorkspaceGroup.TLabel', background='#edf2f8', foreground=MUTED,
                     font=(FAM, F(11), 'bold'))
@@ -196,8 +198,8 @@ def _apply_fonts(style, k):
                     font=(FAM, F(12)))
 
     # banner
-    style.configure('Banner.TFrame', background=ACCENT)
-    style.configure('Banner.TLabel', background=ACCENT, foreground='white',
+    style.configure('Banner.TFrame', background=FG)
+    style.configure('Banner.TLabel', background=FG, foreground='white',
                     font=(FAM, F(16), 'bold'))
     style.configure('BannerSub.TLabel', background=ACCENT,
                     foreground='#cfe0f5', font=(FAM, F(12)))
@@ -220,11 +222,13 @@ def _apply_fonts(style, k):
                     font=(FAM, F(10), 'bold'))
 
     # buttons
-    style.configure('TButton', background=BTN, foreground=FG,
+    style.configure('TButton', background=BTN, foreground=FG, relief='flat',
+                    lightcolor=BTN, darkcolor=BTN,
                     bordercolor=BORDER, focusthickness=0,
                     padding=(12, 6), font=(FAM, F(12)))
     style.map('TButton',
-              background=[('active', BTN_ACTIVE), ('pressed', '#c3cdd9')])
+              bordercolor=[('focus', ACCENT), ('active', '#90B8EC')],
+              background=[('pressed', SEL), ('active', BTN_ACTIVE)])
     style.configure('Accent.TButton', background=ACCENT, foreground='white',
                     bordercolor=ACCENT, font=(FAM, F(10), 'bold'),
                     padding=(14, 6))
@@ -235,6 +239,18 @@ def _apply_fonts(style, k):
     style.map('LoopView.Toolbutton',
               background=[('selected', ACCENT), ('active', BTN_ACTIVE)],
               foreground=[('selected', 'white')])
+    from model_precision_ui import TINTS
+    style.configure('Compact.TButton', padding=(2, 5), font=(FAM, F(11), 'bold'))
+    style.configure('CompactAccent.TButton', padding=(2, 5), background=ACCENT,
+                    foreground='white', bordercolor=ACCENT, font=(FAM, F(11), 'bold'))
+    style.map('CompactAccent.TButton', background=[('active', ACCENT_DK)],
+              foreground=[('disabled', '#BCD4F7')])
+    for tier, (ink, tint) in TINTS.items():
+        name = f'Tier{tier}.TButton'
+        style.configure(name, padding=(1, 5), font=(FAM, F(11), 'bold'), anchor='center',
+                        background=tint, foreground=ink, bordercolor=tint)
+        style.map(name, background=[('selected', ink), ('active', tint)],
+                  foreground=[('selected', 'white')], bordercolor=[('selected', ink), ('active', ink)])
 
     # notebook
     style.configure('TNotebook', background=BG, borderwidth=0)
@@ -246,16 +262,26 @@ def _apply_fonts(style, k):
               borderwidth=[('selected', 0)])
     style.configure('Workspace.TNotebook', background=BG, borderwidth=0, tabmargins=0)
     style.layout('Workspace.TNotebook.Tab', [])
-    style.configure('WorkspaceNav.TButton', padding=(8, 5), font=(FAM, F(11), 'bold'))
+    style.configure('WorkspaceNav.TButton', padding=(7, 6), font=(FAM, F(12), 'bold'))
     style.map('WorkspaceNav.TButton',
-              background=[('selected', '#e1edff'), ('active', '#f0f6ff')],
-              bordercolor=[('selected', '#a8c9f6'), ('focus', ACCENT)],
-              foreground=[('disabled', MUTED), ('selected', ACCENT_DK)])
+              background=[('selected', ACCENT), ('active', '#E4EFFF')],
+              bordercolor=[('focus', FG), ('selected', ACCENT), ('active', '#90B8EC')],
+              foreground=[('disabled', MUTED), ('selected', CARD), ('active', ACCENT_DK)])
+    toolbar_font = (FAM, max(-18, F(12)), 'bold')
+    style.configure('Case.Toolbutton', padding=(8, 5), font=toolbar_font, background=BG, foreground=MUTED)
+    style.map('Case.Toolbutton', background=[('selected', FG), ('active', SEL)],
+              foreground=[('selected', CARD), ('active', ACCENT_DK)],
+              bordercolor=[('focus', ACCENT), ('selected', FG)])
+    style.configure('Jump.TButton', padding=(7, 5), font=toolbar_font, foreground=ACCENT_DK)
+    style.configure('Readout.TButton', padding=(6, 5), font=toolbar_font, foreground='#087F80',
+                    background='#EDF9F8', bordercolor='#CDEAE7')
+    style.configure('Case.TLabel', background=CARD, foreground=FG, font=toolbar_font)
 
     # treeviews
     style.configure('Treeview', background=CARD, fieldbackground=CARD,
                     foreground=FG, rowheight=max(24,round(29*k)), font=(FAM, F(12)),
                     bordercolor=BORDER, relief='flat')
+    style.configure('Precision.Treeview', rowheight=max(23, round(24*k)), font=(FAM, F(11)))
     style.configure('Treeview.Heading', background='#e6ebf2',
                     foreground=FG, font=(FAM, F(10), 'bold'), relief='flat',
                     padding=5)
@@ -272,6 +298,8 @@ def _apply_fonts(style, k):
                     foreground=FG, arrowcolor=ACCENT, bordercolor=BORDER,
                     padding=3)
     style.map('TCombobox', fieldbackground=[('readonly', CARD)])
+    for field in ('TEntry', 'TCombobox', 'TSpinbox'):
+        style.map(field, bordercolor=[('invalid', BAD), ('focus', ACCENT), ('active', '#90B8EC')])
     style.configure('TCheckbutton', background=BG, foreground=FG,
                     font=(FAM, F(12)))
     style.map('TCheckbutton', background=[('active', BG)])
@@ -314,7 +342,7 @@ from power_stage import (DEFAULT_PARAMS, TOPOLOGIES, TOPO_FLYBACK,
 from waveforms import make_waveforms
 from semiconductor import device_stress
 from loss_model import compute_design
-from loop_acceptance import MIN_PHASE_MARGIN_DEG, phase_margin_passes
+from loop_acceptance import MIN_PHASE_MARGIN_DEG, phase_margin_passes, phase_margin_review_reason
 from loop_tuning import kfactor_tune
 import comp_design as compd
 import capripple as capr
@@ -324,7 +352,9 @@ from plants import (BuckConverter, BoostConverter, BuckBoostConverter,
                     make_compensator, uses_dcm_peak_energy,
                     normalize_controller_type, resolve_controller_type)
 
-APP_VERSION = 'V0.0.0 · 20261121 环路验收'
+from app_release import project_version
+
+APP_VERSION = project_version()
 
 
 def _result_si(value, unit):
@@ -391,99 +421,6 @@ def _loss_bars(ax, labels, values, title, colors=ACCENT):
     ax.set_axisbelow(True)
 
 
-def build_markdown_report(p, op, wf, res):
-    """Build a portable, human-readable snapshot of the current design."""
-    stress = device_stress(op)
-    from design_checks import check_catalog, STATE_LABELS
-    from component_management import evaluate_components, stress_groups, STATUS as STRESS_STATUS
-    checks = check_catalog(p,res,res.get('loop'))
-    groups = stress_groups(evaluate_components(p,res))
-    cot = op.get('cot')
-    controller = ('恒定导通时间（COT）' if cot else
-                  CONTROLLER_NAMES[resolve_controller_type(p.get('controller_type','auto'), p['control_mode'])])
-    switch_label, current_label = ('每相开关频率', '每相电感') if cot else ('开关频率', '电感')
-    stress_checks = [row for group in groups for row in group['checks']]
-    pending = [c['name'] for c in checks if c['state'] == 'review']
-    pending += [c['ref']+' '+c['name'] for c in stress_checks if c['state'] == 'review']
-    missing = sum(c['state'] == 'undefined' for c in checks+stress_checks)
-    lines = [
-        '### 关键结论', '',
-        f"**工作模式 {op['mode']}，计算效率 {res['eta']*100:.2f}%，输出纹波 {fmt_eng(wf['ripple_pp'],'V')}。**",
-        f"需复核 {len(pending)} 项，待补数据 {missing} 项。", '',
-        *['- '+name for name in pending], '',
-        '### 设计规格', '',
-        '| 项目 | 数值 |', '|---|---:|',
-        f"| 拓扑 | {op['topology']} |",
-        f"| 控制模式 | {p['control_mode']} |",
-        f"| 控制器 | {controller} |",
-        f"| 输入电压 | {fmt_eng(op['V_in'], 'V')} |",
-        f"| 输出电压 | {fmt_eng(op['V_out'], 'V')} |",
-        f"| 输出功率 | {fmt_eng(p['P_out'], 'W')} |",
-        f"| {switch_label} | {fmt_eng(op['f_sw'], 'Hz')} |", '',
-        '### 工作点', '',
-        '| 项目 | 数值 |', '|---|---:|',
-        f"| 占空比 D | {op['D']:.4f} |",
-        f"| {current_label}纹波 ΔI | {fmt_eng(op['dI_L'], 'A')} |",
-        f"| {current_label}峰值电流 | {fmt_eng(op['I_L_pk'], 'A')} |",
-        f"| 输出纹波 | {fmt_eng(wf['ripple_pp'], 'V')} |",
-        f"| 电容纹波电流 RMS | {fmt_eng(wf['i_c_rms'], 'A')} |",
-        f"| 预设效率 | {op['eta_guess'] * 100:.2f}% |",
-        f"| 最终计算效率 | {res['eta'] * 100:.2f}% |",
-        f"| 预估 / 损耗反算输入功率 | {op['P_in_est']:.3f} / {res['P_in']:.3f} W |",
-        f"| 总损耗 | {res['P_total']:.3f} W |", '',
-        '### 设计检查', '',
-        '| 检查项 | 当前值 | 限值或参考值 | 结论 |', '|---|---:|---:|---|',
-    ]
-    def fmt_check(value, unit):
-        return fmt_eng(value,unit) if value is not None else '—'
-    lines.extend(f"| {c['name']} | {fmt_check(c['value'],c['unit'])} | {fmt_check(c['limit'],c['unit'])} | {STATE_LABELS[c['state']]} |"
-                 for c in checks)
-    for group in groups:
-        lines += ['', '### '+group['title'], '',
-                  '| 位号 | 指标 | 应力 | 额定值 | 降额限值 | 结论 |',
-                  '|---|---|---:|---:|---:|---|']
-        for row in group['checks']:
-            values = [fmt_check(row[key],row['unit']) for key in ('value','rating','limit')]
-            lines.append('| '+' | '.join([row['ref'],row['name'],*values,STRESS_STATUS[row['state']]])+' |')
-        if group['kind']=='diode':
-            lines += ['', '寄生尖峰反压与外部反接反压待实测。']
-    lines += [
-        '', '### 损耗分解', '',
-        '| 类别 | 损耗 |', '|---|---:|',
-        f"| 半导体 | {res['P_semi']:.3f} W |",
-        f"| 磁件 | {res['P_mag']:.3f} W |",
-        f"| 电容 ESR | {res['P_cap']:.3f} W |",
-        f"| 输入电容 ESR | {res['P_cap_in']:.3f} W |",
-        f"| 采样电阻 | {res['P_sense']:.3f} W |",
-        f"| RCD 钳位 | {res.get('P_rcd', 0.0):.3f} W |",
-        f"| 有源钳位电容 ESR | {res.get('P_clamp', 0.0):.3f} W |",
-        '',
-    ]
-    if cot:
-        lines.extend(['### 同步交错 Buck', '',
-                      f"{cot['phases']} 相共用一路输出，相邻相差 {cot['phase_shift_deg']:.4g}°。",
-                      f"每相 ton = {fmt_eng(cot['ton_s'], 's')}，toff = {fmt_eng(cot['toff_s'], 's')}。",
-                      f"电感汇流纹波 {fmt_eng(cot['total_output_current_ripple_A'], 'A')}pp，"
-                      f"交错重复频率 {fmt_eng(cot['ripple_frequency_Hz'], 'Hz')}。", '', cot['scope']])
-    if op['topology'] == 'ACF-FORWARD':
-        lines += ['### 有源钳位正激', '', '| 项目 | 数值 |', '|---|---:|',
-                  f"| 输出滤波电感 L | {fmt_eng(op['L'],'H')} |",
-                  f"| 变压器励磁电感 Lm | {fmt_eng(op['Lm_forward'],'H')} |",
-                  f"| 低侧钳位电容 | {fmt_eng(op['C_clamp'],'F')} |",
-                  f"| 钳位电容稳态电压 | {op['V_clamp']:.3f} V |",
-                  f"| 复位电压 | {op['V_reset']:.3f} V |",
-                  f"| 励磁电流峰值 | ±{op['I_mag_pk']:.3f} A |",
-                  f"| 建议最大环路 fc | {fmt_eng(op['fc_recommended_max'],'Hz')} |", '',
-                  '| 辅助器件 | 最大电压 | RMS 电流 |', '|---|---:|---:|']
-        for key, name in [('auxiliary','钳位 MOSFET'),('freewheel','续流二极管')]:
-            s = stress[key]
-            lines.append(f"| {name} | {fmt_eng(s['V_max'],'V')} | {fmt_eng(s['I_rms'],'A')} |")
-        lines += ['', *['- '+w for w in op['warnings']], '',
-                  '公式来源：[TI SLUA535A](https://www.ti.com/lit/an/slua535a/slua535a.pdf)、'
-                  '[TI SLUP262](https://e2e.ti.com/cfs-file/__key/communityserver-discussions-components-files/234/slup262.pdf)。', '']
-    return '\n'.join(lines)
-
-
 def resource_path(rel):
     """Compatibility entry point; assets have one shared source/bundle map."""
     from app_resources import resource_path as locate
@@ -492,9 +429,7 @@ def resource_path(rel):
 
 def _calculate_input_report(request, cancelled):
     """Prepare both endpoints on the existing numerical worker, not Tk."""
-    from design_engine.service import prepare_endpoint_bundle
-    return prepare_endpoint_bundle(request['p'], cancelled=cancelled,
-                                   include_efficiency=request['p']['topology']!='LLC')
+    return prepare_design_report(request['p'], cancelled)
 
 
 def _calculate_acceptance_endpoints(request, cancelled):
@@ -601,6 +536,7 @@ PARAM_SPECS = [
     ('inductor_rated_current', '成品电感额定 RMS 电流', ['', 'm'], 'mag'),
     ('inductor_saturation_current', '成品电感饱和电流', ['', 'm'], 'mag'),
     ('inductor_extra_loss', '成品电感附加损耗', ['', 'm'], 'mag'),
+    ('inductor_thermal_resistance', '成品电感等效热阻', [''], 'mag'),
     ('Bmax', 'Max flux density Bmax, T (设计最大磁通密度)', [], 'mag'),
     ('Bsat', 'Saturation flux Bsat, T (饱和磁密)',        [], 'mag'),
     ('Ku',    'Window fill factor Ku (窗口填充系数)',     [], 'mag'),
@@ -653,7 +589,6 @@ CTRL_LABEL = {'Voltage Mode': 'Voltage Mode (电压模式)',
               'Hybrid Hysteretic': 'HHC (混合滞环控制)'}
 CTRL_KEY = {v: k for k, v in CTRL_LABEL.items()}
 CONTROLLER_CHOICES = ('auto', 'type2', 'type3')
-CONTROLLER_NAMES = {'type2': '二型', 'type3': '三型'}
 
 SECTION_TITLES = {'spec': 'Specifications (规格参数)', 'stage': 'Power Stage (功率级)',
                   'forward': '有源钳位正激 (独立励磁 / 钳位参数)',
@@ -679,6 +614,8 @@ from isolated_ui import IsolatedUI
 class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputResultsUI, EngineeringUI):
     def __init__(self, root, *, initial_config=None, on_return=None, container=None):
         self.root = root
+        from scrollable_results import install_input_wheel
+        install_input_wheel(root)
         self.power_supply_name = None
         self._report_source_name = None
         self.container = root if container is None else container
@@ -736,6 +673,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._component_management = {}
         self._spice_config = {}
         self._cot_config = {}
+        self._llc_magnetic_config = {}
         self._parasitic_config = {}
         self._engineering_acceptance = {}
         self._acceptance_range_result = None
@@ -780,7 +718,6 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         # Apply topology-dependent defaults before traces are attached; this
         # avoids scheduling a redundant second first-screen calculation.
         self.on_topology_change(reset_target=False)
-        self._on_controller_change()
         for var in self.params.values():
             var.trace('w', lambda *a: self.schedule_update())
         self.params['topology'].trace('w', lambda *a: self.on_topology_change())
@@ -826,8 +763,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             if self._closing:
                 return
             if self._control_ready:
-                self._refresh_loop_margins()
                 self._rendered_tabs.discard(self.nb.index(self.tab_loop))
+                self._rendered_tabs.discard(self.nb.index(self.tab_review))
                 self._refresh_visible_tab()
             elif self._control_error is not None:
                 self.loop_esr_note.set('环路依赖加载失败：'+self._control_error)
@@ -924,6 +861,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             self.root._root()._unbind(('bind', 'all', '<MouseWheel>'), self._mousewheel_binding)
         self._calculation_worker.close()
         Tooltip.hide_all(self.root)
+        if getattr(self, '_demo_report_stop', None) is not None:
+            self._demo_report_stop.set()
         self._work_cancel.set()
         center = getattr(self, '_simulation_center', None)
         if center is not None and not center.closed:
@@ -1064,6 +1003,12 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         if self._building:
             return
         self._sync_buck_control_mode()
+        self._update_controller_note()
+        self._sync_topology_pages()
+        self._filter_params()
+        self.schedule_update()
+
+    def _update_controller_note(self):
         kind = self._controller_key()
         self.controller_note.set(
             'COT 电压外环：PI 根据归一化电压误差调节发脉冲频率。Kp、Ki 均为 0 时按工况自动取基准值。' if self._cot_active() else
@@ -1072,12 +1017,11 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             '三型: 原点极点 + fz1/fz2 零点 + fp1/fp2 高频极点。')
         if hasattr(self,'tune_result'):
             self.tune_result.set('')
-        self._sync_topology_pages()
-        self._filter_params()
-        self.schedule_update()
 
     def get_params(self, *, check_curve_sources=True):
         """All parameters as SI dict."""
+        if hasattr(self,'llc_mag_editor'):
+            self.llc_mag_editor.check_layout()
         if check_curve_sources:
             self._validate_curve_requests()
         p = {}
@@ -1096,6 +1040,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         p['component_management']=__import__('copy').deepcopy(self._component_management)
         p['spice_config']=__import__('copy').deepcopy(self._spice_config)
         p['cot_config']=copy.deepcopy(getattr(self,'_cot_config',{}))
+        p['llc_magnetic_config']=copy.deepcopy(self._llc_magnetic_config)
         p['parasitic_config']=__import__('copy').deepcopy(self._parasitic_config)
         p['engineering_acceptance']=copy.deepcopy(self._engineering_acceptance)
         p['external_limits'] = copy.deepcopy(self._tolerance_panel.external_limits) if hasattr(self, '_tolerance_panel') else {}
@@ -1170,13 +1115,14 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._parameter_hscroll = hsb
         vsb = ttk.Scrollbar(left, orient='vertical', command=self._scroll_params)
         canvas.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        canvas._input_yview = self._scroll_params
         vsb.pack(side='right', fill='y')
         canvas.pack(side='left', fill='both', expand=True)
         self.left_canvas = canvas
         self.left_inner = ttk.Frame(canvas)
         self._param_canvas_window = canvas.create_window((0, 0), window=self.left_inner, anchor='nw')
         canvas.bind('<Configure>', self._schedule_parameter_scrollregion)
-        self.left_inner.bind('<Configure>',self._schedule_parameter_scrollregion)
+        self.left_inner.bind('<Configure>', self._parameter_content_resized)
         self.left_inner.columnconfigure(0, weight=1)
 
         self._build_param_panel(self.left_inner)
@@ -1185,17 +1131,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         # Responsive result navigation keeps all pages reachable on narrow screens.
         results = ttk.Frame(split)
         split.add(results, weight=1)
-        result_bar = ttk.Frame(results, padding=(4, 1, 0, 6))
-        result_bar.pack(fill='x')
-        result_bar.columnconfigure(0, weight=1)
-        self._result_bar_stacked = False
-        self._parameter_toggle = ttk.Button(result_bar, text='隐藏参数栏',
-            command=lambda: self._set_parameter_pane_visible(not self._parameter_pane_visible))
-        self._parameter_toggle.grid(row=0, column=1, sticky='e', padx=(10, 0))
-        self._result_case_label = ttk.Label(result_bar, textvariable=self.input_case_note,
-            style='Margin.TLabel', wraplength=400)
-        self._result_case_label.grid(row=0, column=0, sticky='ew')
-        result_bar.bind('<Configure>', self._resize_result_case_label)
+        self._build_case_bar(results)
         self._result_navigation = ttk.Frame(results)
         self._result_navigation.pack(fill='x', pady=(0, 6))
         self._result_buttons = {}
@@ -1272,6 +1208,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         filemenu.add_command(label='打开配置…', command=self.load_config)
         filemenu.add_command(label='导出设计报告…',
                              command=self._export_report_ui)
+        from report_demo_ui import add_demo_option
+        add_demo_option(filemenu, self.root)
         filemenu.add_separator()
         filemenu.add_command(label='返回系统架构' if self._embedded else '退出', command=self.on_close)
         menubar.add_cascade(label='文件', menu=filemenu)
@@ -1285,23 +1223,14 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         automatic.add_command(label='自动计算参数依据', command=self.open_auto_design_basis)
         menubar.add_cascade(label='自动设计', menu=automatic)
         add_architecture_menu(menubar, self.root)
-        helpmenu = tk.Menu(menubar, tearoff=0)
-        helpmenu.add_command(label='计算方法与公式说明',
-                             command=self.open_calculation_reference)
-        helpmenu.add_command(label='开关电源介绍与计算方法', command=self.open_switching_power_supply_guide)
-        helpmenu.add_command(label='多路反激电源设计入门教程',
-                             command=self.open_design_tutorial)
-        helpmenu.add_command(label='自动计算参数依据', command=self.open_auto_design_basis)
-        helpmenu.add_separator()
-        add_github_menu_item(helpmenu, self.root)
-        helpmenu.add_command(label='关于', command=self.show_about)
-        menubar.add_cascade(label='帮助', menu=helpmenu)
+        add_help_menu(menubar, self.root, self.show_about)
         self.workspace_menu = menubar
         if not self._embedded:
             self.root.config(menu=menubar)
+            self.root.bind('<F1>', lambda _event: open_reader(self.root))
             self.root.bind('<Control-s>', lambda _e: self.save_config())
             self.root.bind('<Control-o>', lambda _e: self.load_config())
-            self.root.bind('<Control-e>', lambda _e: self.export_report())
+            self.root.bind('<Control-e>', lambda _e: self._export_report_ui())
 
         # status bar
         bar = ttk.Label(self.container, textvariable=self.status_var,
@@ -1328,9 +1257,15 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         actions = self._calculator_banner_actions = ttk.Frame(banner, style='Banner.TFrame')
         actions.grid(row=0, column=1, sticky='e')
         self._calculator_banner_rows = None
+        help_style = ttk.Style(self.root)
+        help_style.configure('Help.Banner.TButton', background='#c9f3eb', foreground='#123e42')
+        help_style.map('Help.Banner.TButton', background=[('active', '#a9e9dc')])
+        ttk.Button(actions, text='帮助中心', style='Help.Banner.TButton',
+                   command=lambda: open_reader(self.root)).pack(side='right', padx=(8, 0))
         export_button = ttk.Menubutton(actions, text='导出报告 ▾', style='Banner.TButton')
         export_menu = tk.Menu(export_button, tearoff=False)
-        export_menu.add_command(label='设计报告 · Word / Excel / HTML / Markdown', command=self._export_report_ui)
+        from report_demo_ui import populate_unit_report_menu
+        populate_unit_report_menu(export_menu, self)
         export_button.configure(menu=export_menu)
         export_button.pack(side='right', padx=(8, 0))
         ttk.Button(actions, text='仿真配置中心', style='Banner.TButton',
@@ -1342,17 +1277,86 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                    command=lambda: open_github(self.root)).pack(side='right', padx=(0, 8))
         banner.bind('<Configure>', self._layout_calculator_banner)
 
-    def _resize_result_case_label(self, event):
-        button_width = self._parameter_toggle.winfo_reqwidth()
-        stacked = event.width - button_width < max(145, round(110 * self._font_k))
-        if stacked != self._result_bar_stacked:
-            self._result_bar_stacked = stacked
-            self._result_case_label.grid_configure(row=1 if stacked else 0,
-                columnspan=2 if stacked else 1, pady=(5, 0) if stacked else 0)
-        width = event.width - (8 if stacked else button_width + 18)
-        wrap = max(90, width)
-        if int(float(self._result_case_label.cget('wraplength'))) != wrap:
-            self._result_case_label.configure(wraplength=wrap)
+    def _build_case_bar(self, results):
+        bar = self._case_bar = ttk.Frame(results, style='WorkspaceToolbar.TFrame', padding=5)
+        bar.pack(fill='x', pady=(0, 6))
+        bar.columnconfigure(1, weight=1)
+        cases = self._case_switch = ttk.Frame(bar, style='WorkspaceToolbar.TFrame')
+        cases.grid(row=0, column=0, sticky='w')
+        self._case_choices = {}
+        for key in ('min', 'max'):
+            choice = ttk.Radiobutton(cases, style='Case.Toolbutton', value=key,
+                variable=self.params['input_voltage_case'], text='Vin ' + key, cursor='hand2')
+            choice.pack(side='left', padx=1)
+            Tooltip(choice, '切换所有结果页的输入工况。两端共用同一套硬件。')
+            self._case_choices[key] = choice
+        actions = self._case_actions = ttk.Frame(bar, style='WorkspaceToolbar.TFrame')
+        actions.grid(row=0, column=2, sticky='e')
+        self._parameter_toggle = ttk.Button(actions, text='专注看图', style='Jump.TButton',
+            command=lambda: self._set_parameter_pane_visible(not self._parameter_pane_visible))
+        self._parameter_toggle.pack(side='right')
+        Tooltip(self._parameter_toggle, '收起参数栏和多行导航。仍可切换页面，按 Ctrl+F 返回参数搜索。')
+        self._jump_button = ttk.Button(actions, text='跳转  Ctrl+K', style='Jump.TButton',
+            command=self._open_page_jump)
+        self._jump_button.pack(side='right', padx=4)
+        self._reading_state = ttk.Label(bar, text='待计算', style='Case.TLabel', foreground=WARN)
+        self._reading_state.grid(row=0, column=1, padx=5)
+        self._readings = ttk.Frame(bar, style='WorkspaceToolbar.TFrame')
+        self._reading_buttons = []
+        for key, hint in (('power', '查看功率级波形'), ('cap', '查看电容纹波与分流'), ('eff', '查看效率和损耗分配')):
+            button = ttk.Button(self._readings, style='Readout.TButton', cursor='hand2',
+                                command=lambda target=key: self.restore_result_page(target))
+            button.pack(side='left', padx=2)
+            Tooltip(button, hint)
+            self._reading_buttons.append(button)
+        self._bar_layout = None
+        for widget in (bar, cases, actions, self._readings, self._reading_state):
+            widget.bind('<Configure>', self._layout_case_bar)
+        binding = self.root.bind('<Control-k>', self._open_page_jump, add='+')
+        bar.bind('<Destroy>', lambda event: self.root.unbind('<Control-k>', binding))
+
+    def _layout_case_bar(self, event=None):
+        width = self._case_bar.winfo_width() - 12
+        if width < 10:
+            return
+        center = self._readings if self._snapshot_valid else self._reading_state
+        sides = self._case_switch.winfo_reqwidth() + self._case_actions.winfo_reqwidth()
+        stacked = sides + 8 > width
+        required = max(center.winfo_reqwidth(), self._readings.winfo_reqwidth())
+        second = stacked or sides + required + 12 > width
+        layout = (stacked, second, center, center.winfo_reqwidth() + 10 <= width)
+        if layout == self._bar_layout:
+            return
+        self._bar_layout = layout
+        self._case_switch.grid_configure(columnspan=3 if stacked else 1, sticky='' if stacked else 'w')
+        self._case_actions.grid_configure(row=int(stacked), column=0 if stacked else 2,
+            columnspan=3 if stacked else 1, sticky='' if stacked else 'e', pady=(4, 0) if stacked else 0)
+        self._readings.grid_remove()
+        self._reading_state.grid_remove()
+        if layout[-1] and (not second or not self._snapshot_valid or self._parameter_pane_visible):
+            center.grid(row=int(second)+int(stacked), column=0 if second else 1,
+                        columnspan=3 if second else 1, padx=5, pady=(4, 0) if second else 0)
+
+    def _update_readings(self, state=None):
+        if state:
+            self._reading_state.configure(text=state, foreground=BAD if '失败' in state else WARN)
+        else:
+            result = self._last['res']
+            operating = result['op']
+            feedback = '反馈路' if operating.get('outputs') else '输出'
+            values = (f"峰值电流  {_result_si(operating['I_L_pk'], 'A')}",
+                      f"{feedback}纹波  {_result_si(result['wf']['ripple_pp'], 'Vpp')}",
+                      f"计算效率  {result['eta']:.1%}")
+            for button, text in zip(self._reading_buttons, values):
+                button.configure(text=text)
+        self._layout_case_bar()
+
+    def _open_page_jump(self, event=None):
+        if not self._case_bar.winfo_ismapped():
+            return
+        from result_jump import open_jump
+        open_jump(self)
+        return 'break'
 
     def _choose_result_page(self, _event=None):
         combo = self._result_nav_combo
@@ -1393,16 +1397,21 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         current = nb.select()
         self._result_nav_selected = current
         visible = []
+        compact = nav.winfo_width() < 900
+        short = {str(self.tab_bom): '② 器件 BOM', str(self.tab_review): '⑫ 工程验收',
+                 str(self.tab_tolerance): '⑪ 硬件容差'} if compact else {}
         for tab in nb.tabs():
             state = nb.tab(tab, 'state')
             if state == 'hidden':
                 if tab in self._result_buttons:
                     self._result_buttons[tab].state(['!selected'])
                 continue
-            caption = nb.tab(tab, 'text').strip()
+            caption = short.get(tab) or nb.tab(tab, 'text').strip()
             if tab not in self._result_buttons:
                 self._result_buttons[tab] = ttk.Button(nav, text=caption, style='WorkspaceNav.TButton',
                     command=lambda page=tab: nb.select(page))
+                if tab in (str(self.tab_bom), str(self.tab_review), str(self.tab_tolerance)):
+                    Tooltip(self._result_buttons[tab], nb.tab(tab, 'text').strip())
             button = self._result_buttons[tab]
             if button.cget('text') != caption:
                 button.configure(text=caption)
@@ -1415,6 +1424,11 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         minimum_columns = (len(visible) + 2) // 3
         columns = 0
         for count in range(len(visible), minimum_columns - 1, -1):
+            if not self._parameter_pane_visible:
+                break
+            rows = (len(visible) + count - 1) // count
+            if count * (rows - 1) + 1 == len(visible) and count > minimum_columns:
+                continue
             required = sum(max(widths[col::count]) for col in range(count))
             if required <= nav.winfo_width():
                 columns = count
@@ -1422,7 +1436,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         layout = (tuple(visible), columns)
         combo = self._result_nav_combo
         if columns == 0:
-            captions = tuple(self._result_buttons[p].cget('text') for p in visible)
+            captions = tuple(nb.tab(page, 'text').strip() for page in visible)
             if combo.cget('values') != captions:
                 combo.configure(values=captions)
             if current in visible and combo.current() != visible.index(current):
@@ -1463,7 +1477,10 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             self._schedule_parameter_scrollregion()
         else:
             self._design_split.forget(self.left)
-        self._parameter_toggle.configure(text='隐藏参数栏' if visible else '显示参数栏')
+        self._parameter_toggle.configure(text='专注看图' if visible else '显示参数栏')
+        self._bar_layout = None
+        self._layout_case_bar()
+        self._layout_result_navigation()
 
     def _resize_left(self, _evt=None):
         """Fit the sidebar to the viewport while respecting a user-set width."""
@@ -1493,7 +1510,9 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         """Scroll the parameter pane when the pointer is anywhere over it."""
         try:
             widget = self.root.winfo_containing(event.x_root, event.y_root)
-            while widget is not None and widget is not self.left:
+            if widget in (self._precision_panel.tree, self._curve_tree):
+                return  # The native tree binding has already scrolled its own rows.
+            while widget is not None and widget is not self.left and not isinstance(widget, (tk.Tk, tk.Toplevel)):
                 widget = widget.master
             if widget is self.left and event.delta:
                 Tooltip.hide_all(self.root)
@@ -1615,6 +1634,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
 
     def _config_dict(self):
         """Serialisable dict of every UI parameter (value + unit)."""
+        if hasattr(self,'llc_mag_editor'):
+            self.llc_mag_editor.check_layout()
         cfg = {}
         for key, var in self.params.items():
             if key.endswith('_unit'):
@@ -1661,6 +1682,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         cfg['device_curve_settings']=__import__('copy').deepcopy(self._device_curve_settings)
         cfg['component_management']=__import__('copy').deepcopy(self._component_management)
         cfg['spice_config']=__import__('copy').deepcopy(self._spice_config)
+        cfg['llc_magnetic_config']=copy.deepcopy(self._llc_magnetic_config)
         cfg['cot_config']=copy.deepcopy(getattr(self,'_cot_config',{}))
         cfg['parasitic_config']=__import__('copy').deepcopy(self._parasitic_config)
         cfg['engineering_acceptance']=copy.deepcopy(self._engineering_acceptance)
@@ -1736,6 +1758,9 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
 
     def _export_report_ui(self):
         """Re-use a valid snapshot, or export after its asynchronous replacement."""
+        from report_demo_ui import demo_enabled
+        if demo_enabled(self.root):
+            return self._export_report_demo()
         self._export_after_calculation = True
         if self._snapshot_valid:
             self._queue_report_efficiency_curve()
@@ -1773,15 +1798,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         report_params['external_limits'] = copy.deepcopy(self._tolerance_panel.external_limits)
         return report_params
 
-    def export_report(self, recompute=True, efficiency_curve=None, range_result=None):
-        """Export both endpoints from one prepared calculation."""
-        if (recompute and not self.update_all()) or not self._snapshot_valid:
-            messagebox.showerror('Export report', '当前设计尚未成功计算，请先检查输入参数。')
-            return
-        from design_report_identity import design_report_title, report_file_stem
-        power_supply_name = getattr(self, 'power_supply_name', None) or getattr(self, '_report_source_name', None)
-        report_spec = range_result['base_spec'] if range_result is not None else self._last['p']
-        report_title = design_report_title(report_spec, power_supply_name)
+    def _choose_design_report_path(self, report_title):
+        from design_report_identity import report_file_stem
         report_filetype = tk.StringVar(value='Word 工程报告')
         path = filedialog.asksaveasfilename(
             defaultextension='.docx',
@@ -1801,6 +1819,93 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                     '确认覆盖',f'文件已存在，是否覆盖？\n\n{corrected}',parent=self.root):
                 return
             path = corrected
+        suffix = os.path.splitext(path)[1].lower()
+        return path if suffix in ('.docx', '.xlsx', '.html', '.htm', '.md') else path + '.docx'
+
+    def _export_report_demo(self):
+        import multiprocessing
+        from design_report_identity import design_report_title
+        from desktop_design_report import run_design_report
+        from report_demo_ui import begin_demo
+
+        if getattr(self, '_demo_report_job', None) is not None:
+            self.status_var.set('当前设计报告正在生成。')
+            return
+        try:
+            parameters = self.get_params()
+            parameters.update(self._rcd_parameters())
+            parameters = self._report_input_parameters(parameters)
+            name = getattr(self, 'power_supply_name', None) or getattr(self, '_report_source_name', None)
+            title = design_report_title(parameters, name)
+            path = self._choose_design_report_path(title)
+            if not path:
+                return
+            request = dict(parameters=parameters, name=name, title=title, path=os.path.abspath(path),
+                           evidence=self._acceptance_get_spice_evidence(), compensation_state=self._comp_state(),
+                           mos_real_time=self.mos_real_time.get(), tolerance_result=self._tolerance_panel.current_result(parameters))
+        except (ValueError, OSError, tk.TclError) as error:
+            messagebox.showerror('导出设计报告', str(error), parent=self.root)
+            return
+        ctx = multiprocessing.get_context('spawn')
+        stop, events = ctx.Event(), ctx.Queue()
+        demo = begin_demo(self.root, 'design', title, cancel=stop.set)
+        if demo is None:
+            events.close()
+            return
+        job = ctx.Process(target=run_design_report, args=(request, events, stop), daemon=True)
+        try:
+            job.start()
+        except Exception as error:
+            events.close()
+            demo.finish('failed', str(error))
+            return
+        self._demo_report_job = job
+        self._demo_report_stop = stop
+        self.status_var.set('演示模式 · 正在按当前输入计算并导出设计报告。')
+
+        def poll():
+            final = None
+            for _ in range(100):
+                try:
+                    kind, value = events.get_nowait()
+                except queue.Empty:
+                    break
+                if kind == 'progress':
+                    demo.post(**value)
+                else:
+                    final = (kind, value)
+                    break
+            if final is None and (job.is_alive() or not events.empty()):
+                self.root.after(90, poll)
+                return
+            self._demo_report_job = self._demo_report_stop = None
+            job.join(timeout=.05)
+            events.close()
+            kind, value = final or ('error', '报告进程提前退出。')
+            if kind == 'done':
+                state = 'partial' if value['incomplete'] else 'complete'
+                label = '设计报告已保存，部分工况待复核。' if value['incomplete'] else '设计报告已生成。'
+                demo.finish(state, label, value['path'])
+            else:
+                label = str(value)
+                demo.finish('cancelled' if kind == 'cancelled' else 'failed', label)
+            if not self._closing:
+                self.status_var.set(label)
+
+        self.root.after(90, poll)
+
+    def export_report(self, recompute=True, efficiency_curve=None, range_result=None):
+        """Export both endpoints from one prepared calculation."""
+        if (recompute and not self.update_all()) or not self._snapshot_valid:
+            messagebox.showerror('Export report', '当前设计尚未成功计算，请先检查输入参数。')
+            return
+        from design_report_identity import design_report_title
+        power_supply_name = getattr(self, 'power_supply_name', None) or getattr(self, '_report_source_name', None)
+        report_spec = range_result['base_spec'] if range_result is not None else self._last['p']
+        report_title = design_report_title(report_spec, power_supply_name)
+        path = self._choose_design_report_path(report_title)
+        if not path:
+            return
         try:
             L = self._last
             # Review targets share the design snapshot; keep the export copy
@@ -1822,53 +1927,13 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                                if key in report_params and case['p'].get(key) != report_params[key]]
                     if changed:
                         raise ValueError('报告准备后评审目标或绕制设置已变化，请重新导出：'+', '.join(changed))
-            if os.path.splitext(path)[1].lower() == '.md':
-                from report_architecture import report_cases
-                cases = report_cases(range_result)
-                from base64 import b64decode
-                from pathlib import Path
-                from urllib.parse import quote
-                from transformer_report_image import transformer_report_image
-
-                sections = ['# ' + report_title]
-                if picture := transformer_report_image(range_result):
-                    sections.append('\n## 变压器 3D 结构\n')
-                    if picture['image_png']:
-                        image_path = Path(path).with_name(Path(path).stem + '_变压器3D.png')
-                        image_path.write_bytes(b64decode(picture['image_png']))
-                        sections.extend([f"![变压器 3D 结构]({quote(image_path.name)})",
-                                         '\n' + picture['caption']])
-                    sections.extend('\n' + note for note in picture.get('notes', []))
-                for case in cases:
-                    label = '固定输入' if len(cases) == 1 else case['id']
-                    sections.append(f"\n## {label} {case['voltage']:.6g} V\n")
-                    if case.get('error'):
-                        sections.append('计算未成功：'+str(case['error']))
-                    else:
-                        design = case['result']
-                        sections.append(build_markdown_report(case['p'], design['op'], design['wf'], design))
-                report = '\n'.join(sections)
-                with open(path, 'w', encoding='utf-8-sig', newline='\n') as f:
-                    f.write(report)
-            else:
-                suffix = os.path.splitext(path)[1].lower()
-                if suffix == '.xlsx':
-                    from report_xlsx import export_input_range_xlsx as export_design_report
-                    format_name = 'Excel'
-                elif suffix in ('.html', '.htm'):
-                    from report_html import export_input_range_html as export_design_report
-                    format_name = 'HTML'
-                else:
-                    from input_range_report import export_input_range_docx as export_design_report
-                    if suffix != '.docx':
-                        path += '.docx'
-                    format_name = 'Word'
-                tolerance_panel = getattr(self, '_tolerance_panel', None)
-                tolerance = tolerance_panel.current_result(report_params) if tolerance_panel is not None else None
-                tolerance_options = {'tolerance_result': tolerance} if tolerance is not None else {}
-                result = export_design_report(path, range_result,
-                    compensation_state=self._comp_state(), mos_real_time=self.mos_real_time.get(),
-                    **tolerance_options)
+            is_markdown = os.path.splitext(path)[1].lower() == '.md'
+            tolerance_panel = getattr(self, '_tolerance_panel', None)
+            tolerance = tolerance_panel.current_result(report_params) if tolerance_panel is not None and not is_markdown else None
+            result = write_design_report(path, range_result, report_title,
+                compensation_state=self._comp_state(), mos_real_time=self.mos_real_time.get(), tolerance_result=tolerance)
+            if not is_markdown:
+                format_name = result['format_name']
                 failures = result['failed_cases']
                 failure_count = len(failures) if isinstance(failures, (list, tuple)) else failures
                 displayed = result.get('displayed_case_count', len(range_result['cases']))
@@ -1894,7 +1959,20 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
 
     def _apply_config(self, cfg):
         """Apply a loaded config dict (value + unit) to the UI parameters."""
-        self._geometry_source=None
+        was_building = self._building
+        self._building = True
+        try:
+            self._load_config_values(cfg)
+        finally:
+            self._building = was_building
+        if not was_building:
+            self.on_topology_change(reset_target=False)
+            self.schedule_update()
+        if hasattr(self,'llc_mag_editor'):
+            self.llc_mag_editor.remember_layout()
+        self._design_load_revision = getattr(self, '_design_load_revision', 0) + 1
+
+    def _load_config_values(self, cfg):
         cfg = dict(cfg)
         from tolerance_ui import normalize_profile
         tolerance_profile = normalize_profile(cfg.get('__tolerance'))
@@ -1917,8 +1995,10 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         spice_context = decode_config({key: cfg.get(key, DEFAULT_PARAMS[key])
                                       for key in ('topology', 'control_mode', 'buck_phases', 'f_sw')})
         if spice_context['topology'] == 'LLC':
+            from llc_magnetic_model import magnetic_model
             for key in ('Np','Ns'):
                 cfg.setdefault(key,0.)
+            magnetic_model(dict(DEFAULT_PARAMS, **decode_config(cfg)))
         if spice_context['topology'] == 'BUCK':
             spice_context['buck_phases'] = validate_cot(spice_context)
         if cot_active(spice_context):
@@ -1963,6 +2043,32 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         gate_gfs = decode_config({'gfs': cfg['gfs']})['gfs']
         if curve_mode in ('auto','gfs') and (isinstance(gate_gfs, bool) or not isinstance(gate_gfs, (int, float)) or not np.isfinite(gate_gfs) or gate_gfs < 0):
             raise ValueError('MOS 有效跨导 gfs 必须为有限非负数，0 为固定平台模式')
+        cfg.setdefault('mos_curve_vds',dict(v=0.,u=''))
+        # Legacy files used a single input voltage. Preserve it as a fixed range.
+        if 'V_in_min' not in cfg and 'V_in_max' not in cfg:
+            old = cfg.get('V_in', dict(v=DEFAULT_PARAMS['V_in'], u=''))
+            cfg.update(V_in_min=old, V_in_max=old, input_voltage_case='min')
+        elif 'V_in_min' not in cfg:
+            cfg['V_in_min'] = cfg['V_in_max']
+        elif 'V_in_max' not in cfg:
+            cfg['V_in_max'] = cfg['V_in_min']
+        cfg.setdefault('input_voltage_case', 'min')
+        # Validate component groups before replacing any part of the open design.
+        from capacitor_banks import bank
+        from winding_layout import validate_winding_config
+        candidate = dict(DEFAULT_PARAMS, **decode_config(cfg))
+        rails, coupling = self._prepare_isolated_outputs(candidate)
+        capacitors = {side: bank(candidate, side) for side in self._cap_editors}
+        winding = validate_winding_config(cfg.get('winding_config'))
+        cores = self._prepare_custom_cores(candidate)
+        events = self._prepare_manual_events(candidate)
+        compensation = cfg.get('__comp')
+        if not isinstance(compensation, dict):
+            compensation = dict(topo='opamp3')
+        if not isinstance(compensation.get('vars') or {}, dict):
+            raise ValueError('补偿网络参数须为参数映射。')
+
+        self._geometry_source=None
         self._mos_miller_curve=curve_data
         self._mos_charge_curve=charge_data
         self._diode_curves=diode_data
@@ -1974,11 +2080,19 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._acceptance_evidence_cache=None
         self._spice_config=spice_data
         self._cot_config=cot_data
+        self._llc_magnetic_config=copy.deepcopy(cfg.get('llc_magnetic_config') or {})
+        if hasattr(self,'llc_mag_editor'):
+            self.llc_mag_editor.measured_layout=None
         self._parasitic_config=parasitic_data
         self._auto_design_basis=copy.deepcopy(cfg.get('__auto_design_basis'))
         self._transformer_simulation = copy.deepcopy(cfg.get('__transformer_simulation'))
         self._joint_simulation = copy.deepcopy(cfg.get('__joint_simulation'))
         if hasattr(self, 'topology_view'):
+            self._precision_panel.pending()
+            self._precision_panel.current = None
+            self._precision_panel.reset()
+            self._shown_precision_page = 'grades'
+            self._precision_page.set('grades')
             if self._bom_scroll is not None:
                 self._bom_scroll.destroy()
                 self._bom_editor = self._bom_scroll = None
@@ -1988,22 +2102,11 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             self._topology_links.set_rows([])
             self.topology_view.clear()
             self.topology_selection.set('点击图中的器件或位号定位参数。')
-        self._load_manual_events(cfg)
-        cfg.setdefault('mos_curve_vds',dict(v=0.,u=''))
-        # Legacy files carry a scalar, in their original value/unit format.
-        # Preserve it exactly as a degenerate range rather than assuming +/-10%.
-        if 'V_in_min' not in cfg and 'V_in_max' not in cfg:
-            old = cfg.get('V_in', dict(v=DEFAULT_PARAMS['V_in'], u=''))
-            cfg.update(V_in_min=old, V_in_max=old, input_voltage_case='min')
-        elif 'V_in_min' not in cfg:
-            cfg['V_in_min'] = cfg['V_in_max']
-        elif 'V_in_max' not in cfg:
-            cfg['V_in_max'] = cfg['V_in_min']
-        cfg.setdefault('input_voltage_case', 'min')
-        self._load_custom_core_config(cfg)
-        self._load_winding_config(cfg)
-        self._load_isolated_config(cfg)
-        self._building = True
+        self._set_manual_events(events)
+        for key, data in cores.items():
+            self._custom_core_vars[key].set(data)
+        self._set_winding_config(winding)
+        self._load_isolated_config(candidate, rails, coupling)
         self._param_auto_saved.clear()
         self.params['controller_type'].set('auto')
         for k, d in cfg.items():
@@ -2029,26 +2132,19 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                     var.set(d['v'] if 'v' in d else var.get())
             except Exception:
                 pass
-        if isinstance(cfg.get('__comp'), dict):
-            self._apply_comp_state(cfg['__comp'])
-        else:
-            self._apply_comp_state(dict(topo='opamp3'))
+        self._apply_comp_state(compensation)
         self.params['controller_type'].set(normalize_controller_type(self.params['controller_type'].get()))
         self._sync_curve_source_params()
-        self._load_capacitor_parameters(cfg)
+        for side, values in capacitors.items():
+            self._cap_editors[side].load(values)
+            self._cap_bank_active[side] = candidate.get(side+'_capacitors') is not None
         if self._topo_key() not in TOPOLOGIES:
             self.params['topology'].set(TOPO_LABEL['BUCK'])
         self._sync_buck_control_mode()
         # Loading may trigger view traces before all new values are assigned.
         # Rebuild hand-input caches solely from this configuration's final data.
         self._param_auto_saved.clear()
-        self._refresh_param_rows()
-        self._building = False
-        self.on_topology_change(reset_target=False)
-        self._on_controller_change()
         self._tolerance_panel.load_project_profile(tolerance_profile)
-        self._design_load_revision = getattr(self, '_design_load_revision', 0) + 1
-        self.schedule_update()
 
     def load_config(self):
         path = filedialog.askopenfilename(
@@ -2126,17 +2222,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._open_help_document(DOCUMENT, '自动计算参数依据')
 
     def _open_help_document(self, name, title):
-        candidates = [os.path.join(os.path.dirname(sys.executable), name),
-                      resource_path(name),
-                      os.path.join(os.path.dirname(os.path.abspath(__file__)), name)]
-        path = next((p for p in candidates if os.path.isfile(p)), None)
-        if path is None:
-            messagebox.showerror(title, f'未找到{name}，请保留完整程序目录。')
-            return
-        try:
-            os.startfile(path)
-        except Exception as exc:
-            messagebox.showerror(title, f'无法打开文档，请确认已安装 Word 或 WPS。\n{exc}')
+        open_word(name, title, getattr(self, 'root', None))
 
     def open_book(self):
         # search the exe folder, the PyInstaller bundle, then the source tree
@@ -2231,6 +2317,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             return
         topo = self._topo_key()
         self._sync_buck_control_mode()
+        self._update_controller_note()
         # default tuning target: fsw/10
         try:
             fs = self.get_param('f_sw')
@@ -2265,7 +2352,13 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         if not hasattr(self, 'tab_comp'):
             return
         topo = self._topo_key()
-        if hasattr(self, 'mag_nb'):
+        if hasattr(self, 'llc_mag_editor'):
+            if topo == 'LLC':
+                if not self.llc_mag_editor.winfo_manager():
+                    self.llc_mag_editor.pack(fill='x', before=self.mag_conclusion_label)
+                self.llc_mag_editor.sync()
+            else:
+                self.llc_mag_editor.pack_forget()
             winding_supported = topo in ('FLYBACK', 'QR-FLYBACK', 'ACF-FORWARD', 'LLC')
             if not winding_supported and self.mag_nb.select() == str(self.tab_mag_winding):
                 self.mag_nb.select(self.tab_mag_design)
@@ -2333,6 +2426,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         if self._snapshot_valid:
             self._set_result_states('待计算 · 参数已更新')
         self._snapshot_valid = False
+        self._update_readings('待计算')
         if self._bom_editor is not None:
             self._bom_editor.mark_stale()
         self._refresh_param_summaries()
@@ -2387,6 +2481,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             p = self.get_params()
             p.update(self._rcd_parameters())
             self._snapshot_valid = False
+            self._precision_panel.pending()
+            self._update_readings('计算中…')
             if self._bom_editor is not None:
                 self._bom_editor.mark_stale()
             self._mark_winding_stale()
@@ -2537,7 +2633,11 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         loop_index = self.nb.index(self.tab_loop)
         review_index = self.nb.index(self.tab_review)
         if idx in (loop_index, review_index) and not self._control_ready:
-            if 'control' in sys.modules:
+            # Python registers a module before executing its imports. A second
+            # visit in that window must not start a synchronous solve on Tk.
+            loaded = sys.modules.get('control')
+            if (loaded is not None and not self._control_loading
+                    and not getattr(loaded.__spec__, '_initializing', False)):
                 self._control_ready=True
             else:
                 self._start_control_warmup()
@@ -2552,9 +2652,10 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             # was loaded on an earlier design but hidden during this solve.
             if (idx == review_index and self._control_ready and
                     parameter_signature(self._last['p'])!=self._loop_signature):
-                self._update_loop(self._last['p'],draw=False)
+                self._update_loop(self._last['p'], draw=False, refresh_review=False)
             self._tab_updaters()[idx]()
         except Exception as e:
+            self._rendered_tabs.discard(idx)
             self.status_var.set(f'页面刷新失败。{e}')
 
     def _refresh_expanded_feedback(self, current_index):
@@ -2657,6 +2758,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             self._update_transformer_electrical_readouts(calculation_params,res)
             self._update_mos_gate_readout(res)
             self._snapshot_valid = True
+            self._update_readings()
             from transformer_preview_ui import refresh_from_result
             refresh_from_result(self, res)
             self._update_diode_result_readout(res)
@@ -2664,10 +2766,11 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             self._sync_topology_pages()
             from design_checks import check_catalog
             self._last['checks'] = check_catalog(calculation_params, res)
-            if self._control_ready and self.nb.select() in (str(self.tab_loop), str(self.tab_review)):
-                self._update_loop(p, draw=False)
             self._last_design = res
-            self._refresh_acceptance()
+            # The active tab refreshes below. A detached evidence window also
+            # needs current values while its parent tab is hidden.
+            if self.acceptance_panel.evidence_window is not None and self.nb.select() != str(self.tab_review):
+                self._refresh_acceptance()
             # redraw ONLY the visible tab; the others refresh on first visit
             self._rendered_tabs.clear()
             self._result_rasters.invalidate(self)
@@ -2688,6 +2791,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self.status_var.set(f'计算失败。{error}')
         self._set_result_states('计算失败 · 检查当前输入')
         self._snapshot_valid = False
+        self._precision_panel.pending('计算未完成 · 请先核对输入与模型数据')
+        self._update_readings('计算失败 · 请检查输入')
         if self._bom_editor is not None:
             self._bom_editor.mark_stale()
         self._mark_winding_stale()
@@ -2706,7 +2811,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         if self.loop_view.get() == '反馈路负载阶跃':
             self._draw_loop_load_step(dict(available=False, reason='参数无效，反馈路波形已清空。'))
         self._invalidate_tolerance_result()
-        self._refresh_acceptance()
+        if self.nb.select() == str(self.tab_review) or self.acceptance_panel.evidence_window is not None:
+            self._refresh_acceptance()
 
     # ============================================================ ① topology
     def _build_topology_tab(self):
@@ -2787,6 +2893,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             if not editor.select_ref(ref if ref in editor.rows else None, before_commit=locate):
                 return False
         self._show_topology_selection(ref)
+        if ref in self._precision_panel.rows:
+            self._precision_panel.focus_ref(ref)
         if source == 'parameters' and self.nb.select() == str(self.tab_topology):
             self.topology_view.reveal(ref)
         return True
@@ -2853,7 +2961,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         except Exception as exc:
             messagebox.showerror('COT 工程配置',str(exc),parent=self.root)
 
-    def _refresh_components(self):
+    def _refresh_components(self, *, sync_topology=True):
         if self._bom_editor is None:
             from component_ui import ComponentManager
             from scrollable_results import ScrollableResults
@@ -2864,13 +2972,15 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 viewport=self._bom_scroll.canvas,
                 on_select=lambda ref: self._select_topology_ref(ref, source='bom'),
                 on_view_topology=self._view_bom_ref,
+                on_library_change=lambda: self._precision_panel.refresh(force=True),
+                on_grade_saved=self._precision_panel.focus_ref,
             )
         editor = self._bom_editor
         if not self._snapshot_valid:
             editor.mark_stale()
             return
         editor.refresh()
-        if self._topology_ref in editor.rows and editor.current != self._topology_ref:
+        if sync_topology and self._topology_ref in editor.rows and editor.current != self._topology_ref:
             editor.select_ref(self._topology_ref)
 
     def _component_changed(self, data):
@@ -2889,6 +2999,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             self._last['checks'] = self._last['res']['checks'] = checks
             self._rendered_tabs.discard(self.nb.index(self.tab_review))
             self._rendered_tabs.discard(self.nb.index(self.tab_topology))
+            self._precision_panel.refresh()
             self._refresh_visible_tab()
         self.status_var.set('关键器件资料/降额规则已应用；请保存设计 JSON。未重复求解功率级。')
 
@@ -3369,7 +3480,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._build_winding_tab(self.tab_mag_winding)
         f = self.tab_mag_design
         self.mag_check = tk.StringVar(value='待计算')
-        self._result_label(f, textvariable=self.mag_check, style='ResultConclusion.TLabel').pack(fill='x', pady=(2, 4))
+        self.mag_conclusion_label = self._result_label(f, textvariable=self.mag_check, style='ResultConclusion.TLabel')
+        self.mag_conclusion_label.pack(fill='x', pady=(2, 4))
         top = ttk.Frame(f, style='Guide.TFrame', padding='8 4')
         top.pack(fill='x', pady=(2, 4))
         from transformer_preview_ui import open_preview
@@ -3380,7 +3492,9 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                                    style='Guide.TLabel')
         self.guide_mag.pack(side='left')
 
-        body = ttk.Panedwindow(f, orient='horizontal')
+        from llc_magnetic_editor import LLCMagneticEditor
+        self.llc_mag_editor = LLCMagneticEditor(f, self)
+        body = self.mag_body = ttk.Panedwindow(f, orient='horizontal')
         body.pack(fill='both', expand=True)
         plot = ttk.Frame(body, width=620)
         right = ttk.Frame(body, width=460)
@@ -3420,13 +3534,14 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         ind = md.get('inductor')
         if ind and ind.get('ok') and ind.get('design_enabled') is not False:
             N, Ae = ind['N'], ind['Ae']
-            L, i = op['L'], wf['iL']
+            L, i = ind['L'] if op.get('llc') else op['L'], wf['iL']
             out.append(dict(name='电感 (L)', t=wf['t'], B=L * i / (N * Ae),
                             B_pk=ind['B_pk'], dT=ind.get('dT', 0.0)))
         xf = md.get('transformer')
         if xf and xf.get('ok'):
             if op.get('llc'):
-                B = op['Lm']*wf['i_mag']/(xf['Np']*xf['Ae'])
+                from llc_magnetic_model import core_linkage
+                B = core_linkage(op['llc']['magnetic'],wf['i_p'],wf['i_mag'])/(xf['Np']*xf['Ae'])
                 out.append(dict(name='LLC 变压器励磁',t=wf['t'],B=B,
                                 B_pk=xf['B_pk'],dT=xf.get('dT',0.)))
             if op['topology'] == 'ACF-FORWARD':
@@ -3442,6 +3557,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
 
     def _update_mag(self, op, p, res, wf):
         try:
+            if op.get('llc'):
+                self.llc_mag_editor.sync()
             md = res.get('mag') or {}
             ind = md.get('inductor') or {}
             if ind.get('design_enabled') is False:
@@ -3449,7 +3566,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 self.ax_mag_b.set_axis_off()
                 self.ax_mag_b.text(.5, .56, '外购成品电感 · 不进行磁芯与绕组设计',
                     transform=self.ax_mag_b.transAxes, ha='center', va='center', fontsize=12)
-                self.ax_mag_b.text(.5, .36, 'L 仍用于工作点、波形与环路；磁密和温升未评估',
+                rise = ind.get('dT')
+                self.ax_mag_b.text(.5, .36, '温升待补 DCR、附加损耗和热阻' if rise is None else f'单颗估算温升 {rise:.1f} K · 详见磁件报告',
                     transform=self.ax_mag_b.transAxes, ha='center', va='center', fontsize=10)
                 _loss_bars(self.ax_mag_loss, ['直流铜损', '用户附加损耗'], [ind['P_cu'], ind['P_extra']],
                            '成品电感已计入的损耗', ['#1558b0','#8e44ad'])
@@ -3807,7 +3925,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._loop_request_generation = self._calculation_worker.submit('coupled_loop', p, calculate, cache=True)
         for var in self.margin_info.values():
             var.set('环路: 后台计算中')
-        self.loop_esr_note.set('正在按当前耦合周期解建立低频环路；编辑参数会取消旧结果。')
+        self.loop_esr_note.set('正在按当前绕组与采样条件建立低频环路。')
         self._ensure_calculation_poll()
 
     def _finish_coupled_loop(self, job):
@@ -3832,14 +3950,15 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._rendered_tabs.discard(self.nb.index(self.tab_review))
         self._refresh_visible_tab()
 
-    def _update_loop(self, p, draw=True):
+    def _update_loop(self, p, draw=True, *, refresh_review=True):
         from loop_tuning import analyze_loop
         from design_checks import check_catalog
         try:
             current = self._last
             op = current['op'] if current and current['p'] == p else compute_design(p)['op']
             signature=parameter_signature(p)
-            if current and current['p'] == p and op.get('coupled_solution') is not None:
+            if current and current['p'] == p and (op.get('coupled_solution') is not None or
+                    (p.get('feedback_mode')=='PSR-MP6005' and op.get('regulation_region')=='PWM')):
                 if signature != self._loop_signature:
                     self._queue_coupled_loop(p, op)
                     if draw:
@@ -3867,7 +3986,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 current['loop'] = loop
                 current['res']['loop'] = loop
                 current['checks'] = check_catalog(current.get('calculation_params', p), current['res'], loop)
-                if self.nb.select() == str(self.tab_review):
+                if refresh_review and self.nb.select() == str(self.tab_review):
                     self._refresh_acceptance()
             fc, pm, gm = loop['fc'], loop['pm'], loop['gm_db']
             self.margin_info['pm'].set(f'相位裕度 {pm:.1f}°' if pm is not None else '相位裕度未定义')
@@ -3877,6 +3996,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             minimum = loop['min_pm']
             if minimum is None or not np.isfinite(minimum):
                 verdict = '待复核 · 相位裕度未定义'
+            elif phase_margin_review_reason(loop):
+                verdict = f'最小相位裕度估算 {minimum:.6g}° · 初选参考，采样待复核'
             else:
                 state = '满足' if phase_margin_passes(minimum) else '未达标'
                 verdict = f'最小相位裕度 {minimum:.6g}° · {state}（验收 > {MIN_PHASE_MARGIN_DEG:g}°）'
@@ -3898,7 +4019,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 note = self._last_plant.model_note
             if p['topology'] == 'ACF-FORWARD':
                 note = f"正激采用低频 Buck 派生模型，不含钳位完整动态。建议 fc ≤ {fmt_eng(op['fc_recommended_max'], 'Hz')}。"
-            if op['mode'] != 'CCM' and not self._cot_active() and not op.get('llc') and not op.get('coupled_solution') and not uses_dcm_peak_energy(p,op):
+            if op['mode'] != 'CCM' and p.get('feedback_mode')!='PSR-MP6005' and not self._cot_active() and not op.get('llc') and not op.get('coupled_solution') and not uses_dcm_peak_energy(p,op):
                 note += ' 当前采用低频单极点 DCM 近似。'
             if fc is None:
                 note += ' 扫描范围内无下降穿越，不能用扫描末端作为 fc。'
@@ -3984,7 +4105,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 self._last['loop'] = None
                 self._last['res']['loop'] = None
                 self._last['checks'] = check_catalog(self._last.get('calculation_params', p), self._last['res'], loop_error=str(e))
-                if self.nb.select() == str(self.tab_review):
+                if refresh_review and self.nb.select() == str(self.tab_review):
                     self._refresh_acceptance()
 
     @staticmethod
@@ -4147,17 +4268,18 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             rcd = rcd_components(op,p)
             guide = ('按耦合矩阵计算换流。耦合系数见左侧「磁件与温升」。' if op.get('coupled_model') else
                      '按漏感包络估算钳位电压与损耗。')
-            self.guide_rcd.configure(text=guide + '钳位参数见左侧「功率级与钳位」。')
-            dC = p.get('dC',.1)
+            self.guide_rcd.configure(text=guide + '左侧「功率级与钳位」可调参数。电容电压按 RC 小纹波模型重建，Q1 电压沿用功率级波形。')
+            ratio = (f"（占钳位电压的 {rcd['dV_clamp']/rcd['V_clamp']:.1%}）"
+                     if rcd['V_clamp'] > 0 else '')
             leakage = '由矩阵求解' if rcd['L_leak'] is None else f"{rcd['L_leak']*1e6:.4g} µH"
             self.rcd_result.set(
                 f"钳位电压 {rcd['V_clamp']:.1f} V · 电阻损耗 {rcd['P_res']:.3f} W · "
                 f"电阻 {rcd['R_snub'] / 1e3:.2f} kΩ · 电容 {rcd['C_snub'] * 1e9:.1f} nF")
             self.rcd_detail.set(
                 f"反射电压 {rcd['V_reflect']:.1f} V · 漏感 {leakage} · "
-                f"钳位电容纹波 {rcd['dV_clamp']:.3g} V（钳位电压的 {dC:.0%}）\n"
+                f"钳位电容纹波估算 {rcd['dV_clamp']:.3g} V{ratio}\n"
                 + ' '.join(rcd['notes']))
-            self._plot_rcd_waveform(ax, op, rcd, dC)
+            self._plot_rcd_waveform(ax, op, rcd)
             _draw_canvas(self.canvas_rcd)
         except Exception as e:
             import traceback; traceback.print_exc()
@@ -4193,35 +4315,29 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             + ' '.join(op['warnings']))
         _draw_canvas(self.canvas_rcd)
 
-    def _plot_rcd_waveform(self, ax, op, rcd, dC):
-        from flyback_clamp import clamp_current
+    def _plot_rcd_waveform(self, ax, op, rcd):
+        from flyback_clamp import rcd_capacitor_voltage
         wf = make_waveforms(op,n_cycles=3,n_pts=4096)
         t,Vd = wf['t'],wf['v_sw']
         V_plateau = op['clamp']['V_plateau']
         V_spike = op['clamp']['V_peak']
-        Vc = np.full_like(t,rcd['V_clamp'])
-        if rcd['C_snub'] > 0 and np.isfinite(rcd['R_snub']):
-            current = clamp_current(t,op)
-            frequencies = np.fft.rfftfreq(len(t),float(t[1]-t[0]))
-            impedance = rcd['R_snub']/(1+2j*np.pi*frequencies*rcd['R_snub']*rcd['C_snub'])
-            impedance[0] = 0.
-            Vc += np.fft.irfft(np.fft.rfft(current)*impedance,len(t))
+        Vc = rcd_capacitor_voltage(t, op, rcd)
         ax[0].plot(t * 1e6, Vc, lw=1.2, color='#1558b0')
         ax[0].axhline(rcd['V_clamp'], color='r', ls='--', lw=0.8,
-                      label=f"V_clamp={rcd['V_clamp']:.1f} V")
+                      label=f"平均 {rcd['V_clamp']:.1f} V")
         ax[0].fill_between(t * 1e6, rcd['V_clamp'] - rcd['dV_clamp'] / 2,
                            rcd['V_clamp'] + rcd['dV_clamp'] / 2,
                            alpha=0.15, color='#1558b0',
-                           label=f"ΔV_c={rcd['dV_clamp']:.2f} V")
-        ax[0].set_title('钳位电容电压（按钳位电流的小纹波 RC 重建）')
+                           label=f"纹波估算 {rcd['dV_clamp']:.2f} V")
+        ax[0].set_title('钳位电容电压')
         ax[0].set_xlabel('时间 / µs'); ax[0].set_ylabel('电压 / V')
         ax[0].legend(fontsize=9); ax[0].grid(True)
         ax[1].plot(t * 1e6, Vd, lw=1.2, color='#c0392b')
         ax[1].axhline(V_spike, color='g', ls='--', lw=0.8,
-                      label=f'实际包络峰值={V_spike:.1f} V')
+                      label=f'峰值 {V_spike:.1f} V')
         ax[1].axhline(V_plateau, color='b', ls=':', lw=0.8,
-                      label=f'平台 V_in+V_reflect={V_plateau:.1f} V')
-        ax[1].set_title('Q1 漏源电压（与功率级及应力同一模型）')
+                      label=f'平台 {V_plateau:.1f} V')
+        ax[1].set_title('Q1 漏源电压')
         ax[1].set_xlabel('时间 / µs'); ax[1].set_ylabel('电压 / V')
         ax[1].legend(fontsize=9); ax[1].grid(True)
 
@@ -4336,7 +4452,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                                        style='Accent.TButton',
                                        command=self._run_comp_reverse)
         actions.bind('<Configure>', self._layout_comp_actions)
-        self.comp_type.trace('w', lambda *a: self._rebuild_comp_inputs())
+        self.comp_type.trace_add('write', self._on_comp_type_change)
 
         self.comp_inframe = ttk.LabelFrame(f, text='已知阻容与参考参数', padding=4)
         self.comp_inframe.pack(fill='x', pady=2)
@@ -4357,6 +4473,11 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self.comp_type2.trace_add('write', self._schedule_feedback_redraw)
         self._comp_llc_mode = False
         self._comp_classic_guide = self.guide_comp.cget('text')
+
+    def _on_comp_type_change(self, *_):
+        # Bulk loads rebuild once, after restoring both direction and network.
+        if not self._building:
+            self._rebuild_comp_inputs()
 
     def _sync_compensation_editor(self, llc):
         if llc and self._comp_key() not in ('tl431f', 'tl431nf'):
@@ -4743,6 +4864,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._export_after_calculation = False
         self.status_var.set('计算已取消；尚未完成的新参数没有可用结果。' if not self._snapshot_valid
                             else '后台负载曲线已取消。')
+        if not self._snapshot_valid:
+            self._update_readings('计算已取消')
         if self._snapshot_valid:
             self._rendered_tabs.discard(self.nb.index(self.tab_eff))
             self.ax_eta.clear()

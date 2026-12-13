@@ -18,6 +18,9 @@ from design_checks import check_catalog
 
 
 def spec(topo, eta=.93, light=False):
+    if topo == 'LLC':
+        from tools.qualify_qr_startup import menu_spec
+        return dict(menu_spec('300W_LLC_HALF_HHC.json'), eta_guess=eta, P_out=150. if light else 300.)
     return dict(DEFAULT_PARAMS, topology=topo, eta_guess=eta, V_in=30,
                 V_out=15 if topo == 'BUCK' else 40 if topo == 'BOOST' else 30,
                 P_out=1 if light else 40, L=68e-6 if topo == 'ACF-FORWARD' else 100e-6,
@@ -32,6 +35,16 @@ class PresetChecks(unittest.TestCase):
                 for light in (False, True):
                     with self.subTest(topo=topo, eta=eta, light=light):
                         p=spec(topo, eta, light); o=compute_operating_point(p)
+                        if topo == 'LLC':
+                            # LLC solves the physical tank. eta_guess only sets the input budget.
+                            x = o['llc']
+                            t = x['time_s']
+                            self.assertTrue(x['regulation_ok'])
+                            self.assertAlmostEqual(o['P_in_est'], o['P_out']/eta)
+                            self.assertAlmostEqual(o['V_out'],p['V_out'],delta=.001)
+                            self.assertAlmostEqual(o['P_out'],p['P_out'],delta=.01)
+                            self.assertAlmostEqual(np.trapezoid(x['i_rect_A'],t)/x['period_s'],o['I_out'],delta=.015)
+                            continue
                         w=make_waveforms(o, n_pts=100000)
                         self.assertAlmostEqual(o['I_out'], p['P_out']/p['V_out'])
                         self.assertAlmostEqual(o['P_in_est'], p['P_out']/eta)
@@ -52,11 +65,21 @@ class PresetChecks(unittest.TestCase):
             with self.subTest(topo=topo):
                 a=spec(topo, 1.); b=spec(topo, .85)
                 oa=compute_operating_point(a); ob=compute_operating_point(b)
+                if topo == 'LLC':
+                    self.assertNotAlmostEqual(oa['P_in_est'], ob['P_in_est'])
+                    np.testing.assert_allclose(oa['llc']['i_res_A'],ob['llc']['i_res_A'])
+                    ga, _=build_loop_models(a, oa); gb, _=build_loop_models(b, ob)
+                    self.assertTrue(np.isclose(ga[0](2j*np.pi*1000),gb[0](2j*np.pi*1000)))
+                    continue
                 self.assertNotAlmostEqual(oa['D'], ob['D'])
                 self.assertNotAlmostEqual(oa['dI_L'], ob['dI_L'])
                 ga, pa=build_loop_models(a, oa); gb, pb=build_loop_models(b, ob)
-                self.assertAlmostEqual(pb.D_actual, ob['D'])
-                self.assertAlmostEqual(pb.V_out, ob['V_out_equiv'])
+                if topo=='QR-FLYBACK' and hasattr(pb,'qr_linearization'):
+                    self.assertAlmostEqual(pb.qr_linearization['ipk'],ob['I_sw_pk'])
+                    self.assertAlmostEqual(pb.qr_linearization['period'],ob['Ts'])
+                else:
+                    self.assertAlmostEqual(pb.D_actual, ob['D'])
+                    self.assertAlmostEqual(pb.V_out, ob['V_out_equiv'])
                 self.assertFalse(np.isclose(ga[0](2j*np.pi*1000), gb[0](2j*np.pi*1000)))
 
     def test_loss_ledger_and_no_overwrite_or_budget_double_count(self):
@@ -66,19 +89,27 @@ class PresetChecks(unittest.TestCase):
                 self.assertEqual(p, saved)
                 self.assertEqual(r['eta_guess'], .93)
                 total=sum(r[k] for k in ('P_semi','P_mag','P_cap','P_cap_in','P_sense','P_rcd','P_din','P_dout','P_clamp'))
+                if topo=='LLC':
+                    total+=r['P_tank']
+                power=r['op']['P_out'] if topo=='LLC' else p['P_out']
                 self.assertAlmostEqual(r['P_total'], total)
-                self.assertAlmostEqual(r['eta'], p['P_out']/(p['P_out']+total))
+                self.assertAlmostEqual(r['eta'], power/(power+total))
                 self.assertAlmostEqual(r['eta_delta'], r['eta']-.93)
-                self.assertAlmostEqual(r['P_in_delta'], r['P_in']-p['P_out']/.93)
-                check=next(c for c in check_catalog(p,r) if c['id']=='efficiency_preset_gap')
-                self.assertAlmostEqual(check['value'], abs(r['eta_delta'])*100)
+                self.assertAlmostEqual(r['P_in_delta'], r['P_in']-power/.93)
+                self.assertFalse({'efficiency_preset_gap','efficiency','eta'} &
+                                 {c['id'] for c in check_catalog(p,r)})
 
     def test_direct_entries_and_qr_compatibility(self):
         for topo, entry in [('BUCK',compute_nonllc_op),('QR-FLYBACK',compute_qrflyback_op),('ACF-FORWARD',compute_forward_op)]:
             p=spec(topo)
-            self.assertEqual(entry(p), compute_operating_point(p))
+            direct=entry(p)
+            full=compute_operating_point(p)
+            self.assertEqual(direct,{key:full[key] for key in direct})
+            self.assertIn('voltage_convention',full)
+            self.assertIn('output_capacitors',full)
         p=spec('QR-FLYBACK', .8); r=recompute_qr_eta(p, max_iter=9)
-        self.assertEqual(r['op'], compute_operating_point(p))
+        full=compute_operating_point(p)
+        self.assertEqual({key:r['op'][key] for key in full}, full)
         self.assertEqual(p['eta_guess'], .8)
         _, _, points=efficiency_curve(p, load_fracs=[.25, .5, 1])
         self.assertTrue(all(r['op']['eta_guess']==.8 for r in points))

@@ -60,18 +60,19 @@
         "manufacturer": "Diodes Incorporated",
         "model": "DMP6023LE-13",
         "package": "SOT223",
-        "conditions": "DS37199 Rev3-2, Jan2015; p1 package, p2 electrical, p4 Fig8 and Fig11 visually read in this task；Vgs=-10V/Id=-5A/Ta25C; -4.5V max at -4A；Vds=-30V,Id=-5A；P-channel",
+        "conditions": "示例设计预算 · 单颗 RMS 3 A，需按实板散热和结温复核。DS37199 Rev3-2, Jan2015; p1 package, p2 electrical, p4 Fig8 and Fig11 visually read in this task；Vgs=-10V/Id=-5A/Ta25C; -4.5V max at -4A；Vds=-30V,Id=-5A；P-channel",
         "note": "TPS40200/LTC3864参考Buck采用P沟道高侧，故此候选不是N沟道。软件使用|Vgs|/|Vth|正幅值近似，实际P-MOS负栅压/电平需实物实现；通用开关SPICE不是原厂器件验证。Vth2.0/Vgp3.2/Qg(th)4.5nC均已图估读并明确非保证值。；P-channel；计算采用|Vgs|/|Vds|幅值等效；Qg仍按数据手册参考条件，非四事件实测。；资料：https://www.diodes.com/datasheet/download/DMP6023LE.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 60.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_rms_A": 3.0
       },
       "L1": {
         "manufacturer": "Coilcraft",
         "model": "XGL1010-473MED",
         "package": "XGL1010 屏蔽一体成型 / SMD",
-        "conditions": "47 µH ±20%。25 °C DCR 最大 46.9 mΩ；5.1 A 对应温升 20 K；3.7 / 6.1 / 8.4 A 分别对应电感下降 10% / 20% / 30%。",
+        "conditions": "47 µH ±20%。25 °C DCR 最大 46.9 mΩ；5.1 A 对应温升 20 K；3.7 / 6.1 / 8.4 A 分别对应电感下降 10% / 20% / 30%。 40 K / ((7 A)² × 40.9 mΩ) ≈ 20 K/W。0.10 W 附加损耗为示例预算。 由厂家直流温升点折算等效热阻，需按实板散热复核。",
         "note": "按 47 µH 常量与 25 °C 最大 DCR 计算。电感下降 30% 的 8.4 A 为厂家 Isat 参考；另核 10% 下降点、实际板温和交流损耗。原厂资料：https://www.coilcraft.com/en-us/products/power/shielded-inductors/molded-inductor/xgl/xgl1010/xgl1010-473/",
         "capacitor_type": "unknown",
         "voltage_V": null,
@@ -126,12 +127,63 @@
         "manufacturer": "STMicroelectronics",
         "model": "STPS5H100B-TR",
         "package": "DPAK / TO-252",
-        "conditions": "DocID5388 Rev13,May2017; p1/p2 ratings,electrical,p7 ordering",
+        "conditions": "示例设计预算 · 单颗正向平均 3 A，需按实板散热和结温复核。DocID5388 Rev13,May2017; p1/p2 ratings,electrical,p7 ordering",
         "note": "Buck续流/Boost升压二极管或低压输入防反候选。肖特基没有本表给出的标量Qrr；省略恢复不等于结电容损耗为零。额定电流带壳温条件，DPAK铜皮散热仍需核对。；未计入的Qrr/Cj保持未覆盖，不以零值宣称物理为零；反压另需实测寄生尖峰。；资料：https://www.st.com/resource/en/datasheet/stps5h100.pdf",
         "capacitor_type": "unknown",
         "voltage_V": 100.0,
         "ripple_A": null,
-        "power_W": null
+        "power_W": null,
+        "current_avg_A": 3.0
+      },
+      "C_IN1": {
+        "manufacturer": "教学合成数据",
+        "model": "RLC 220 µF · C_IN1",
+        "package": "等效模型",
+        "capacitor_type": "electrolytic",
+        "voltage_V": 50.0,
+        "ripple_A": 2.0,
+        "conditions": "教学假设，额定电压和稳态纹波能力仅用于分流教学。",
+        "note": "合成阻抗曲线，无对应商品型号或实测记录。"
+      },
+      "C_IN2": {
+        "manufacturer": "教学合成数据",
+        "model": "RLC 10 µF · C_IN2",
+        "package": "等效模型",
+        "capacitor_type": "film",
+        "voltage_V": 50.0,
+        "ripple_A": 1.0,
+        "conditions": "教学假设，额定电压和稳态纹波能力仅用于分流教学。",
+        "note": "合成阻抗曲线，无对应商品型号或实测记录。"
+      },
+      "C_O1": {
+        "manufacturer": "教学合成数据",
+        "model": "RLC 220 µF · C_O1",
+        "package": "等效模型",
+        "capacitor_type": "electrolytic",
+        "voltage_V": 25.0,
+        "ripple_A": 2.0,
+        "conditions": "教学假设，额定电压和稳态纹波能力仅用于分流教学。",
+        "note": "合成阻抗曲线，无对应商品型号或实测记录。"
+      },
+      "C_O2": {
+        "manufacturer": "教学合成数据",
+        "model": "RLC 47 µF · C_O2",
+        "package": "等效模型",
+        "capacitor_type": "electrolytic",
+        "voltage_V": 25.0,
+        "ripple_A": 2.0,
+        "conditions": "教学假设，额定电压和稳态纹波能力仅用于分流教学。",
+        "note": "合成阻抗曲线，无对应商品型号或实测记录。"
+      },
+      "C_O3": {
+        "manufacturer": "教学合成数据",
+        "model": "RLC 10 µF · C_O3",
+        "package": "等效模型",
+        "capacitor_type": "film",
+        "voltage_V": 25.0,
+        "ripple_A": 1.0,
+        "conditions": "教学假设，额定电压和稳态纹波能力仅用于分流教学。",
+        "note": "合成阻抗曲线，无对应商品型号或实测记录。"
       }
     },
     "overrides": {},
@@ -2688,7 +2740,7 @@
     }
   ],
   "inductor_design_enabled": false,
-  "inductor_extra_loss": 0.0,
+  "inductor_extra_loss": 0.1,
   "inductor_dcr": 0.0469,
   "inductor_rated_current": 5.1,
   "inductor_saturation_current": 8.4,
@@ -2699,22 +2751,6 @@
       "Q1": {
         "catalog": "semiconductor",
         "key": "DMP6023LE-13"
-      },
-      "C_IN1": {
-        "catalog": "passive",
-        "key": "EEUFR1H221"
-      },
-      "C_IN2": {
-        "catalog": "passive",
-        "key": "B32522C0106K000"
-      },
-      "C_O1": {
-        "catalog": "passive",
-        "key": "EEUFR1H221"
-      },
-      "C_O2": {
-        "catalog": "passive",
-        "key": "B32522C0106K000"
       },
       "L1": {
         "catalog": "support",
@@ -2751,5 +2787,15 @@
       "电解阻抗代理、ESL假设、磁件热阻/损耗系数和未知附加损耗按条件另核。"
     ]
   },
-  "__example_note": "并联电容扫频和热阻为合成教学数据。固定 ESR 取同一模型在 100 kHz 的实部。"
+  "__example_note": "并联电容扫频和热阻为合成教学数据。固定 ESR 取同一模型在 100 kHz 的实部。",
+  "external_limits": {
+    "outputs": {
+      "1": {
+        "voltage_min": 10.8,
+        "voltage_max": 13.2,
+        "transient_pp": 1.8
+      }
+    }
+  },
+  "inductor_thermal_resistance": 20.0
 }

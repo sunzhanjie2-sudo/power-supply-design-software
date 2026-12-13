@@ -484,7 +484,8 @@
           "电解阻抗代理、ESL假设、磁件热阻/损耗系数和未知附加损耗按条件另核。"
         ]
       },
-      "__example_note": "\n已补真实器件初选；固定参考值模式。来源与限制见“关键器件BOM与降额”和docs/EXAMPLE_REAL_PARTS.md；旧匿名曲线已解除绑定。"
+      "__example_note": "\n已补真实器件初选；固定参考值模式。来源与限制见“关键器件BOM与降额”和docs/EXAMPLE_REAL_PARTS.md；旧匿名曲线已解除绑定。",
+      "psr_sample_fraction": 0.0
     },
     "parameters": [
       {
@@ -2547,6 +2548,22 @@
         "topologies": [],
         "enabled_by": "",
         "auto_zero": false,
+        "deprecated": false
+      },
+      {
+        "name": "psr_sample_fraction",
+        "default": 0.0,
+        "type": "number",
+        "label": "辅助采样时刻（周期起点为零，0=自动）",
+        "symbol": "t采样/Ts",
+        "unit": "",
+        "display_unit": "%",
+        "display_factor": 100.0,
+        "category": "psr",
+        "group": "辅助绕组、采样与分压",
+        "topologies": [],
+        "enabled_by": "",
+        "auto_zero": true,
         "deprecated": false
       },
       {
@@ -16877,7 +16894,8 @@
       "enabled": false,
       "k": [],
       "dcr": []
-    }
+    },
+    "psr_sample_fraction": 0.0
   },
   "cores": {
     "EE13": {
@@ -21644,8 +21662,10 @@
     "magnetics": "f68d7f274faea0933bccceb9ddb54c1738cd75efc13d86e2cb234ce1e0534c85",
     "mos_gate": "df7d9ef855bf24efc2e742f02a44d2fadc270c44320b73f915c2399672cee41a",
     "semiconductor": "ee3ad0ee747a66843d163facf372d79c6eaffaacd6bf98adb6fee25486d64032",
-    "plants": "6edf9f371ece79d1105edfe68ed25f8b5e41d668bdf13ab15e43cf747ee799fd",
+    "plants": "5fcf94f23203272aba559dd7ae9b9925ff5c59c96dac5ae03aa6d10fcf5034e9",
     "multi_output_loop": "c633abd499c8f8a6e4dcd70beeb22aa005ffd49276184434de03c7a5052dc70c",
-    "capripple": "71faf3e7b4309b4c72d7c0a85bd3de4190af214afb9f4668163e9b55891f8cd1"
+    "capripple": "71faf3e7b4309b4c72d7c0a85bd3de4190af214afb9f4668163e9b55891f8cd1",
+    "psr_loop": "d82596e489f22362a42cd54f50cf138be3d98bd92434f0dabbf742d83500f383",
+    "mp6005": "fa86bad66355ae0cff7ccb2bfe135b372e8f023772f6479080c8fb092cc2b51a"
   }
 }

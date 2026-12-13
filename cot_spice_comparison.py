@@ -488,7 +488,7 @@ def _write_report(path, evidence):
     doc.save(path)
 
 
-def compare_design(bundle, destination, *, executable, cancelled, progress, parallel=True):
+def compare_design(bundle, destination, *, executable, cancelled, progress, parallel=True, report_progress=None):
     from calculation_scheduler import CalculationCancelled
     from engineering_acceptance import input_fingerprint
     from spice_runtime import _run, read_log, TransientRaw, endpoint_workers, run_endpoint_cases
@@ -644,6 +644,8 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
         attach_simulation_verdicts(evidence, bundle['base_spec'])
         evidence['accuracy'] = build_accuracy(evidence)
         evidence_json=json.dumps(evidence,ensure_ascii=False,allow_nan=False,indent=2).encode('utf-8')
+        if report_progress:
+            report_progress('归档 COT 瞬态、各相波形和电路文件。', evidence)
         with ZipFile(pending_zip,'w',ZIP_DEFLATED) as archive:
             archive.writestr('comparison.json',evidence_json)
             for folder in sorted(root.iterdir()):
@@ -652,8 +654,12 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
                         if item.is_file() and (item.suffix.lower()!='.raw' or '.fra_' in item.name):
                             archive.write(item,item.relative_to(root).as_posix())
             try:
+                if report_progress:
+                    report_progress('生成 COT Word 对比报告。')
                 _write_report(pending_report,evidence)
                 from spice_comparison_xlsx import write_spice_xlsx
+                if report_progress:
+                    report_progress('生成 COT Excel 数据与波形索引。')
                 write_spice_xlsx(pending_xlsx,evidence)
             except Exception as exc:
                 recovery=destination.with_name(destination.stem+f'-evidence-{time.time_ns()}.zip')

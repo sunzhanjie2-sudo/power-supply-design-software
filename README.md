@@ -41,6 +41,19 @@
 
 ## 使用流程
 
+电源树、开关电源单元和 LDO 界面顶部都有「帮助中心」。桌面版也可按 F1。本地网页版使用相同的六本 HTML 手册。首页可跨手册找章节，进入单本后可用左侧目录或搜索定位公式、字段和算例。正文可调字号和打印。桌面「帮助 → Word 原稿」提供四本设计文档。
+
+《电源芯片控制器内部参数详解》从上电、单个门极脉冲讲到反馈与保护，附 QR、PWM、COT 和 LLC 的配置示例。第 8、9 章可调母线，观察电压模式 PWM 和 COT 怎样改变导通时间与频率。第 11 章可在同一负载下对照轻载 PFM、跳脉冲和 Burst 的门极、电感电流与输出纹波。可在单元「仿真配置中心 → 控制器参数手册」直接查阅。源代码版首次打开帮助会生成 `output/help-library/电源芯片控制器内部参数详解.html`，可单独复制到其他电脑使用。
+
+在首页点「教学交互图」，可按「变压器」「环路与反馈」「功率级与器件」选择 16 个算例。每本书的书名下都有「本书教学交互图」，也可直接在推导旁调节参数。
+
+- 变压器部分可调总气隙与磁导率、对比磁密摆幅与峰值，在三绕组教学截面中切换连续和交错排层、改变胶带厚度，还可切换副边短接方式读漏感，观察磁芯损耗与整体温升。
+- 在「只改一对绕组的耦合，副路电压为什么变？」中，固定 OUT2 的负载，切换 S1–S2 耦合，比较整流脉冲面积、稳态端口电压和四个负载角点的交叉跨度。公式手册第 16 章及多路反激教程第 5 章给出同一算例的推导。
+- 环路部分可调增益与二型补偿零极点，读出穿越频率、相位裕度和对应阻容。其他图展示 TL431 光耦极点、峰值电流内环逐周期误差、Boost 开环反向响应，以及反馈输出在 10% ↔ 90% 负载跳变时的下冲、上冲和恢复时间。
+- 功率级与器件部分可看 Buck 电流归零、QR 首谷、并联电容分流与 ESR 损耗，以及三路反激的 16 个稳态角点。「恢复算例初值」可重做练习，打印保留当前选值、图形和计算过程。图表均可离线操作。
+
+便携版的帮助首页位于程序目录下的 `_internal/resources/help/library/index.html`，可直接双击。源码版首次打开帮助时会在 `output/help-library/` 生成阅读版，修订原稿后再次打开即可更新。也可用项目 Python 运行 `help_book_builder.py` 批量生成。离线转移阅读版时请复制整个 `help-library` 文件夹。
+
 桌面版顶部「功能架构」可在独立窗口打开三张图解。沿流程查看场解矩阵、裕量、计算输入、设计快照和电路仿真之间的关系。点击功能卡片可直接打开对应的离线图文教程。[软件操作教程](resources/help/operations/index.html)
 
 辅源画布顶部「架构示例」可载入分阶段电源树联合启停或[双源二极管 OR 汇流](examples/SYSTEM_AUX_ORING.json)。双击电源模块或 LDO，在同一窗口进入单元设计。
@@ -56,6 +69,8 @@
 
 在桌面「仿真配置中心」配置单元电路、变压器电磁和联合仿真。电磁页复用工程绕组、三维定位、磁材和气隙，并列出设备或磁芯缺项。设备与模型页集中登记本机软件和可选磁芯 CAD。详见 [联合报告与参数回填](docs/JOINT_SIMULATION.md)。
 
+需要录屏时，在单元「导出报告」勾选「报告演示模式 · 双窗口」。设计计算快速逐项播放。联合仿真依次显示本次变压器网格、ElmerSolver 日志、矩阵回填、LTspice 原生波形和报告写入。[联合报告录屏操作](docs/JOINT_SIMULATION.md#并排录制一次联合设计)
+
 单元仿真运行时可点击「返回画布」，继续编辑其他电源。顶部任务按钮显示各单元的进度和运行版本，可取消、打开结果或按当前参数重跑。完成的电路对比自动关联到发起任务的单元。选中「工程验证与验收」中的 OUT 行，可编辑该路共用的四项规格，或直接查看裕量最小工况的波形。[验收判据与取值窗口](docs/ENGINEERING_ACCEPTANCE.md)
 
 在架构页打开「仿真配置中心 → 系统启停」，集中设置整张电源树的试验条件。打开 `examples/SYSTEM_STAGED_STARTUP.json` 可配置双源恒流、二极管 OR、两级 Buck、LDO 和板卡分阶段负载。`examples/SYSTEM_STARTUP_SHUTDOWN.json` 保留原单阶段基线。源电压事件、负载阶段和多轨就绪条件均有表格编辑入口。默认源保护比较门限，显式选择恒流、折返或打嗝后才改变电路。源、板卡负载与 LDO 均按声明的行为近似。
@@ -70,7 +85,7 @@ QR 多路 SSR 的交叉调整率：在左侧设置各路实际最大/最小功�
 
 ### Windows 便携版
 
-本机运行包位于 `releases/Windows-x64/`，功能和版本变化见 [更新日志](CHANGELOG.md)，构建方式见 [项目结构与发布](docs/PROJECT_STRUCTURE.md)。变压器支持完整线圈并绕，在磁件截面可点选、左右拖动及用方向键微调，位置随工程保存。内置示例并绕数为 1，磁材 DMR44、μi=2400，le=Ve/Ae。见 [并绕计算](docs/TRANSFORMER_ELECTRICAL.md)、[绕制操作](docs/WINDING_WINDOW.md) 与 [气隙说明](docs/TRANSFORMER_GAP.md)。
+本机运行包位于 `releases/Windows-x64/`，`current.json` 记录桌面与本地网页当前版本。软件「帮助 → 版本与更新记录」可离线查询每次变更。详见 [更新日志](CHANGELOG.md) 和 [项目结构与发布](docs/PROJECT_STRUCTURE.md)。变压器支持完整线圈并绕，在磁件截面可点选、左右拖动及用方向键微调，位置随工程保存。内置示例并绕数为 1，磁材 DMR44、μi=2400，le=Ve/Ae。见 [并绕计算](docs/TRANSFORMER_ELECTRICAL.md)、[绕制操作](docs/WINDING_WINDOW.md) 与 [气隙说明](docs/TRANSFORMER_GAP.md)。
 
 桌面和本地 Python 网页均将“文件”“示例”“自动设计”分列。从“自动设计”选择“按规格生成初版”。选择 FLYBACK 后可比较 CCM 与 DCM。已配置多路输出时，额定电流和最小电流指所选反馈路，其他路沿用工程负载。选值说明见《自动计算参数依据》第 7–9 章，可导入算例在 `output/反激自动设计初版/`。
 
@@ -167,10 +182,10 @@ packaging/            PyInstaller 配置与发布模板
 
 ```powershell
 .\.venv-web\Scripts\python.exe -m pip install -r requirements-build.txt
-powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_release.ps1 -Target all -ReleaseId my-build
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/publish_release.ps1
 ```
 
-构建脚本拒绝覆盖同名发布目录。`tools/release_manifest.ps1` 校验文件清单，`tools/zip_release.ps1` 生成分发 ZIP。
+版本号取自 `CHANGELOG.md` 最新一节。发布先核对完整文件和启动，再替换当前版本并清理已被替代的旧离线包。试验构建使用 `tools/build_release.ps1 -ReleaseId my-build`。需要分发 ZIP 时运行 `tools/zip_release.ps1`。
 
 代表性检查：
 

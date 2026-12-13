@@ -209,14 +209,16 @@ def autotune_loop(spec, fc, pm):
     if psr and r['feasible']:
         from mp6005 import compensation_parts
         psr_updates=compensation_parts(r); p2.update(psr_updates)
-    m = loop_margins_for(p2,op if metadata.get('experimental') else None)
+    # The PSR operating snapshot carries its physical COMP parts. Recreate it
+    # from the candidate so the verification actually measures the new network.
+    m = loop_margins_for(p2,op if metadata.get('experimental') and not psr else None)
     if metadata.get('experimental') and (not m['closed_loop_stable'] or m['fc'] is None or
                                        m['min_pm'] is None or m['min_pm'] < pm-1):
         r['feasible'] = False
     return dict(comp_type=r['comp_type'], KP=r['KP'], fz1=r['fz1'],
                 fz2=r.get('fz2'), fp1=r['fp1'], fp2=r.get('fp2'),
                 K=r['K'], boost=r['boost'], boost_required=r['boost_required'],
-                feasible=r['feasible'],
+                feasible=r['feasible'], message=metadata.get('margin_review_reason',''),
                 achieved=dict(fc=m.get('fc'), pm=m.get('pm'),
                               descending_crossovers=m['descending_crossovers'],
                               min_pm=m['min_pm']),

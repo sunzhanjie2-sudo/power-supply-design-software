@@ -100,7 +100,7 @@ def review_findings(cases):
 
 def conclusion_line(doc, text, state):
     lead = paragraph(doc, text)
-    color = {'review': 'A12D24', 'undefined': '8C5D16', 'pass': '29633B'}.get(state, '000000')
+    color = {'review': 'A12D24', 'undefined': '8C5D16', 'stale': '8C5D16', 'pass': '29633B'}.get(state, '000000')
     for run in lead.runs:
         _font(run, 12, True, color)
     return lead

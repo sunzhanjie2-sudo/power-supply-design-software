@@ -404,10 +404,14 @@ const modules: Module[] = [
     name: "环路与补偿",
     rows: (c) => [
       ...c.checks.filter((row: Spec) => row.id === "phase_margin").map((row: Spec) => [
-        row.name, row.value, "°", `验收 ${row.comparison} ${f(row.limit)}° · ${f(row.state)}`,
+        row.name, row.value, "°", row.state === "reference" ? row.note : `验收 ${row.comparison} ${f(row.limit)}° · ${f(row.state)}`,
       ] as Row),
       ...entries(c.summary.loop || {}, ["fc", "pm", "gm_db"]),
-      ...entries(c.parameters, ["KP", "fz1", "fz2", "fp1", "fp2"]),
+      ...(c.display.psr ? [
+        ...entries(c.display.psr, ["Rcomp"], "Ω"), ...entries(c.display.psr, ["Ccomp", "Cpole"], "F"),
+        ...entries(c.display.psr, ["gm"], "S"), ...entries(c.display.psr, ["KP"], "s⁻¹"),
+        ...entries(c.display.psr, ["fz", "fp"], "Hz"),
+      ] : entries(c.parameters, ["KP", "fz1", "fz2", "fp1", "fp2"])),
       [
         "闭环极点验证",
         c.summary.loop?.closed_loop_stable ?? "未完成",

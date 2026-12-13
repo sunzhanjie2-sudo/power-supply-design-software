@@ -190,6 +190,9 @@ function connectionSamples(link, from, to, route, placement) {
       throw Error(`已声明的层间引线 ${link.connection.node || ''} 缺少有效毫米坐标`);
     }
     points = [start.point, ...via, finish.point];
+  } else if (link.connection.kind === 'chamber_bridge') {
+    const [x,y] = route(from.phase, link.dividerHeight + height + reach);
+    points = [start.point, [x,y,start.point[2]], [x,y,finish.point[2]], finish.point];
   } else if (link.connection.kind === 'pin_return') {
     const obstacle = link.obstacle, phase = from.phase;
     const [x, y] = route(phase, obstacle.v);
@@ -234,7 +237,7 @@ export function buildWindingPaths(payload, steps = 64) {
         const from = trackMap.get(`${winding.id}:${connection.from_section}:${key}`);
         const to = trackMap.get(`${winding.id}:${connection.to_section}:${key}`);
         if (!from || !to) { notes.push(`${winding.name || winding.id} 的 ${key} 路线束缺少配对层，保留独立显示。`); continue; }
-        links.push({connection, from, to, winding, key});
+        links.push({connection, from, to, winding, key, dividerHeight:payload.divider?.height_mm});
       }
     }
   }

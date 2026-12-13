@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 import ipaddress
+import json
 from pathlib import Path
 import secrets
 import threading
@@ -13,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Any, Literal
 
+from app_release import project_version
 from .jobs import JobManager
 from .metadata import bootstrap, example_file, preview, read_example, normalize_config
 
@@ -63,6 +65,7 @@ class GeometryProfileRequest(StrictModel):
 
 def create_app(*, testing=False, pcs_root=None):
     token=secrets.token_urlsafe(32)
+    release_version = project_version()
     sizing_lock = asyncio.Lock()
     @asynccontextmanager
     async def lifespan(app):
@@ -76,6 +79,32 @@ def create_app(*, testing=False, pcs_root=None):
 
     app=FastAPI(title='Power Design · Local API',version='0.2.0',lifespan=lifespan,
                 docs_url=None,redoc_url=None,openapi_url=None)
+
+    help_files = set()
+    help_directory = None
+    controller_script_hash = None
+    help_lock = asyncio.Lock()
+
+    @app.get('/help/{name:path}')
+    async def help_file(name: str):
+        from help_library import CONTROLLER_MANUAL
+        nonlocal help_directory, help_files, controller_script_hash
+        if help_directory is None:
+            async with help_lock:
+                if help_directory is None:
+                    from help_library import ensure_library
+                    directory = await asyncio.to_thread(ensure_library)
+                    catalog = json.loads((directory / 'manifest.json').read_bytes())
+                    help_files = set(catalog['files'])
+                    controller_script_hash = catalog.get('controller_script_hash')
+                    help_directory = directory
+        name = name or 'index.html'
+        if name not in help_files:
+            raise HTTPException(404, '帮助资源不存在')
+        if name == CONTROLLER_MANUAL.slug + '.html' and controller_script_hash:
+            request_policy = f"script-src 'sha256-{controller_script_hash}'"
+            return FileResponse(help_directory / name, headers={'Content-Security-Policy': request_policy})
+        return FileResponse(help_directory / name)
 
     @app.middleware('http')
     async def local_security(request: Request, call_next):
@@ -112,10 +141,11 @@ def create_app(*, testing=False, pcs_root=None):
                 parts.append(part)
             request._body=b''.join(parts)
         response=await call_next(request)
+        script_policy = response.headers.get('Content-Security-Policy', '')
         response.headers.update({
             'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY',
             'Referrer-Policy':'no-referrer','Cache-Control':'no-store',
-            'Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'"})
+            'Content-Security-Policy':"default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'" + ('; ' + script_policy if script_policy else '')})
         return response
 
     @app.exception_handler(ValueError)
@@ -128,7 +158,7 @@ def create_app(*, testing=False, pcs_root=None):
 
     @app.get('/api/health')
     async def health():
-        return dict(app='power-design-local-web',version='0.2.0',local_only=True)
+        return dict(app='power-design-local-web',version='0.2.0',release_version=release_version,local_only=True)
 
     @app.get('/api/bootstrap')
     async def initial(request: Request):
@@ -214,6 +244,14 @@ def create_app(*, testing=False, pcs_root=None):
         if not path.is_file():
             raise HTTPException(404, '多路反激电源设计入门教程未找到，请保留完整程序目录')
         return FileResponse(path, media_type='application/vnd.openxmlformats-officedocument.wordprocessingml.document', filename=path.name)
+
+    @app.get('/api/principles')
+    async def principles():
+        from app_resources import resource_path
+        path = resource_path('开关电源介绍与计算方法.docx')
+        if not path.is_file():
+            raise HTTPException(404, '开关电源介绍与计算方法文档未找到')
+        return FileResponse(path, filename=path.name)
 
     @app.get('/api/auto-design-basis')
     async def auto_design_basis():

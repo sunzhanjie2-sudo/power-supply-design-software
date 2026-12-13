@@ -42,7 +42,9 @@ class Tank:
 
         self.c = configuration(p)
         self.p = p
-        self.n = float(self.c['N'])
+        from llc_magnetic_model import magnetic_model
+        self.magnetic = magnetic_model(self.c)
+        self.n = self.magnetic['n']
         self.target = float(p['V_out'])
         power = float(p['P_out'])
         self.vin = float(p['V_in']) - input_drop(p)
@@ -51,7 +53,7 @@ class Tank:
         self.rload = self.target**2 / power
         self.vblock = output_drop(p)
         self.amplitude = self.vin * (.5 if self.c['llc_bridge'] == 'half' else 1.)
-        self.l, self.cr, self.lm = (self.c[key] for key in ('llc_lr', 'llc_cr', 'llc_lm'))
+        self.l, self.cr, self.lm = self.magnetic['lr'], self.c['llc_cr'], self.magnetic['lm']
         self.vf2 = 2 * float(p.get('Vf_diode', .65))
         self.rrect2 = 2 * self.c['llc_rect_r']
         self.tank_r = self.c['llc_tank_r']
@@ -454,7 +456,10 @@ def solve(p, *, points=320, charge_reference=None):
     raw_vcr = wave[1] + (tank.amplitude if cfg['llc_bridge']=='half' else 0.)
     on_segment = next(seg for seg in segments if seg.bridge == 'on')
     gate_on_current = float(on_segment.dense(on_segment.start)[0])
-    return dict(frequency_Hz=float(fs), period_s=total, regulation_ok=regulated and hhc_timing_ok and not protection_hit,
+    from llc_magnetic_model import core_linkage
+    physical_vp = (wave[4] - wave[1] - (tank.tank_r+tank.rsw*(wave[8]!=0))*wave[0]
+                   if tank.magnetic['integrated'] else wave[5])
+    return dict(magnetic=tank.magnetic, frequency_Hz=float(fs), period_s=total, regulation_ok=regulated and hhc_timing_ok and not protection_hit,
         setpoint_reached=regulated, loop_valid=usable_loop, output_voltage_V=vout, output_current_A=vout/tank.rload,
         output_power_W=output_power, input_voltage_V=tank.vin, input_current_A=(output_power+total_loss)/float(p['V_in']),
         input_power_W=output_power+total_loss, load_R_ohm=tank.rload, bridge_amplitude_V=tank.amplitude,
@@ -470,14 +475,14 @@ def solve(p, *, points=320, charge_reference=None):
         rectifier_capacitance_primary_F=tank.rect_c,
         output_charge_balance_rel=abs(rectified_mean*tank.rload/vout-1.),
         time_s=time, i_res_A=wave[0], v_res_V=wave[1], v_cr_V=raw_vcr, i_mag_A=wave[2],
-        i_rect_A=wave[3], v_drive_V=wave[4], v_primary_V=wave[5], v_out_V=wave[6],
+        i_rect_A=wave[3], v_drive_V=wave[4], v_primary_V=wave[5], v_primary_terminal_V=physical_vp, v_out_V=wave[6],
         i_in_A=wave[7], gate_state=wave[8], ir_peak_A=max_current, ir_rms_A=irms,
         v_cap_wave_V=wave[6]+tank.vblock, i_out_cap_A=wave[3]-wave[6]/tank.rload,
         switch_rms_A=math.sqrt(max(0., conducted_rms_squared*.5)),
         switch_ion_A=gate_on_current, switch_ioff_A=float(-actual_end[0]),
         diode_rms_A=irect_rms/math.sqrt(2.),
         lr_flux_linkage_pp_Wbturn=float(np.ptp(wave[0]))*tank.l,
-        mag_flux_linkage_pp_Wbturn=float(np.ptp(wave[2]))*tank.lm,
+        mag_flux_linkage_pp_Wbturn=float(np.ptp(core_linkage(tank.magnetic,wave[0],wave[2]))),
         im_peak_A=float(np.max(abs(y[2]))), im_rms_A=math.sqrt(max(0., mean(y[2]**2))),
         rectifier_peak_A=float(np.max(y[3])), rectifier_rms_A=irect_rms,
         cr_peak_V=float(np.max(abs(raw_vcr))), cr_rms_V=math.sqrt(max(0., mean(y[1]**2))),
@@ -507,7 +512,7 @@ def _linearized_plant(p, op):
 
     if not op['loop_valid']:
         raise ValueError('LLC 当前周期工作点未稳压或已进入限幅，无法计算双向小信号裕度')
-    tank = Tank(p)
+    tank = Tank(dict(p,**op.get('resolved_turns',{})))
     fs, steady = op['frequency_Hz'], np.asarray(op['state_initial'])
     half = .5/fs
     hybrid = tank.c['control_mode'] == HYBRID_MODE

@@ -1,5 +1,6 @@
 """Gate-edge based statistics: a variable-frequency QR has no clock bins."""
 import numpy as np
+from qr_bias import rectifier_probes
 
 
 def excitation_ramps(switching, controller):
@@ -76,7 +77,7 @@ def excitation_ramps(switching, controller):
 
 
 def cycle_current_statistics(raw, quality, output_count, *, current_observation=None, vendor_models=None,
-                             white_box_probes=()):
+                             white_box_probes=(), auxiliary=False):
     """Unfiltered current evidence on complete observed gate periods.
 
     Adaptive RAW samples describe piecewise-linear waveforms. Integrate their
@@ -94,6 +95,8 @@ def cycle_current_statistics(raw, quality, output_count, *, current_observation=
     axis=np.r_[start,times[(times>start)&(times<end)],end]
     dt=np.diff(axis); span=end-start
     def trace(name):
+        if name == '0':
+            return np.zeros_like(axis)
         try:
             y=np.asarray(raw.trace(name)[max(0,first-1):min(len(raw.time),last+1)],float)
         except KeyError:return None
@@ -145,21 +148,28 @@ def cycle_current_statistics(raw, quality, output_count, *, current_observation=
     add('i(xd_sn1:cj)','RCD 二极管 Cj 位移电流','displacement')
     add('i(c_par_p)','原边绕组电容位移电流','displacement')
     add('i(r_par_q1)','Q1 外接 RC 支路','snubber')
-    if 'i(v_vcc_rect)' in getattr(raw,'names',{}):
+    rectifiers = {p['ref']:p for p in white_box_probes if p.get('kind')=='diode'
+                  and p.get('ref') and not p.get('startup_only')}
+    auxiliary = (auxiliary or 'i(v_vcc_rect)' in getattr(raw,'names',{})
+                 or rectifiers.get('D_O2',{}).get('positive')=='vcc_rect')
+    if auxiliary:
         add('i(v_vcc_rect)','OUT2 整流进入 VCC 储能电容','bias',keys=('vcc_rectifier_mean',))
         add('i(v_vcc_feed)','OUT2 储能电容向 VCC 净供流','bias',keys=('vcc_demand_mean',))
     outputs=[]
     for n in range(1,output_count+1):
-        add(f'i(ls{n})',f'OUT{n} 绕组 LS{n}','winding',('v(sgnd)',f'v(rect{n})'),keys=(f'out{n}_winding_avg',f'out{n}_winding_rms',f'out{n}_winding_peak'))
+        bias = n == 2 and auxiliary
+        ground = '0' if bias else 'v(sgnd)'
+        cathode, anode = rectifier_probes(n, rectifiers.get(f'D_O{n}'), auxiliary=auxiliary)
+        add(f'i(ls{n})',f'OUT{n} 绕组 LS{n}','winding',(ground,f'v(rect{n})'),keys=(f'out{n}_winding_avg',f'out{n}_winding_rms',f'out{n}_winding_peak'))
         if f'D_O{n}' in vendors:
-            add(f'i(xd_o{n}:vprobe)',f'OUT{n} 整流管端子 A→K','terminal',(f'v(rect{n})',f'v(cap{n})'))
+            add(f'i(xd_o{n}:vprobe)',f'OUT{n} 整流管端子 A→K','terminal',(anode,cathode))
         else:
-            add(f'i(xd_o{n}:dmain)',f'OUT{n} 整流管导通','conduction',(f'v(rect{n})',f'v(cap{n})'),
+            add(f'i(xd_o{n}:dmain)',f'OUT{n} 整流管导通','conduction',(anode,cathode),
                 (f'out{n}_rectifier_avg',f'out{n}_rectifier_rms',f'out{n}_rectifier_peak'))
-            add(f'i(xd_o{n}:cj)',f'OUT{n} 整流管 Cj 位移电流','displacement',(f'v(rect{n})',f'v(cap{n})'))
+            add(f'i(xd_o{n}:cj)',f'OUT{n} 整流管 Cj 位移电流','displacement',(anode,cathode))
         add(f'i(c_par_s{n})',f'OUT{n} 绕组电容位移电流','displacement')
         add(f'i(r_par_d{n})',f'OUT{n} 整流 RC 支路','snubber')
-        vo,sg=trace(f'v(out{n})'),trace('v(sgnd)')
+        vo,sg=trace('v(cap2)' if bias else f'v(out{n})'),trace(ground)
         output = dict(id=n,mean_voltage_V=(float(np.sum(dt*((vo-sg)[:-1]+(vo-sg)[1:])/2)/span)
             if vo is not None and sg is not None else None))
         branches = [p for p in white_box_probes if p.get('kind')=='capacitor' and p.get('positive')==f'cap{n}']

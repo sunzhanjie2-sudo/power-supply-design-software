@@ -24,6 +24,7 @@ SSR_NETWORKS = {
     PUBLIC_QR: 'tl431nf',
     PERSONAL_QR: 'tl431nf',
     '300W_LLC_HALF_HHC.json': 'tl431nf',
+    '300W_LLC_HALF_SPLIT.json': 'tl431nf',
     '300W_LLC_FULL_VCO.json': 'tl431nf',
 }
 
@@ -32,7 +33,7 @@ class CatalogChecks(unittest.TestCase):
     def test_curated_isolated_and_nonisolated_examples(self):
         self.assertEqual(bootstrap()['examples'],available_examples())
         self.assertEqual([load_spec(read_example(n))['topology'] for n in EXAMPLES],
-                         ['ACF-FORWARD','FLYBACK','QR-FLYBACK','BUCK','BUCK','BUCK','LLC','LLC','BOOST','BUCK'])
+                         ['ACF-FORWARD','FLYBACK','QR-FLYBACK','BUCK','BUCK','BUCK','LLC','LLC','LLC','BOOST','BUCK'])
         with self.assertRaises(ValueError):read_example('../main.py')
 
     def test_personal_qr_replaces_only_the_menu_entry_when_installed(self):
@@ -76,7 +77,7 @@ class CatalogChecks(unittest.TestCase):
 
     def test_compact_chokes_and_both_endpoints(self):
         p=load_spec(read_example('33W_3OUT_ACF_MP6005_COMPACT.json'))
-        self.assertEqual([r['L'] for r in p['outputs']],[100e-6,330e-6,47e-6])
+        self.assertEqual([r['L'] for r in p['outputs']],[1e-3,2.2e-3,330e-6])
         self.assertEqual(p['L'],p['outputs'][0]['L'])
         before=copy.deepcopy(p)
         cases=calculate_parameters(p,analysis='endpoints',include_loop=True,
@@ -161,7 +162,7 @@ class CatalogChecks(unittest.TestCase):
                     if topology in ('ACF-FORWARD','FLYBACK'):
                         self.assertEqual(len(p['outputs']),3)
                     if topology=='ACF-FORWARD':
-                        self.assertEqual([r['L'] for r in p['outputs']],[100e-6,330e-6,47e-6])
+                        self.assertEqual([r['L'] for r in p['outputs']],[1e-3,2.2e-3,330e-6])
                     if name=='96W_BUCK_COT_4PH.json':
                         self.assertEqual((p['buck_phases'], p['control_mode']), (4, 'Constant On-Time'))
                         self.assertTrue(app.ctrl_combo.instate(['disabled']))

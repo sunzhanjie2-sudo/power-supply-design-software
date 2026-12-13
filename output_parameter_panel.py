@@ -416,7 +416,9 @@ class OutputParameterPanel:
                 try:
                     value = float(variable.get()) * FIELDS[key][2]
                     positive = key in ('psr_aux_target', 'psr_RfbH', 'psr_Rcomp', 'psr_Ccomp', 'psr_Cpole', 'psr_Vcc')
-                    if math.isfinite(value) and value >= 0 and (not positive or value > 0) and (key != 'psr_Na' or int(value) == value):
+                    if (math.isfinite(value) and value >= 0 and (not positive or value > 0)
+                            and (key != 'psr_Na' or int(value) == value)
+                            and (key != 'psr_sample_fraction' or value < 1)):
                         self.psr_config[key] = value
                 except (ValueError, tk.TclError):
                     pass
@@ -434,6 +436,8 @@ class OutputParameterPanel:
                 raise ValueError(f'MP6005 · {FIELDS[key][0]} 必须大于 0')
             if key == 'psr_Na' and int(value) != value:
                 raise ValueError('MP6005 辅助绕组必须为整数匝数，0 表示自动')
+            if key == 'psr_sample_fraction' and value >= 1:
+                raise ValueError('MP6005 辅助采样时刻须小于 100%，0 表示自动')
             candidate[key] = value
         self.psr_config = candidate
         self._inline_psr_dirty = False

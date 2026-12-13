@@ -1,5 +1,5 @@
 """Isolated desktop system-report process, with atomic final-file delivery."""
-def export_system_report(project, destination, events, stop):
+def export_system_report(project, destination, events, stop, show_progress=False):
     import os
     import shutil
     import tempfile
@@ -14,8 +14,13 @@ def export_system_report(project, destination, events, stop):
     partial = target.with_name(target.name + '.partial')
     try:
         with tempfile.TemporaryDirectory(prefix='power-system-report-') as work:
+            def record(done, total, label):
+                events.put(('progress', f'{done}/{total} · {label}'))
+                if show_progress:
+                    events.put(('demo', dict(stage='calculation', message=label, count=(done, total))))
+            options = {'report_progress': lambda note: events.put(('demo', dict(stage='report', message=note)))} if show_progress else {}
             result = export_workspace(project, Path(work)/'系统报告包.zip', cancelled=stop.is_set,
-                                      progress=lambda done, total, label: events.put(('progress', f'{done}/{total} · {label}')))
+                                      progress=record, **options)
             if stop.is_set():
                 raise CalculationCancelled()
             shutil.copyfile(result['path'], partial)

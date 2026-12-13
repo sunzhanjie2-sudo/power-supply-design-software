@@ -165,6 +165,12 @@ def project_files(parameters,*,bundle=None):
     if auxiliary:
         stage=stage.replace('VCC_SOURCE vcc 0 {VG}','V_VCC_FEED cap2 vcc 0\nV_VCC_RECT vcc_feed cap2 0')
         stage=stage.replace('XD_O2 rect2 cap2 ', 'XD_O2 rect2 vcc_rect ')
+        # The fixed-clock template connects OUT2 directly to cap2 and SGND.
+        # Follow the relocated diode and winding terminals in both ASC and CIR.
+        if 'parasitics.inc' in files:
+            files['parasitics.inc'] = (files['parasitics.inc']
+                .replace(b'C_PAR_D2 par_D2 cap2 ', b'C_PAR_D2 par_D2 vcc_rect ')
+                .replace(b'C_PAR_S2 rect2 sgnd ', b'C_PAR_S2 rect2 0 '))
         stage=re.sub(r'(?m)^BLOAD2 .*\n','',stage)
         stage=re.sub(r'(?m)^(LS2|XC_O2(?:_\d+)?) ([^\n]+)$',
                      lambda m:m[0].replace(' sgnd ',' 0 '),stage)

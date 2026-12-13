@@ -244,6 +244,38 @@ class OwnedTkCouplingChecks(unittest.TestCase):
                                delta=.02)
         self.assertAlmostEqual(snapshot['res']['P_rcd'],snapshot['op']['coupled_model']['P_rcd'])
 
+    def test_qr_menu_rcd_shows_both_traces_at_both_input_limits(self):
+        from example_catalog import PERSONAL_QR, PUBLIC_QR, available_examples
+        example = PERSONAL_QR if PERSONAL_QR in available_examples() else PUBLIC_QR
+        with patch.object(self.app, 'request_update'), patch('tkinter.messagebox.showerror') as error:
+            self.app.load_isolated_example(example)
+            error.assert_not_called()
+        for case, vin in (('min', 252.), ('max', 442.)):
+            with self.subTest(case=case):
+                self.app.params['input_voltage_case'].set(case)
+                snapshot = self.calculate()
+                op = snapshot['op']
+                self.assertEqual(op['V_in'], vin)
+                self.assertIn('qr_bias', op)
+                self.app.nb.select(self.app.tab_rcd)
+                self.app._refresh_visible_tab()
+                self.root.update()
+                self.assertIn('钳位电压', self.app.rcd_result.get())
+                # Compare with Q / (C * Vc) from the frozen hardware, not
+                # the editable dC sizing target in the original spec.
+                ratio = op['qr_coupled_model']['rcd_ripple_upper_relative']
+                self.assertIn(f'{ratio:.1%}', self.app.rcd_detail.get())
+                for axis in self.app.ax_rcd:
+                    values = axis.lines[0].get_ydata()
+                    self.assertTrue(np.isfinite(values).all())
+                    self.assertGreater(np.ptp(values), 0.)
+                self.assertAlmostEqual(max(self.app.ax_rcd[1].lines[0].get_ydata()),
+                                       op['clamp']['V_peak'], delta=.02)
+                for cycles, points in ((2, 2048), (3, 4096)):
+                    wf = make_waveforms(op, n_cycles=cycles, n_pts=points)
+                    for rail, branch in zip(op['output_ops'], wf['outputs']):
+                        self.assertAlmostEqual(np.mean(branch['i_d'])/rail['I_out'], 1., delta=.002)
+
     def test_coupled_topology_diagram_and_rcd_component_values_remain_available(self):
         from flyback_clamp import rcd_components
         snapshot=self.calculate()

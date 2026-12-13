@@ -10,6 +10,7 @@ const clone = (v: any) => JSON.parse(JSON.stringify(v));
 const config = computed<Spec>(() => ({ version: 1, zone: "I", items: {}, overrides: {}, override_reason: "", ...props.value }));
 const row = computed(() => props.rows?.find(r => r.ref === selected.value));
 const evaluated = computed(() => props.evaluation?.rows?.find((r: Spec) => r.ref === selected.value));
+function grade(ref:string) {return props.evaluation?.rows?.find((r:Spec) => r.ref === ref)?.credibility;}
 const stateLabels: Spec = {pass:"模型内满足",review:"超出限值",undefined:"待补充/复核",na:"仅记录资料"};
 function initial(ref: string) { return {manufacturer:"",model:"",package:"",conditions:"",note:"",capacitor_type:"unknown",voltage_V:null,ripple_A:null,power_W:null,...config.value.items?.[ref]}; }
 function reset() { draft.value = initial(selected.value); error.value=""; }
@@ -21,7 +22,7 @@ watch(() => props.rows, rows => { if (!rows?.some(r=>r.ref===selected.value)) {s
 watch(() => props.value, () => {reset();zone.value=config.value.zone;reason.value=config.value.override_reason;overrides.value=Object.fromEntries(Object.entries(config.value.overrides).map(([k,v])=>[k,Number(v)*100]));}, {immediate:true});
 function apply() {
   const next=clone(config.value), item=clone(draft.value);
-  for(const key of ["voltage_V","ripple_A","power_W"]) {
+  for(const key of ["voltage_V","ripple_A","power_W","current_rms_A","current_avg_A","current_peak_A","reverse_test_V"]) {
     const n=item[key]; item[key]=n===""||n===null||n===undefined?null:Number(n);
     if(item[key]!==null&&(!Number.isFinite(item[key])||item[key]<=0)){error.value="额定值应为正数，未知请留空。";return;}
   }
@@ -57,12 +58,17 @@ function rating(ref: string) {
       <button class="button" @click="applyPolicy">应用降额规则</button>
     </details>
     <p class="notice">{{ evaluation ? '当前已计算工况的初筛。每个检查项独立判定，不代表整颗器件或全边界验证通过。' : '尚无匹配当前资料的计算结果。请应用器件资料后重新计算，不能用旧快照的结论代替。' }}</p>
-    <div class="table-wrap bom-list"><table class="data-table"><thead><tr><th>位号</th><th>用途 / 输出归属</th><th>厂家</th><th>型号</th><th>封装</th><th>额定值</th><th>初筛</th></tr></thead><tbody>
-      <tr v-for="r in rows" :key="r.ref" :class="{active:r.ref===selected}" @click="choose(r.ref)"><td><button class="text-button" @click.stop="choose(r.ref)">{{r.ref}}</button></td><td>{{r.role}}</td><td>{{config.items[r.ref]?.manufacturer||'待填'}}</td><td>{{config.items[r.ref]?.model||'待填'}}</td><td>{{config.items[r.ref]?.package||'待填'}}</td><td>{{rating(r.ref)}}</td><td>{{evaluation?.rows?.find((x:Spec)=>x.ref===r.ref)?.status||'待计算'}}</td></tr>
+    <div class="table-wrap bom-list"><table class="data-table"><thead><tr><th>位号</th><th>用途 / 输出归属</th><th>厂家</th><th>型号</th><th>封装</th><th>额定值</th><th>模型可信度</th><th>初筛</th></tr></thead><tbody>
+      <tr v-for="r in rows" :key="r.ref" :class="{active:r.ref===selected}" @click="choose(r.ref)"><td><button class="text-button" @click.stop="choose(r.ref)">{{r.ref}}</button></td><td>{{r.role}}</td><td>{{config.items[r.ref]?.manufacturer||'待填'}}</td><td>{{config.items[r.ref]?.model||'待填'}}</td><td>{{config.items[r.ref]?.package||'待填'}}</td><td>{{rating(r.ref)}}</td><td :title="grade(r.ref)?.reason">{{grade(r.ref)?.label || "—"}}</td><td>{{evaluation?.rows?.find((x:Spec)=>x.ref===r.ref)?.status||'待计算'}}</td></tr>
     </tbody></table></div>
     <form v-if="row" class="component-editor" @submit.prevent="apply">
       <h3>{{selected}} · {{row.role}}</h3>
+      <p v-if="evaluated?.credibility" class="hint">{{evaluated.credibility.label}} · {{evaluated.credibility.basis}}。{{evaluated.credibility.reason}} {{evaluated.credibility.source}} {{evaluated.credibility.scope}}</p>
       <div class="editor-fields">
+        <label v-if="row.kind==='mos'">允许 RMS 电流 / A<input v-model="draft.current_rms_A" type="number" min="0" step="any" /></label>
+        <label v-if="row.kind==='diode'">允许平均电流 / A<input v-model="draft.current_avg_A" type="number" min="0" step="any" /></label>
+        <label v-if="['mos','diode'].includes(row.kind)">允许重复峰值电流 / A<input v-model="draft.current_peak_A" type="number" min="0" step="any" /></label>
+        <label v-if="/^D_(IN|OUT|B\d+)$/.test(row.ref)">回灌测试反压 / V<input v-model="draft.reverse_test_V" type="number" min="0" step="any" /></label>
         <label>厂家<input v-model="draft.manufacturer" /></label><label>型号<input v-model="draft.model" /></label><label>封装<input v-model="draft.package" /></label>
         <label v-if="['mos','diode','capacitor'].includes(row.kind)">{{row.kind==='mos'?'MOS Vds 耐压 / V':row.kind==='diode'?'二极管 Vrrm / V':'电容耐压 / V'}}<input v-model="draft.voltage_V" type="number" min="0" step="any" placeholder="未知留空" /></label>
         <label v-if="row.kind==='capacitor'">纹波电流能力 / A RMS<input v-model="draft.ripple_A" type="number" min="0" step="any" placeholder="按实际频率/温度修正" /></label>

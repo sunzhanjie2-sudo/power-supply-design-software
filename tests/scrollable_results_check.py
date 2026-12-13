@@ -113,8 +113,22 @@ class ScrollableResultsChecks(unittest.TestCase):
         self.assertNotIn(self.view._wheel_tag, self.left_entry.bindtags())
         self.assertEqual(before, self.view.canvas.yview())
 
-    def test_combobox_and_native_scrollers_keep_their_wheel_handling(self):
-        for cls in (ttk.Combobox, ttk.Spinbox, ttk.Treeview, tk.Text):
+    def test_inputs_scroll_the_results_page_without_changing_their_values(self):
+        for cls in (ttk.Combobox, ttk.Spinbox):
+            with self.subTest(widget=cls.__name__):
+                value = tk.StringVar(self.root, '2')
+                widget = cls(self.blocks[0], values=('1', '2', '3'), textvariable=value)
+                widget.pack()
+                self.root.update()
+                self.view.canvas.yview_moveto(0)
+                widget.event_generate('<MouseWheel>', delta=-120)
+                self.root.update()
+                self.assertEqual(value.get(), '2')
+                self.assertGreater(self.view.canvas.yview()[0], 0)
+                widget.destroy()
+
+    def test_tables_and_text_keep_their_native_wheel_handling(self):
+        for cls in (ttk.Treeview, tk.Text):
             widget = cls(self.blocks[0])
             widget.pack()
             self.root.update()
@@ -177,6 +191,29 @@ class ScrollableResultsChecks(unittest.TestCase):
         self.blocks[0].event_generate('<MouseWheel>', delta=-120)
         self.root.update()
         self.assertGreater(self.view.canvas.yview()[0], 0)
+
+    def test_map_route_is_shared_and_nested_views_own_their_children(self):
+        nested = ScrollableResults(self.blocks[0])
+        nested.pack(fill='both', expand=True)
+        chart = tk.Canvas(nested.content, height=1100)
+        chart.pack()
+        other = ScrollableResults(self.second)
+        other.pack(fill='both', expand=True)
+        self.root.update()
+        self.assertEqual(self.view._map_binding, other._map_binding)
+        self.assertIn(nested._wheel_tag, chart.bindtags())
+        self.assertNotIn(self.view._wheel_tag, chart.bindtags())
+        self.view.destroy()
+        self.notebook.select(self.second)
+        later = tk.Canvas(other.content, height=1600)
+        later.pack()
+        self.root.update()
+        self.assertIn(other._wheel_tag, later.bindtags())
+        later.event_generate('<MouseWheel>', delta=-120)
+        self.root.update()
+        self.assertGreater(other.canvas.yview()[0], 0)
+        other.destroy()
+        self.assertNotIn(other._map_binding, self.root.bind('<Map>'))
 
     def test_destroy_cleans_map_wheel_commands_and_pending_idle_job(self):
         self.view._schedule_sync()

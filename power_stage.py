@@ -125,6 +125,7 @@ DEFAULT_PARAMS['external_limits'] = {}
 from cot_settings import DEFAULTS as COT_DEFAULTS
 DEFAULT_PARAMS.update(COT_DEFAULTS)
 DEFAULT_PARAMS.update(LLC_DEFAULTS)
+DEFAULT_PARAMS['llc_magnetic_config'] = {}
 
 
 # ----------------------------------------------------------------------------

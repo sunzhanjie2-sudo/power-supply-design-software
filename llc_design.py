@@ -19,6 +19,8 @@ def operating_point(p, *, charge_reference=None):
     from llc_model import solve
     from voltage_nodes import attach_nodes
 
+    if charge_reference and charge_reference.get('resolved_turns'):
+        p=dict(p,**charge_reference['resolved_turns'])
     p = validate(p)
     x = solve(p, charge_reference=charge_reference)
     t = np.asarray(x['time_s'])
@@ -34,8 +36,9 @@ def operating_point(p, *, charge_reference=None):
     bridge = p['llc_bridge']
     leg_count = 1 if bridge == 'half' else 2
     x['switch_count'] = 2 * leg_count
-    x['fr_Hz'] = 1 / (2 * math.pi * math.sqrt(p['llc_lr'] * p['llc_cr']))
-    x['fm_Hz'] = 1 / (2 * math.pi * math.sqrt((p['llc_lr'] + p['llc_lm']) * p['llc_cr']))
+    magnetic = x['magnetic']
+    x['fr_Hz'] = x['f_res_Hz']
+    x['fm_Hz'] = 1 / (2 * math.pi * math.sqrt((magnetic['lr'] + magnetic['lm']) * p['llc_cr']))
     i_cap = rect - io
     cap_target = p['ripple_target'] * p['V_out']
     charge = np.r_[0., np.cumsum((i_cap[1:]+i_cap[:-1])*.5*np.diff(t))]
@@ -50,7 +53,7 @@ def operating_point(p, *, charge_reference=None):
     op = dict(topology='LLC', llc=x, control_mode=p['control_mode'], V_in=p['V_in'],
               V_in_bus=bus, V_out=v, V_out_equiv=v, P_out=po, I_out=io,
               R=p['V_out']**2 / p['P_out'], R_equiv=p['V_out']**2 / p['P_out'],
-              L=p['llc_lr'], Lm=p['llc_lm'], L_min=0., N=p['N'], f_sw=fs, Ts=1/fs,
+              L=magnetic['lr'], Lm=magnetic['lm'], L_min=0., N=magnetic['n'], f_sw=fs, Ts=1/fs,
               D=float(x['duty']), Dp=float(x['duty']), mode=x.get('mode', 'LLC'),
               I_L_avg=float(np.mean(ir)), I_L_pk=_peak(ir), I_L_min=float(np.min(ir)),
               I_L_rms=x['ir_rms_A'], dI_L=float(np.ptp(ir)), I_p_rms=x['ir_rms_A'],
@@ -63,13 +66,26 @@ def operating_point(p, *, charge_reference=None):
               C_min=charge_pp/cap_target if cap_target else 0.,
               ring_margin=p['ring_margin'], rhp_zero=math.inf, Rs=0.,
               eta_guess=p['eta_guess'], P_in_est=estimated, I_in_est=estimated/p['V_in'],
-              P_loss_budget=estimated-po, V_reflect=p['N']*v,
+              P_loss_budget=estimated-po, V_reflect=magnetic['n']*v,
               V_f=p['Vf_diode'], warnings=warnings,
               efficiency_model='periodic_tank_explicit_loss')
     for key in ('C_out','Rc','ESL','C_out2','Rc2','ESL2','cout2_enable','output_capacitors'):
         op[key] = p[key]
     attach_nodes(op, p)
     op['V_in_bus'] = bus
+    if magnetic['integrated']:
+        if p.get('Np') and p.get('Ns'):
+            x['resolved_turns'] = dict(Np=int(p['Np']),Ns=int(p['Ns']))
+        else:
+            from llc_magnetic_model import core_linkage
+            from magnetics import transformer_conductors
+            sizing=dict(op,periodic_flux=(t,core_linkage(magnetic,ir,im)))
+            wire=transformer_conductors(sizing,p,op['I_p_rms'],op['I_s_rms'],magnetic['turns_ratio'])
+            if wire.get('ok'):
+                turns=dict(Np=wire['Np'],Ns=wire['Ns'])
+                if not math.isclose(turns['Np']/turns['Ns'],magnetic['turns_ratio'],rel_tol=1e-12):
+                    return operating_point(dict(p,**turns),charge_reference=charge_reference)
+                x['resolved_turns']=turns
     return op
 
 
@@ -98,7 +114,7 @@ def waveforms(op, n_cycles, n_pts):
               i_sw=np.where(bridge,i_res,0.), i_d=np.where(diode,i_rect,0.),
               v_sw=np.where(bridge,0.,op['V_in_bus']), v_d=np.where(diode,0.,op['V_d_max']),
               v_cr=v_cr,
-              v_drive=v_drive, v_primary=interp('v_primary_V'),
+              v_drive=v_drive, v_primary=interp('v_primary_terminal_V'),
               gate_positive=bridge.astype(float), i_c=ic,
               i_in=inp, i_cin=inp-np.mean(inp), vout_switched=v_port)
     wf.update(cap_bank_ripple_fields(t, ic, op))
@@ -154,8 +170,8 @@ def losses(op, p, wf):
     from llc_magnetics import design_resonant_inductor
     from magnetics import design_transformer
 
-    p = validate(p)
     x = op['llc']
+    p = validate(dict(p,**x.get('resolved_turns',{})))
     q = x['switch_count']
     ledger = x['loss_W']
     mos_cond = ledger['switch_conduction']/q
@@ -168,15 +184,22 @@ def losses(op, p, wf):
     diode = dict(P_cond=diode_cond, P_rr=0., P_total=diode_cond)
     semi = dict(switch=sw, diode=diode, P_total=q*sw['P_total']+4*diode_cond)
     time = np.asarray(x['time_s'])
-    flux_op = dict(op, periodic_flux=(time, p['llc_lm']*np.asarray(x['i_mag_A'])),
-                   L=p['llc_lm'], I_L_pk=_peak(x['i_mag_A']))
-    tr = design_transformer(flux_op, p, op['I_p_rms'], op['I_s_rms'], n_ratio=op['N'])
-    lr = design_resonant_inductor(op,p)
+    from llc_magnetic_model import core_linkage, layer_estimate
+    magnetic = x['magnetic']
+    linkage = core_linkage(magnetic, np.asarray(x['i_res_A']), np.asarray(x['i_mag_A']))
+    flux_op = dict(op, periodic_flux=(time, linkage), L=magnetic['core_L'],
+                   I_L_pk=_peak(linkage)/magnetic['core_L'])
+    tr = design_transformer(flux_op, p, op['I_p_rms'], op['I_s_rms'], n_ratio=magnetic['turns_ratio'])
+    lr = {} if magnetic['integrated'] else design_resonant_inductor(op,p)
     # The series tank resistor already includes measured winding resistance.
     # Only incremental core losses are added here to avoid duplicate copper.
     mag_core = sum(dev.get('P_core',0.) for dev in (tr,lr) if dev.get('ok'))
-    mag = dict(ok=bool(tr.get('ok') and lr.get('ok')), transformer=tr, inductor=lr,
-               P_total=mag_core, reason=tr.get('reason') or lr.get('reason'))
+    mag = dict(ok=bool(tr.get('ok') and (magnetic['integrated'] or lr.get('ok'))), transformer=tr,
+               llc_magnetic=magnetic, P_total=mag_core, reason=tr.get('reason') or lr.get('reason'))
+    if magnetic['integrated']:
+        mag['llc_magnetic'] = dict(magnetic,layer_estimate=layer_estimate(p,tr,magnetic))
+    if lr:
+        mag['inductor'] = lr
     capacitors = analyze_capacitors(p,op,wf)
     cap_in, cap_out = (capacitors[rail]['loss_W'] for rail in ('input','output'))
     tank, din, dout = (ledger[key] for key in ('tank_copper','input_block','output_block'))

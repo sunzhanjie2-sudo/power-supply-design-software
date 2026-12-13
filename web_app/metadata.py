@@ -93,7 +93,7 @@ def bootstrap():
         'cout2_enable': ('启用输出第二电容', '', '', 1.),
         'd_in_enable': ('启用输入防反二极管', 'D_IN', '', 1.),
         'd_out_enable': ('启用输出防反二极管', 'D_OUT', '', 1.),
-        'target_eta': ('评审目标效率', 'η,target', '%', 100.),
+        'target_eta': ('效率参考线（不参与验收）', 'η,ref', '%', 100.),
         'fc_target': ('目标穿越频率', 'fc', 'Hz', 1.),
         'pm_target': ('整定目标相位裕度', 'PM', '°', 1.),
         'psr_Na': ('辅助绕组匝数', 'Na', '匝', 1.),
@@ -102,6 +102,7 @@ def bootstrap():
         'psr_RfbH': ('辅助反馈上分压', 'RfbH', 'Ω', 1.),
         'psr_RfbL': ('辅助反馈下分压', 'RfbL', 'Ω', 1.),
         'psr_Rreg': ('线路补偿电阻', 'Rreg', 'Ω', 1.),
+        'psr_sample_fraction': ('辅助采样时刻（周期起点为零，0=自动）', 't采样/Ts', '%', 100.),
         'psr_Rcomp': ('COMP 电阻', 'Rcomp', 'Ω', 1.),
         'psr_Ccomp': ('COMP 电容', 'Ccomp', 'F', 1.),
         'psr_Cpole': ('COMP 高频电容', 'Cpole', 'F', 1.),
@@ -117,7 +118,7 @@ def bootstrap():
             row.update(category='mag',group='绕组与导线')
         if row['name'].startswith('psr_'):
             row.update(category='psr',group='物理 COMP 网络' if row['name'] in ('psr_Rcomp','psr_Ccomp','psr_Cpole') else '辅助绕组、采样与分压')
-            if row['name'] in ('psr_Na','psr_RfbL'):row['auto_zero']=True
+            if row['name'] in ('psr_Na','psr_RfbL','psr_sample_fraction'):row['auto_zero']=True
         if row['name'] in ('cin2_enable','cout2_enable','d_in_enable','d_out_enable'):
             row.update(category='capacitors',group='可选器件')
     options = {'cin2_enable':'Cin2','cout2_enable':'C_out2','d_in_enable':'Vf_din','d_out_enable':'Vf_dout'}

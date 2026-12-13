@@ -13,7 +13,7 @@ from design_engine.calculation import build_snapshot
 from engineering_acceptance import input_fingerprint
 from input_voltage_range import _cancellation_scope, normalize_input_voltage_spec
 from isolated_outputs import output_specs, scale_load
-from loop_acceptance import MIN_PHASE_MARGIN_DEG
+from loop_acceptance import MIN_PHASE_MARGIN_DEG, phase_margin_for_acceptance
 from tolerance_statistics import normalize_variables, sample_variables, summarize_samples
 
 MAX_EVALUATIONS = 2000
@@ -77,13 +77,16 @@ def available_variables(p):
     coupling = p.get('coupling_config') or {}
     external_matrix = bool(coupling.get('self_inductances_H') and coupling.get('enabled'))
     if llc:
+        from llc_magnetic_model import magnetic_model
+        magnetics = magnetic_model(q)
         for key, label, unit, positive in (
             ('llc_lr','谐振电感 Lr','H',True),('llc_cr','谐振电容 Cr','F',True),
             ('llc_lm','励磁电感 Lm','H',True),('llc_tank_r','谐振腔串联电阻','Ω',False),
             ('llc_rect_r','整流单管串联电阻','Ω',False),('llc_dead_time','桥臂死区','s',False),
             ('llc_qoss','单管有效换流电荷','C',False),
         ):
-            add(key,label,unit,q.get(key),positive=positive)
+            nominal = {'llc_lr': magnetics['lr'], 'llc_lm': magnetics['lm']}.get(key, q.get(key))
+            add(key,label,unit,nominal,positive=positive)
         if p['control_mode']=='Hybrid Hysteretic':
             add('llc_hhc_sense','谐振电容检测增益','V/V',q.get('llc_hhc_sense'),positive=True)
             add('llc_hhc_ramp','滞环补偿斜坡','V/s',q.get('llc_hhc_ramp'),positive=True)
@@ -237,7 +240,7 @@ def _measurements(snapshot, criteria):
                       _number(checks[k].get('value')) is not None and
                       math.isclose(vds, checks[k]['value'], rel_tol=1e-9)), None)
     criterion('vds_peak', 'Q1 最大模型 Vds', 'V', vds, 'max', vds_limit)
-    add('phase_margin', '最小相位裕度', 'deg', 'min', (res.get('loop') or {}).get('min_pm'),
+    add('phase_margin', '最小相位裕度', 'deg', 'min', phase_margin_for_acceptance(res.get('loop')),
         MIN_PHASE_MARGIN_DEG, strict=True)
     rails = res.get('outputs') or [{'id': 1, 'op': op}]
     for rail in rails:

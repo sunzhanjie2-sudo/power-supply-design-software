@@ -1,6 +1,7 @@
 """Teaching figures for ports, magnetic extraction, system budgets and verification."""
 
 import numpy as np
+from . import schematic_plates as plates
 from matplotlib.patches import Circle, Polygon, Rectangle
 
 from docs.derivations.illustrations import BLUE, INK, MUTED, ORANGE, TEAL, figure, panel_label
@@ -13,25 +14,7 @@ def _port_diode(ax, x, y):
 
 
 def voltage_ports():
-    fig = figure(height=1.9)
-    ax = fig.subplots()
-    ax.set(xlim=(-.4, 11), ylim=(-.6, 1.9), aspect='equal')
-    ax.axis('off')
-    y = .69
-    ax.plot([.3, 3.5], [y, y], color=INK)
-    ax.plot([6.7, 10.5], [y, y], color=INK)
-    ax.add_patch(Rectangle((3.5, .25), 3.2, .88, facecolor='#e8eff4', edgecolor=BLUE, lw=1.5))
-    ax.text(5.1, y, '隔离功率级与次级整流', ha='center', va='center', color=BLUE)
-    for x in (1.2, 8.45):
-        _port_diode(ax, x, y)
-    for x, value, label, color in ((.3,'20.0 V','输入端',BLUE), (2.6,'19.2 V','原边母线',BLUE),
-                                   (7.25,'12.4 V','反馈电容端',TEAL), (10.25,'12.0 V','负载端',TEAL)):
-        ax.plot(x, y, marker='o', markersize=4.2, color=color)
-        ax.text(x, 1.33, value, color=color, ha='center', weight='bold')
-        ax.text(x, -.01, label, color=color, ha='center', va='top')
-    ax.text(1.23, .30, '0.8 V', va='top', ha='center', fontsize=8, color=ORANGE)
-    ax.text(8.60, .30, '0.4 V', va='top', ha='center', fontsize=8, color=ORANGE)
-    return fig
+    return plates.ports()
 
 
 def flyback_ports():

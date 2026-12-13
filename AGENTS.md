@@ -60,7 +60,8 @@ Windows 开发环境优先使用项目 `.venv-web/Scripts/python.exe`。按需�
 ```
 
 - 修改 Vue/TypeScript 后在 `web_app/frontend` 执行 `npm run build`；纯浏览器产物按其目标配置构建，不能用旧静态文件冒充新版本。
-- 发布使用 `tools/build_release.ps1` 和新的 `ReleaseId`，保留历史版本；检查运行包代码/资源与源码一致、可启动及相关导出功能。只在前端产物确实未变时使用 `-SkipFrontend`。
+- 每次有用户可见更新，先在 `CHANGELOG.md` 顶部写 `## [YYYY.MM.DD.N] 更新主题` 和变更条目。同日从 1 起递增，版本号由该标题统一提供。模型版本和工程文件格式沿用各自的字段。
+- 正式发布运行 `tools/publish_release.ps1`。新版包通过清单和启动检查后，才更新 `releases/Windows-x64/current.json` 并清理已被替代的旧离线程序目录和 ZIP。桌面与本地网页版各保留最后验证通过的版本。保留版本记录、项目文件和仿真资料。只在前端产物确实未变时使用 `-SkipFrontend`。临时构建用 `tools/build_release.ps1 -ReleaseId <试验名称>`。
 - 便携版需复制完整程序目录并保留 `_internal`。只修改交接说明或长期规则时不要求重建 EXE。
 
 ## Git 与公开范围

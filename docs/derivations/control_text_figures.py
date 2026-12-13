@@ -1,6 +1,8 @@
 """Inline figures for the derivation of power-stage and feedback models."""
 
 import numpy as np
+from . import schematic_plates as plates
+from .visio_circuit import Circuit
 from matplotlib.patches import Arc, Circle, Polygon, Rectangle
 from scipy.signal import TransferFunction, step
 
@@ -111,28 +113,7 @@ def buck_first_charge():
 @book_figure('buck_paths', 'Buck 的两种开关位置与同一个输出节点',
              '导通与续流均保留 L 到输出的路径。选输出节点流入为正，电容和负载电流取向下。')
 def buck_paths():
-    fig = figure(height=4.55)
-    for ax, on in zip(fig.subplots(2), (True, False)):
-        diagram(ax)
-        path_color = BLUE if on else TEAL
-        panel_label(ax, '高侧导通  ·  电感端电压 Vg − v' if on else '低侧续流  ·  电感端电压 −v')
-        block(ax, .40, 2.05, 1.16, '输入 Vg')
-        wire(ax, [(1.56, 2.05), (2.47, 2.05)], BLUE if on else MUTED)
-        wire(ax, [(2.47, 2.05), (3.50, 2.05 if on else 2.40)], BLUE if on else MUTED)
-        node(ax, 3.50, 2.05, 'SW')
-        wire(ax, [(3.50, 2.05), (4.70, 2.05)], path_color)
-        wire(ax, [(3.50, 2.05), (3.50, 1.40)], TEAL if not on else MUTED)
-        wire(ax, [(3.50, 1.40), (3.50 if not on else 3.91, .91)], TEAL if not on else MUTED)
-        wire(ax, [(3.50, .91), (3.50, .46), (9.42, .46)], TEAL if not on else MUTED)
-        coil(ax, 4.70, 2.05, color=path_color)
-        ax.text(5.35, 2.36, 'L', ha='center')
-        wire(ax, [(6.02, 2.05), (9.42, 2.05)], path_color)
-        arrow(ax, (6.09, 2.28), (7.26, 2.28), path_color)
-        ax.text(6.71, 2.53, '电感电流 i', ha='center', color=path_color)
-        node(ax, 8.06, 2.05, '电容端 v')
-        output_branch(ax, 8.06, 2.05, .46)
-        reference(ax, 3.50, .46)
-    return fig
+    return plates.buck()
 
 
 @book_figure('buck_lc_response', 'Buck 二阶分母的电阻阻尼',
@@ -162,32 +143,7 @@ def buck_lc_response():
 @book_figure('boost_paths', 'Boost 充磁与整流供能的两条路径',
              '蓝色充磁回路到 SW 后经过开关回流，绿色送能路径经过整流管到输出。关断占比 q 改变后者的权重。')
 def boost_paths():
-    fig = figure(height=4.55)
-    for ax, on in zip(fig.subplots(2), (True, False)):
-        diagram(ax)
-        panel_label(ax, '充磁段  ·  整流管截止' if on else '送能段  ·  整流管导通')
-        active = BLUE if on else TEAL
-        side = MUTED if on else TEAL
-        block(ax, .42, 2.12, 1.15, '输入 Vg')
-        wire(ax, [(1.57, 2.12), (2.35, 2.12)], active)
-        coil(ax, 2.35, 2.12, color=active)
-        ax.text(3.01, 2.43, 'L', ha='center', color=active)
-        wire(ax, [(3.67, 2.12), (4.68, 2.12)], active)
-        node(ax, 4.68, 2.12, 'SW')
-        wire(ax, [(4.68, 2.12), (4.68, 1.51), (4.68 if on else 5.14, .87)], BLUE if on else MUTED)
-        wire(ax, [(4.68, .87), (4.68, .50)], BLUE if on else MUTED)
-        wire(ax, [(4.68, 2.12), (6.04, 2.12)], side)
-        diode(ax, 6.23, 2.12, side)
-        wire(ax, [(6.35, 2.12), (9.52, 2.12)], side)
-        wire(ax, [(4.68, .50), (9.52, .50)], MUTED)
-        if on:
-            arrow(ax, (5.00, 1.43), (5.00, .74), BLUE)
-        else:
-            arrow(ax, (6.55, 2.38), (7.66, 2.38), TEAL)
-        node(ax, 8.16, 2.12, '输出 v')
-        output_branch(ax, 8.16, 2.12, .50)
-        reference(ax, 4.68, .50)
-    return fig
+    return plates.boost()
 
 
 @book_figure('boost_inverse', 'Boost 的占空比阶跃先向反方向变化',
@@ -214,23 +170,7 @@ def boost_inverse():
 @book_figure('flyback_references', '从反相输出到反激折返的方向约定',
              '上方保留端口的负电压。下方按副边正极性读量，折返电压和副边整流电流都要用同一个 N。')
 def flyback_references():
-    fig = figure(height=4.55)
-    upper, lower = fig.subplots(2)
-    for ax in (upper, lower):
-        diagram(ax)
-    panel_label(upper, '反相 Buck Boost：输出端的测量约定')
-    lanes(upper, [(0.35, 2.60, '输出幅值 U > 0'), (4.00, 2.65, '端口方向 vₒ = −U'),
-                  (7.83, 2.70, '占空比增加 → vₒ 下降')], y=1.76)
-    upper.text(5.5, .79, '改变端口极性只改变传函的整体符号', ha='center', color=MUTED)
-    panel_label(lower, '反激关断送能：原边与副边的折返')
-    block(lower, .4, 1.70, 2.25, '原边励磁支路')
-    block(lower, 8.35, 1.70, 2.25, '副边整流端口', TEAL)
-    arrow(lower, (8.35, 2.38), (2.65, 2.38), BLUE)
-    arrow(lower, (2.65, 1.06), (8.35, 1.06), TEAL)
-    lower.text(5.5, 2.58, '电压折返：Vᵣ = Nv', ha='center', color=BLUE)
-    lower.text(5.5, .77, '送能电流：iₛ = Ni', ha='center', color=TEAL)
-    lower.text(5.5, 1.72, 'N = Np / Ns', ha='center', color=INK)
-    return fig
+    return plates.polarities()
 
 
 @book_figure('rhp_phase', '只替换零点符号时的增益和相位',
@@ -383,32 +323,7 @@ def period_pole_reading():
 @book_figure('multi_feedback_nodes', '两路共用占空比时的电容端和负载端',
              '选 OUT1 防反管前作 SSR 反馈。两路负载电流和端口电压均在各自防反管后计量。')
 def multi_feedback_nodes():
-    fig = figure(height=4.55)
-    ax = fig.subplots()
-    diagram(ax, ylim=(0, 6))
-    block(ax, .32, 3.17, 1.90, '共享变压器', BLUE, height=2.08)
-    for idx, y in enumerate((4.54, 2.07), start=1):
-        src_y = 3.5 if idx == 1 else 2.84
-        wire(ax, [(2.22, src_y), (2.7, src_y), (2.7, y), (3.35, y)], BLUE)
-        diode(ax, 3.54, y, BLUE)
-        wire(ax, [(3.66, y), (6.91, y)], BLUE)
-        diode(ax, 7.10, y, TEAL)
-        wire(ax, [(7.22, y), (9.09, y)], TEAL)
-        arrow(ax, (9.09, y), (10.55, y), TEAL)
-        ax.text(3.56, y+.29, '整流', ha='center')
-        ax.text(7.10, y+.29, '输出防反', ha='center')
-        node(ax, 5.45, y, f'C{idx} 正端')
-        node(ax, 9.09, y, f'OUT{idx} 端口', TEAL)
-        wire(ax, [(5.45, y), (5.45, y-.38)], BLUE)
-        for offset in (.38, .53):
-            wire(ax, [(5.22, y-offset), (5.68, y-offset)], BLUE)
-        wire(ax, [(5.45, y-.53), (5.45, y-.87)], BLUE)
-        reference(ax, 5.45, y-.87)
-        ax.text(10., y-.35, '负载', ha='center', color=TEAL)
-    block(ax, 7.65, 5.48, 2.55, 'SSR：仅选 OUT1', ORANGE)
-    wire(ax, [(5.45, 4.54), (6.18, 4.54), (6.18, 5.48)], ORANGE)
-    arrow(ax, (6.18, 5.48), (7.65, 5.48), ORANGE)
-    return fig
+    return plates.secondaries(2)
 
 
 @book_figure('cross_load_column', '一列负载扰动的闭环回代',
@@ -650,22 +565,34 @@ def crossover_interpolation():
 def opamp_branches():
     fig = figure(height=4.55)
     network, response = fig.subplots(2, gridspec_kw={'height_ratios': [1.10, 1.]})
-    diagram(network, ylim=(0, 3.5))
+    c=Circuit.on_axes(network,14,5.1)
     panel_label(network, '三型运放的阻抗连接')
-    for x, left, first, second, color in [(1.1, 4.75, 'R₁', 'R₃ 串联 C₃', BLUE),
-                                         (4.75, 9.90, 'R₂ 串联 C₁', 'C₂', ORANGE)]:
-        for y, label in [(2.32, first), (1.28, second)]:
-            center = .5*(x+left)
-            wire(network, [(x, y), (center-.89, y)], color)
-            wire(network, [(center+.89, y), (left, y)], color)
-            block(network, center-.89, y, 1.78, label, color, height=.46)
-        wire(network, [(x, 1.28), (x, 2.32)], color)
-        wire(network, [(left, 1.28), (left, 2.32)], color)
-    node(network, 1.1, 2.32, '输入 vᵢ')
-    node(network, 4.75, 2.32, '反相端虚地')
-    node(network, 9.90, 2.32, '输出 vₒ')
-    network.text(2.93, .57, '输入导纳 Yᵢ', color=BLUE, ha='center')
-    network.text(7.31, .57, '反馈阻抗 Zf', color=ORANGE, ha='center')
+    c.terminal(.67,2.38,'输入',dy=.50)
+    c.wire((.67,2.38),(2,2.38))
+    c.resistor((2,3.41),(6.08,3.41),'R₁')
+    c.resistor((2,1.3),(4.04,1.3),'R₃')
+    c.cap((4.04,1.3),(6.08,1.3),'C₃')
+    for x in (2,6.08):
+        c.wire((x,1.3),(x,3.41))
+        c.node(x,2.38)
+    c.text(4, .39,'输入导纳 $Y_i$',color=BLUE)
+    minus, plus, out=c.amplifier(8.69,2.16,upper='−',lower='+')
+    c.wire((6.08,2.38),minus)
+    c.wire(plus,(7.84,1.94),(7.84,1.29))
+    c.ground(7.84,1.29)
+    c.wire(out,(12.86,2.16))
+    c.terminal(12.86,2.16,'输出',dy=.52)
+    c.node(10.94,2.16)
+    c.node(6.08,3.41)
+    c.wire((6.08,3.41),(6.08,4.36))
+    c.node(10.94,3.41)
+    c.wire((10.94,2.16),(10.94,4.36))
+    c.cap((6.08,3.41),(10.94,3.41))
+    c.text(8.92,3.05,'C₂')
+    c.resistor((6.08,4.36),(8.51,4.36),'R₂')
+    c.cap((8.51,4.36),(10.94,4.36),'C₁')
+    c.text(12.37,4.0,'反馈阻抗 $Z_f$',color=ORANGE)
+    c.text(6.67,1.8,'虚地',color=BLUE)
     f = np.geomspace(40, 12000, 401)
     s = 2j*np.pi*f
     g = 1000/s*(1+s/(2*np.pi*200))/(1+s/(2*np.pi*2000))
@@ -744,18 +671,23 @@ def sensitivity_vectors():
 def fra_pickoff():
     fig = figure(height=4.55)
     wiring, vectors = fig.subplots(2)
-    diagram(wiring)
-    block(wiring, .38, 1.86, 2.12, '低阻返回源')
-    block(wiring, 8.26, 1.86, 2.30, '高阻取样入口')
-    wire(wiring, [(2.50, 1.86), (5.13, 1.86)], BLUE)
-    wire(wiring, [(5.79, 1.86), (8.26, 1.86)], BLUE)
-    wiring.add_patch(Circle((5.46, 1.86), .33, fc='white', ec=BLUE, lw=1.5))
-    wiring.text(5.46, 1.86, '∿', ha='center', va='center', color=BLUE, fontsize=15)
-    wiring.text(5.46, 2.58, '小正弦串联注入', ha='center', color=BLUE)
-    for x, label in [(3.53, 'V₁'), (7.23, 'V₂')]:
-        node(wiring, x, 1.86)
-        arrow(wiring, (x, 1.86), (x, .99), ORANGE)
-        wiring.text(x, .70, label, ha='center', color=ORANGE)
+    c=Circuit.on_axes(wiring,14,4.35)
+    c.source((1.14,3),(1.14,.74))
+    c.text(2.28,1.79,'返回源',color=BLUE)
+    c.resistor((1.14,3),(5.16,3),'低输出阻抗')
+    c.wire((5.16,3),(6.52,3))
+    c.ax.add_patch(Circle((6.98,3),.46,ec=INK,fc='white',lw=1.45))
+    c.text(6.98,3,'∿',color=BLUE,fontsize=16)
+    c.text(6.98,3.88,'小正弦串联注入')
+    c.wire((7.44,3),(12.26,3))
+    c.resistor((12.26,3),(12.26,.74))
+    c.text(11.73,1.87,'高输入阻抗',ha='right')
+    c.wire((12.26,.74),(1.14,.74))
+    c.ground(6.98,.74)
+    for x,label in ((5.16,'V₁'),(8.75,'V₂')):
+        c.node(x,3)
+        c.arrow((x,2.88),(x,1.4),color=ORANGE)
+        c.text(x+.41,2.12,label,color=ORANGE)
     vectors.set(xlim=(-6.7, 11.6), ylim=(-1.4, 9.6), xlabel='复相量实部 / mV', ylabel='虚部 / mV')
     vectors.axhline(0, color=MUTED, lw=.7)
     vectors.axvline(0, color=MUTED, lw=.7)

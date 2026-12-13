@@ -369,19 +369,39 @@ def write(folder,manifest,result,*,word=True,plots=None):
         reached=sum(output.get('first_90pct_s') is not None for output in outputs)
         status+=f'。{reached}/{len(outputs)} 路输出达到参考电压的 90%'
     sampling='表内峰值、事件和计数直接统计完整RAW。波形图最多显示 2400 点。'
+    guide = ('先查运行失败原因，再确认缺失工况。' if failures else
+             '按节点编号查对应的电压、电流和保护波形。' if notes else
+             '对照使能时刻与各路输出首次达到 90% 的时间，核对启动顺序。' if outputs else
+             '先核对运行记录及输出测点。')
     body=['<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width">',
-        '<title>'+TITLE+'</title><style>body{font:16px/1.7 "Microsoft YaHei",sans-serif;background:#f3f6fb;color:#1c2a3c;margin:0}main{max-width:1180px;margin:36px auto;background:white;padding:38px;border-radius:16px}h1{font-size:30px;color:#17365d}h2{font-size:22px;color:#17365d;margin-top:34px}table{border-collapse:collapse;width:100%;font-size:14px;margin:16px 0}th,td{border:1px solid #d9e1ec;padding:10px;text-align:left;overflow-wrap:anywhere}th{background:#17365d;color:white}tr:nth-child(even){background:#f1f5fb}img{max-width:100%;display:block;margin:20px auto}p{margin:12px 0}.failure{color:#ac2236;font-weight:bold}@media print{main{margin:0;padding:0}body{background:white}h2{break-after:avoid}tr,img{break-inside:avoid}}</style><main>',
-        '<h1>'+TITLE+'</h1><h2>关键结论</h2><p><strong>'+escape(status)+'。</strong></p>']
-    for p in failures:body.append('<p class="failure">'+escape(p)+'</p>')
-    for p in notes:body.append('<p class="failure">'+escape(p)+'</p>')
-    for title,headers,rows in blocks:
-        body += ['<h2>'+escape(title)+'</h2>','<table><thead><tr>'+''.join('<th>'+escape(str(v))+'</th>' for v in headers)+'</tr></thead><tbody>']
+        '<title>'+TITLE+'</title><style>body{font:16px/1.7 "Microsoft YaHei",sans-serif;background:#f3f6fb;color:#1c2a3c;margin:0}main{max-width:1180px;margin:36px auto;background:white;padding:38px;border-radius:16px}h1{font-size:30px;color:#17365d}h2{font-size:22px;color:#17365d;margin-top:34px}table{border-collapse:collapse;width:100%;font-size:14px;margin:16px 0}th,td{border:1px solid #d9e1ec;padding:10px;text-align:left;overflow-wrap:anywhere}th{background:#17365d;color:white}tr:nth-child(even){background:#f1f5fb}img{max-width:100%;display:block;margin:20px auto}p{margin:12px 0}.failure{color:#ac2236;font-weight:bold}@media print{main{margin:0;padding:0}body{background:white}h2{break-after:avoid}tr,img{break-inside:avoid}}'
+        'nav{display:flex;gap:8px;flex-wrap:wrap;padding-block:12px}a{color:#175687}nav a,.guide{padding:7px 12px;background:#edf5fc;border-radius:6px}'
+        'figure{margin:22px 0;text-align:center;break-inside:avoid}figcaption{color:#32547a}li{margin-block:6px}'
+        '@media screen{.grid{overflow:auto}.grid table{min-width:660px}}@media screen and (max-width:680px){main{margin:0;padding:16px}h1{font-size:24px}}'
+        '@media print{nav,a{display:none}table{font-size:9pt}td,th{padding:4px}}</style><main>',
+        '<h1 id="top">'+TITLE+'</h1><h2>关键结论</h2><p><strong>'+escape(status)+'。</strong></p>',
+        '<p class="guide">'+escape(guide)+'</p>']
+    for label, items in [('运行异常',failures), ('需复核的观测',notes)]:
+        if items:
+            body.append(f'<h3>{label} · {len(items)} 项</h3><ul class="failure">'
+                        + ''.join('<li>'+escape(p)+'</li>' for p in items)+'</ul>')
+    body.append('<nav aria-label="报告目录">'+''.join(
+        f'<a href="#block-{i}">{escape(title)}</a>' for i,(title,_,_) in enumerate(blocks))
+        +'<a href="#plots">实际波形</a><a href="#basis">数据与模型范围</a></nav>')
+    for i,(title,headers,rows) in enumerate(blocks):
+        body += [f'<h2 id="block-{i}">'+escape(title)+'</h2>','<div class="grid"><table><thead><tr>'+''.join('<th scope="col">'+escape(str(v))+'</th>' for v in headers)+'</tr></thead><tbody>']
         body += ['<tr>'+''.join('<td>'+escape(str(v))+'</td>' for v in row)+'</tr>' for row in rows]
-        body.append('</tbody></table>')
-    body.append('<h2>9 实际波形</h2>')
+        body.append('</tbody></table></div>')
+        if not rows:
+            body.append('<p>本次无记录。</p>')
+    body.append('<h2 id="plots">9 实际波形</h2>')
+    if not plots:
+        body.append('<p>本次没有可用波形。</p>')
     for title,path in plots:
-        data=base64.b64encode(path.read_bytes()).decode('ascii');body.append('<img alt="'+escape(title)+'" src="data:image/png;base64,'+data+'">')
-    body.append('<h2>10 原始数据与模型范围</h2><p>'+escape(sampling)+' 完整事件见 events.csv。</p>')
+        data=base64.b64encode(path.read_bytes()).decode('ascii')
+        body.append('<figure><img alt="'+escape(title)+'" src="data:image/png;base64,'+data+'">'
+                    '<figcaption>'+escape(title)+'</figcaption></figure>')
+    body.append('<h2 id="basis">10 原始数据与模型范围</h2><p>'+escape(sampling)+' 完整事件见 events.csv。</p><a href="#top">返回结论</a>')
     body += ['<p>'+escape(p)+'</p>' for p in limits]
     body.append('</main></html>');html=folder/(TITLE+'.html');html.write_text('\n'.join(body),encoding='utf8')
     with (folder/'events.csv').open('w',encoding='utf-8-sig',newline='') as f:
@@ -398,6 +418,7 @@ def write(folder,manifest,result,*,word=True,plots=None):
         from docx_layout import _font
         doc.add_heading('关键结论', level=1)
         paragraph(doc,status+'。').runs[0].bold=True
+        paragraph(doc,guide,True)
         for p in failures+notes:
             observed=paragraph(doc,p)
             for run in observed.runs:_font(run,11,bold=True,color='A32436')
@@ -414,6 +435,8 @@ def write(folder,manifest,result,*,word=True,plots=None):
                             for p in cell.paragraphs:p.paragraph_format.keep_with_next=True
             else:paragraph(doc,'本次无记录。')
         doc.add_heading('实际波形',level=1)
+        if not plots:
+            paragraph(doc,'本次没有可用波形。')
         for title,path in plots:figure(doc,path.read_bytes(),title,width=7.1)
         doc.add_heading('原始数据与模型范围',level=1)
         paragraph(doc,sampling+' 完整事件见 events.csv。')

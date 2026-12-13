@@ -21,6 +21,14 @@ def main():
     import tkinter as tk
     from system_workspace_ui import SystemWorkspace
     root = tk.Tk()
+    if sys.argv[1:] == ['--release-check']:
+        root.withdraw()
+        try:
+            SystemWorkspace(root, recovery=False).initialize()
+            root.update_idletasks()
+        finally:
+            root.destroy()
+        return
     SystemWorkspace(root)
     root.mainloop()
 

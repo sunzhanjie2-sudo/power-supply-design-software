@@ -72,7 +72,7 @@ def _hardware_rows(result):
         value = _scale(lr.get(key),scale)
         if value is not None:
             rows.append((label,'—',value))
-    return rows
+    return [r[:2] for r in rows] if result['mag'].get('llc_magnetic',{}).get('integrated') else rows
 
 
 def _inductor_winding(device):
@@ -107,7 +107,8 @@ def _magnetic_rows(cases):
         magnetics = (case.get('result') or {}).get('mag') or {}
         return (magnetics.get('transformer' if ref=='T1' else 'inductor') or {}).get(key)
     return [(ref, name, *[_scale(measure(c,ref,key),factor) for c in cases])
-            for ref,name,key,factor in _MAG_METRICS]
+            for ref,name,key,factor in _MAG_METRICS
+            if ref == 'T1' or any((case.get('result') or {}).get('mag',{}).get('inductor') for case in cases)]
 
 
 def _winding_evidence(case):
@@ -372,22 +373,29 @@ def export_design(path, bundle, *, document=None, save=True, chapter_level=1, in
         first = good[0]
         result = first['result']
         op=result['op']
+        magnetic = result['mag']['llc_magnetic']
+        integrated = magnetic['integrated']
         _heading(doc,'功率级与冻结硬件',chapter_level)
         table(doc,['项目','采用值'],[
-            ('变压器原副边匝比',_show(op['N'])),('Lr / µH',_show(p['llc_lr'],1e6)),
-            ('Cr / nF',_show(p['llc_cr'],1e9)),('Lm / µH',_show(p['llc_lm'],1e6)),
+            ('变压器物理匝比 Np/Ns',_show(magnetic['turns_ratio'])),('Lr / µH',_show(op['L'],1e6)),
+            ('Cr / nF',_show(p['llc_cr'],1e9)),('Lm / µH',_show(op['Lm'],1e6)),
             ('串联谐振频率 / kHz',_show(op['llc']['fr_Hz'],.001)),
             ('开路谐振频率 / kHz',_show(op['llc']['fm_Hz'],.001)),
             ('桥臂死区 / ns',_show(p['llc_dead_time'],1e9))])
         _topology(doc,p,op)
         components = component_registry(first['p'])
 
-        _heading(doc,'隔离变压器与谐振电感',chapter_level)
+        _heading(doc,'集成变压器 T1' if integrated else '隔离变压器与谐振电感',chapter_level)
         from transformer_report_image import transformer_report_image
 
         if picture := transformer_report_image(bundle):
             transformer_figure(doc, picture, '变压器图')
-        table(doc,['结构参数','变压器 T1','谐振电感 Lr'],_word_rows(_hardware_rows(result)),[2.2,2.45,2.45])
+        if integrated:
+            from llc_magnetic_model import integration_rows, LIMITS
+            table(doc,['电感与匝比','采用值'],_word_rows(integration_rows(magnetic)),[3.8,3.3])
+            paragraph(doc,LIMITS)
+        columns = ['结构参数','变压器 T1'] + ([] if integrated else ['谐振电感 Lr'])
+        table(doc,columns,_word_rows(_hardware_rows(result)),[3.8,3.3] if integrated else [2.2,2.45,2.45])
         windows = _winding_evidence(first)
         if windows:
             table(doc,['磁件','绕制项目','当前工程'],_winding_rows(windows),[.64,2.2,4.26])
@@ -522,8 +530,16 @@ def export_xlsx(path, bundle):
         project=Sheet('LLC 冻结硬件',column_count=8)
         sheets.append(project)
         project.span(1,0,8,'同一套磁件与功率器件',1)
-        row=_xlsx_grid(project,3,'绕组硬件',('结构参数','变压器 T1','谐振电感 Lr'),
-                       _hardware_rows(first),(2,3,3))
+        model = first['mag']['llc_magnetic']
+        row = 3
+        columns = ('结构参数','变压器 T1')
+        if model['integrated']:
+            from llc_magnetic_model import integration_rows, LIMITS
+            row=_xlsx_grid(project,row,'集成变压器 T1',('电感与匝比','采用值'),
+                           integration_rows(model)+[('磁密与温升适用范围',LIMITS)],(3,5))
+        else:
+            columns += ('谐振电感 Lr',)
+        row=_xlsx_grid(project,row,'绕组硬件',columns,_hardware_rows(first),(3,5) if model['integrated'] else (2,3,3))
         if windows := _winding_evidence(good):
             row=_xlsx_grid(project,row,'绕制窗口与物理层序',('磁件','绕制项目','当前工程'),
                            _winding_rows(windows),(1,2,5))

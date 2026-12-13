@@ -16,6 +16,34 @@ from report_architecture import (comparison_rows,capture_document,write_paired_m
 
 
 class ReportArchitectureChecks(unittest.TestCase):
+    def test_html_retains_header_spans_and_only_one_copy_of_each_endpoint(self):
+        from report_html import _native_table
+        from lxml import html
+        doc = new_document('电路仿真', '双输入', '测试')
+        grid = table(doc, ['器件','读数','时间','读数','时间'],
+                     [('Q1', 1.2, 3, '未完成', '—')],
+                     column_groups=(('测点',1,None),('Vinmin',2,None),('Vinmax',2,None)))
+        tree = html.fromstring(_native_table(grid))
+        self.assertEqual(tree.xpath('//thead/tr[1]/th[@colspan="2"]/text()'),['Vinmin','Vinmax'])
+        self.assertEqual(len(tree.xpath('//thead/tr[2]/th')),5)
+        self.assertEqual(len(tree.xpath('//tbody/tr')),1)
+        self.assertIn('未完成',tree.text_content())
+
+    def test_endpoint_counts_are_distinct_from_indicator_counts(self):
+        from report_acceptance_tables import review_overview,summary_tables
+        def row(name,a,b):
+            return dict(id=name, unit='deg', comparison='>',limit=45.,
+                        cases={key:dict(status=state,calculation=value,states={'calculation':state})
+                               for key,(state,value) in zip(('Vinmin','Vinmax'),(a,b))})
+        pending, ok, fail = ('undefined',None), ('pass',60.), ('review',45.)
+        snapshot = dict(rows=[row('pm',fail,fail),row('other',ok,pending),row('third',ok,ok)])
+        totals = review_overview(snapshot, ('低线','高线'))
+        self.assertEqual((totals['review'],totals['pass'],totals['undefined']),(1,1,1))
+        self.assertEqual(review_overview(snapshot, ('固定',))['pass'],2)
+        line,failed,_ = summary_tables(snapshot, ('低线','高线'))
+        self.assertIn('2 项次超限',line)
+        self.assertEqual(failed[0][1][4], '达到严格边界')
+
     def test_repeated_metric_pairs_and_missing_rows_are_not_lost(self):
         rows=comparison_rows(['参数','结果','参数','结果'],
             [('电压','20 V','电流','1 A')],[('电压','30 V','频率','100 kHz')])

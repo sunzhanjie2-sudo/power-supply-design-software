@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import time
 import tkinter as tk
+from types import ModuleType
 import unittest
 from unittest.mock import patch
 
@@ -51,6 +52,68 @@ class ResourceGUIChecks(unittest.TestCase):
             self.assertFalse(warmup.called)
         self.assertIsNone(app._control_warmup_job)
         self.assertFalse(app._control_loading)
+
+    def test_new_dialog_wheel_keeps_inputs_and_dropdown_commit_explicit(self):
+        from tkinter import ttk
+        win = tk.Toplevel(self.root)
+        win.attributes('-alpha', 0)
+        self.addCleanup(win.destroy)
+        number = tk.StringVar(win, '3')
+        choice = tk.StringVar(win, 'item 4')
+        spin = ttk.Spinbox(win, from_=1, to=8, textvariable=number)
+        box = ttk.Combobox(win, values=[f'item {i}' for i in range(30)],
+                           textvariable=choice, state='readonly', height=5)
+        spin.pack()
+        box.pack()
+        win.update()
+        edits = []
+        for variable in (number, choice):
+            variable.trace_add('write', lambda *_: edits.append('write'))
+        for field in (box, spin):
+            for delta in (-120, 120, -30):
+                field.event_generate('<MouseWheel>', delta=delta)
+                win.update()
+                self.assertEqual((number.get(), choice.get()), ('3', 'item 4'))
+        self.assertFalse(edits)
+        spin.event_generate('<<Increment>>')
+        self.assertEqual(number.get(), '4')
+        x, y = spin.winfo_width() - 6, spin.winfo_height() // 4
+        spin.event_generate('<ButtonPress-1>', x=x, y=y)
+        spin.event_generate('<ButtonRelease-1>', x=x, y=y)
+        win.update()
+        self.assertEqual(number.get(), '5')
+        spin.delete(0, 'end')
+        spin.insert(0, '6')
+        self.assertEqual(number.get(), '6')
+
+        win.tk.call('ttk::combobox::Post', str(box))
+        win.update()
+        listing = win.tk.call('ttk::combobox::PopdownWindow', str(box)) + '.f.l'
+        first = win.tk.call(listing, 'yview')[0]
+        win.tk.call('event', 'generate', listing, '<MouseWheel>', '-delta', -120)
+        win.update()
+        self.assertGreater(win.tk.call(listing, 'yview')[0], first)
+        self.assertEqual(choice.get(), 'item 4')
+        y = int(win.tk.call('winfo', 'height', listing)) - 8
+        index = int(win.tk.call(listing, 'nearest', y))
+        self.assertNotEqual(index, box.current())
+        win.tk.call('event', 'generate', listing, '<ButtonPress-1>', '-x', 6, '-y', y)
+        win.tk.call('event', 'generate', listing, '<ButtonRelease-1>', '-x', 6, '-y', y)
+        win.update()
+        self.assertEqual(box.current(), index)
+
+    def test_revisiting_loop_during_import_waits_for_the_complete_module(self):
+        app = self.app
+        app.nb.select(app.tab_loop)
+        index = app.nb.index(app.tab_loop)
+        app._rendered_tabs.discard(index)
+        with patch.object(app, '_control_ready', False), patch.object(app, '_control_loading', True), \
+             patch.dict(sys.modules, control=ModuleType('control')), patch.object(app, '_update_loop') as loop:
+            app._refresh_visible_tab()
+            self.assertFalse(app._control_ready)
+            loop.assert_not_called()
+            self.assertNotIn(index, app._rendered_tabs)
+        app.nb.select(app.tab_topology)
 
     def test_loop_numeric_result_reused_for_redraw_not_for_new_parameters(self):
         from loop_tuning import analyze_loop

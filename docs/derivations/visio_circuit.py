@@ -7,6 +7,16 @@ from .illustrations import BLUE, INK, MUTED, ORANGE, TEAL, figure
 
 
 class Circuit:
+    @classmethod
+    def on_axes(cls, ax, width=14, height=4):
+        """Use the same component library inside the book's multi-panel figures."""
+        obj = cls.__new__(cls)
+        obj.fig, obj.ax = ax.figure, ax
+        ax.set(xlim=(0, width), ylim=(0, height))
+        ax.set_aspect('equal', adjustable='box')
+        ax.axis('off')
+        return obj
+
     def __init__(self, xlim=(0, 14), ylim=(0, 6), height=2.75):
         self.fig = figure(7.1, height)
         self.ax = self.fig.subplots()
@@ -128,11 +138,11 @@ class Circuit:
             self.text(*pos,gate_label,color=TEAL,fontsize=8.5)
         self._sym_label(drain,source,label)
 
-    def switch(self, start, end, label=None):
+    def switch(self, start, end, label=None, *, closed=False):
         n,_,p=self._frame(start,end)
         s=min(.35,n*.28)
         self.wire(start,p(-s))
-        self.wire(p(-s),p(s*.78,.28))
+        self.wire(p(-s),p(s) if closed else p(s*.78,.28))
         self.wire(p(s),end)
         for point in (p(-s),p(s)):
             self.ax.plot(*point,'o',mec=INK,mfc='white',ms=3.4,zorder=5)

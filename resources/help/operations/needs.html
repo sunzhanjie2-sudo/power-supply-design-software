@@ -14,10 +14,13 @@
 <h2>操作步骤</h2><ol>
 <li><strong>选择拓扑和控制方式</strong> 按电路选择 Buck、Boost、反相 Buck-Boost、反激、准谐振反激或有源钳位正激。电压型和峰值电流型的环路对象不同，按实际控制器选择可用模式。</li>
 <li><strong>确定端点与额定点</strong> 依次填输入下限和上限、端口输出目标和输出功率。固定输入时上下限填同一个值。示例可从“示例 → 三路 CCM 反激 · 用户配置”载入，先核对需求再修改。</li>
+<li><strong>找参数和页面</strong> Ctrl+F 搜参数，按 Enter 定位，Esc 清除。Ctrl+K 搜结果页，例如 BOM 或环路。需要读大图时点“专注看图”，Ctrl+F 可重新打开参数栏。</li>
+<li><strong>对照工况</strong> 点结果区的 Vin min 或 Vin max。修改输入后旧读数消失，等重新计算完成再比较峰值电流、反馈路纹波与效率。</li>
 <li><strong>选择单路或隔离多绕组输出</strong> 多路时启用“启用隔离多绕组输出（最多 6 路）”，设置路数，在各路填写最大、最小功耗与纹波目标。在左栏“⑧ 反馈与补偿”选主反馈 OUT，核对该路端口设定值。</li>
-<li><strong>复核拓扑与显示工况</strong> 点“重新计算”，在右侧“① 拓扑”核对符号、器件位号和各路输出。用“显示工况（全部页面）”选 Vin min 或 Vin max，确认顶部显示的当前点。</li>
+<li><strong>复核拓扑</strong> 在“① 拓扑”检查器件位号、反馈取样点和各路输出。用右侧电路与左侧参数逐一对应。</li>
 </ol>
-<figure><a href="screens/needs.jpg" target="_blank" aria-label="查看原图 需求与方案输入和拓扑示意"><img src="screens/needs.jpg" alt="需求与方案输入和拓扑示意"></a><figcaption>图 4-1　需求与方案输入和拓扑示意</figcaption><p>对照左侧需求、右侧连接与位号及顶部显示工况。修改端点后要看数值是否出现在当前工况栏。</p></figure>
+<figure><a href="screens/workbench-case.jpg" target="_blank" aria-label="查看原图 三路反激的输入和工况切换"><img src="screens/workbench-case.jpg" alt="三路反激的输入和工况切换"></a><figcaption>图 4-1　三路反激的输入和工况切换</figcaption><p>看顶部深色选中项，确认当前是输入下限还是上限。各路额定功率之和与工程名称中的数字可能不同，按本次实际负载读取。</p></figure>
+<figure><a href="screens/workbench-focus.jpg" target="_blank" aria-label="查看原图 收起侧栏后核对完整电路"><img src="screens/workbench-focus.jpg" alt="收起侧栏后核对完整电路"></a><figcaption>图 4-2　收起侧栏后核对完整电路</figcaption><p>先沿上方的主反馈输出找到取样线，再沿下方补偿网络找到控制器和栅极。单击“显示参数栏”恢复编辑。</p></figure>
 <h2>输入字段</h2><div class="table"><table><caption>表 4-1　主要字段与使用位置</caption><thead><tr>
 <th scope="col">字段或选项</th>
 <th scope="col">单位或取值</th>

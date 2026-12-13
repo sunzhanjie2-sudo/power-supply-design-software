@@ -222,6 +222,19 @@ class PeriodicForward:
         return point
 
 
+def _step_dissipation(circuit,point):
+    """Backward Euler dissipates ΔxᵀEΔx / 2 per step on a periodic trajectory.
+
+    Exclude the observer state (CS filter). This only schedules finer solves.
+    The independent terminal power ledger still decides whether to accept.
+    """
+    delta = np.diff(point['states'],axis=1)
+    delta[circuit.cs] = 0.
+    joules = .5 * np.sum(delta * (circuit.E @ delta))
+    pin = circuit.vin * np.trapezoid(point['states'][0],point['t']) / circuit.T
+    return float(joules / (circuit.T * max(pin,1.)))
+
+
 def _solve_point(p,rails,geometry,model,*,points=2048,seed=None):
     """Bounded mesh refinement. A failed physical solve never becomes nominal."""
     settings=p.get('spice_config') or {}
@@ -232,7 +245,7 @@ def _solve_point(p,rails,geometry,model,*,points=2048,seed=None):
     circuit=PeriodicForward(q,rails,geometry,model,points=min(512,points))
     previous=circuit.solve(seed=seed)
     comparisons=[]
-    for count in (1024,2048,4096,8192):
+    for count in (1024,2048,4096,8192,16384,32768):
         circuit=PeriodicForward(q,rails,geometry,model,points=count)
         point=circuit.solve(seed=previous['seed'])
         def measures(z):
@@ -242,7 +255,9 @@ def _solve_point(p,rails,geometry,model,*,points=2048,seed=None):
         error=float(max(abs(a-b)/np.maximum(abs(b),.02)))
         comparisons.append(dict(points=count,relative_change=error,voltage_change=float(max(abs(a[:len(rails)]-b[:len(rails)])/np.maximum(abs(b[:len(rails)]),.01)))))
         previous=point
-        if count>=max(points,2048) and error<.01:break
+        if count>=max(points,2048) and (error<.01 or count>=8192):
+            if comparisons[-1]['voltage_change'] <= .005 and _step_dissipation(circuit,point) <= .02:
+                break
     if comparisons[-1]['voltage_change']>.005:
         raise ValueError('正激周期电压网格细化差异超过 0.5%，不输出未经收敛的直流解')
     point['mesh']=comparisons

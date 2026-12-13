@@ -227,7 +227,19 @@ class _Circuit:
                         continue
                     if value[local] < -self.current_tol:
                         fun=lambda dt,k=local: constraints(dt)[0][k]
-                        if previous_i[local] <= 0:
+                        if previous_t == 0. and ia[local] == 0.:
+                            # A newly conducting diode may rise AND extinguish
+                            # inside the first event-grid interval. i(0)=0 is
+                            # its turn-on, so bracket the later zero of i(t)/t
+                            # using its exact right-hand limit at the origin.
+                            slope0 = self._slope(active, current, resistance, applied)[j]
+                            if slope0 > 0.:
+                                def mean_slope(dt):
+                                    return slope0 if dt == 0. else propagate(dt)[local] / dt
+                                when = brentq(mean_slope, 0., sample_t, xtol=minimum_dt)
+                            else:
+                                when = 0.
+                        elif previous_i[local] <= 0:
                             when=previous_t
                         else:
                             when=brentq(fun,previous_t,sample_t,xtol=minimum_dt)
@@ -275,6 +287,28 @@ class _Circuit:
         return final,on_segments+off_segments
 
 
+def _decay_windows(segment):
+    """Yield (start, stop, fastest remaining RL rate) in segment-local time.
+
+    A diode transition can leave a nanosecond exponential at the start of
+    a microsecond interval. After 20 time constants its coefficient is below
+    2.1e-9 of its initial value. Split there for both RMS and interpolation,
+    always evaluating the full flow from the original switching event.
+    """
+    start = 0.
+    for rate in segment.flow.eigen[::-1]:  # eigh returns ascending rates
+        if rate <= 0.:
+            break
+        stop = segment.dt if rate*segment.dt <= 20. else 20./rate
+        if stop > start:
+            yield start, stop, rate
+            start = stop
+        if start >= segment.dt:
+            return
+    if start < segment.dt:
+        yield start, segment.dt, 0.
+
+
 def _segment_integrals(segments,count,*,squares=True):
     integral=np.zeros(count)
     squared=np.zeros(count)
@@ -288,9 +322,11 @@ def _segment_integrals(segments,count,*,squares=True):
         integral[a]+=charge
         square=np.zeros(len(a))
         if squares:
-            values=segment.flow.prepare_current(segment.initial,segment.voltage)(
-                (nodes+1)*segment.dt/2)
-            square=np.sum(weights*values**2*segment.dt/2,axis=1)
+            current=segment.flow.prepare_current(segment.initial,segment.voltage)
+            for start,stop,_ in _decay_windows(segment):
+                width=stop-start
+                values=current(start+(nodes+1)*width/2)
+                square+=np.sum(weights*values**2*width/2,axis=1)
         squared[a]+=square
         if 0 in segment.active:
             local=a.index(0)
@@ -309,8 +345,22 @@ def _sample_solution(circuit,segments,vo,duty,points=2400,*,subdivide=0):
     # Extra near-event samples preserve sub-grid commutation peaks while
     # retaining a strictly increasing grid suitable for interpolation.
     epsilon=period*1e-10
-    near_events = np.concatenate([np.linspace(s.t,s.t+s.dt,subdivide)
-                                  for s in segments if s.active]) if subdivide else []
+    # A denser downstream FFT cannot recover an undersampled source pulse.
+    # Supplement the base grid only where it misses a fast RL decay. At
+    # 32 steps/tau, a single exponential's trapezoid charge error is <0.01%.
+    near_events = []
+    for s in segments:
+        if not s.active:
+            continue
+        spacing = period/points
+        if subdivide > 1:
+            near_events.append(np.linspace(s.t, s.t+s.dt, subdivide))
+            spacing = min(spacing, s.dt/(subdivide-1))
+        for start, stop, rate in _decay_windows(s):
+            if rate*spacing > 1./32:
+                steps = int(np.ceil(32*rate*(stop-start)))
+                near_events.append(s.t+np.linspace(start, stop, steps+1))
+    near_events = np.concatenate(near_events) if near_events else []
     times=np.unique(np.clip(np.r_[regular,event,event-epsilon,event+epsilon,near_events],0.,period))
     current=np.zeros((circuit.count,len(times)))
     winding_voltage=np.zeros_like(current)

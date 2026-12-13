@@ -78,11 +78,22 @@ def disconnect(project, identity, *, target=False):
 
 
 def set_unit_config(project, identity, config):
+    from qr_bias import uses_auxiliary
+
     candidate = copy.deepcopy(project)
-    unit_by_id(candidate, identity)['spec'] = copy.deepcopy(config)
+    unit = unit_by_id(candidate, identity)
+    previous_spec = unit['spec']
+    unit['spec'] = copy.deepcopy(config)
     probe = copy.deepcopy(candidate)
     probe['connections'] = []
+    probe.pop('sequence_config', None)  # Resolve the new ports before validating saved timing.
     valid = normalize_project(probe)
+    updated_spec = unit_by_id(valid, identity)['spec']
+    if uses_auxiliary(previous_spec) and not uses_auxiliary(updated_spec):
+        timing = candidate.get('sequence_config', {}).get('units', {}).get(identity, {})
+        if timing.get('vcc_mode') == 'auxiliary':
+            # The old QR circuit supplied OUT2 internally. Resolve VCC from the new unit's defaults.
+            timing.pop('vcc_mode')
     lengths = {u['id']: len(u['rails']) for u in valid['units']}
     removed = [e for e in candidate['connections'] if e['source']['kind'] == 'unit' and e['source']['output'] > lengths[e['source']['id']]]
     candidate['connections'] = [e for e in candidate['connections'] if e not in removed]

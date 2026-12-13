@@ -176,8 +176,8 @@ const cotFraOptions = computed(() => spiceOptions.value.filter(item => item.key 
 const cotFraEnabled = computed(() => (spec.value.spice_config?.fra_enabled ?? cotFraDefaults.value.fra_enabled) === 1);
 const inductorChoice = computed(() => !meta.value?.native && ['BUCK','BOOST','BUCK-BOOST'].includes(spec.value.topology));
 const purchasedInductor = computed(() => inductorChoice.value && spec.value.inductor_design_enabled === false);
-const magneticDesignFields = new Set(['Bmax','Bsat','J','Ku','rho','k_core','a_core','b_core','h_conv','temp_rise_limit']);
-const purchasedInductorFields = new Set(['inductor_dcr','inductor_rated_current','inductor_saturation_current','inductor_extra_loss']);
+const magneticDesignFields = new Set(['Bmax','Bsat','J','Ku','rho','k_core','a_core','b_core','h_conv']);
+const purchasedInductorFields = new Set(['inductor_dcr','inductor_rated_current','inductor_saturation_current','inductor_extra_loss','inductor_thermal_resistance']);
 const feedback = computed(() => Number(spec.value.feedback_output) || 1);
 const groups = computed(() => {
   const rows = meta.value?.parameters || [],
@@ -382,6 +382,11 @@ async function openManual() {
   } catch (e: any) {
     error.value = e.message;
   }
+}
+async function openPrinciples() {
+  if (helpDocuments.value) helpDocuments.value.open = false;
+  try { download(await getBlob('/principles'), '开关电源介绍与计算方法.docx'); }
+  catch (e: any) { error.value = e.message; }
 }
 async function openTutorial() {
   if (helpDocuments.value) helpDocuments.value.open = false;
@@ -1049,11 +1054,14 @@ onBeforeUnmount(() => {
         >
         <details ref="helpDocuments" class="help-documents" @keydown.esc="helpDocuments && (helpDocuments.open = false)">
           <summary class="button" aria-label="计算说明与教程">
-            <Icon name="book" /><span>计算说明</span><Icon name="chevron" :size="14" />
+            <Icon name="book" /><span>Word 手册</span><Icon name="chevron" :size="14" />
           </summary>
           <div class="help-document-menu">
             <button type="button" aria-label="计算方法与公式说明" @click="openManual">
               <Icon name="file" /><span>计算方法与公式说明<small>公式定义与模型说明 · Word</small></span>
+            </button>
+            <button v-if="meta && !meta.native" type="button" @click="openPrinciples">
+              <Icon name="book" /><span>开关电源介绍与计算方法<small>拓扑、时序和计算推导 · Word</small></span>
             </button>
             <button type="button" aria-label="多路反激电源设计入门教程" @click="openTutorial">
               <Icon name="book" /><span>多路反激电源设计入门教程<small>从原理到数值算例 · Word</small></span>
@@ -1063,6 +1071,9 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </details>
+        <a v-if="integration.documentUrls?.help || (meta && !meta.native)"
+           class="button help-center-link" :href="integration.documentUrls?.help || '/help/index.html'"
+           target="_blank" rel="noopener">帮助中心</a>
         <button
           class="button mobile-parameters"
           @click="showSidebar = !showSidebar"
@@ -2377,13 +2388,13 @@ onBeforeUnmount(() => {
                     >穿越频率
                     <strong>{{ cotBuck && summary.loop.fc == null ? '带内未检出' : fmt(summary.loop.fc, "Hz") }}</strong></span
                   ><span
-                    >全部穿越的最小相位裕度
+                    >{{ summary.loop.model?.margin_review_reason ? '最小相位裕度估算' : '全部穿越的最小相位裕度' }}
                     <strong>{{ fmt(summary.loop.min_pm, "°", 6) }}</strong></span
                   ><span
                     >增益裕度
                     <strong>{{ cotBuck && summary.loop.gm_db == null ? '带内未检出' : fmt(summary.loop.gm_db, "dB") }}</strong></span
                   ><span v-if="phaseMarginCheck" class="tag" :class="phaseMarginCheck.state === 'pass' ? 'green' : 'amber'">相位裕度验收 {{ phaseMarginCheck.comparison }} {{ fmt(phaseMarginCheck.limit, "°") }} · {{ stateName(phaseMarginCheck.state) }}</span>
-                  <span class="tag">{{ cotBuck ? '公共电压外环' : '只闭合主反馈路' }}</span>
+                  <span class="tag">{{ cotBuck ? '公共电压外环' : summary.feedback?.mode === 'PSR-MP6005' ? '辅助绕组反馈' : '只闭合主反馈路' }}</span>
                   <template v-if="cotBuck && summary.loop.model">
                     <span>有效 Kp <strong>{{ fmt(summary.loop.model.cot_kp_hz, 'Hz') }}</strong></span>
                     <span>有效 Ki <strong>{{ fmt(summary.loop.model.cot_ki_hz_per_s, 'Hz/s') }}</strong></span>
@@ -2391,6 +2402,10 @@ onBeforeUnmount(() => {
                     <span>模型频带上限 <strong>{{ fmt(summary.loop.model.frequency_limit, 'Hz') }}</strong></span>
                   </template>
                 </div>
+                <p v-if="summary.feedback?.mode === 'PSR-MP6005' && summary.loop?.model" class="chart-note">
+                  {{ summary.loop.model.assumptions }}
+                  <template v-if="summary.loop.model.kind === 'mp6005-ideal-ratio'">{{ summary.loop.model.margin_review_reason }}</template>
+                </p>
                 <ChartPanel
                   v-if="display?.loop_available"
                   :job="chartJob"
@@ -2447,6 +2462,9 @@ onBeforeUnmount(() => {
                 </section>
                 <div v-if="cotBuck" class="notice">
                   <Icon name="info" />固定活动相数下的低频电压外环，按各相器件、采样误差和均流带宽计算。各颗电容的 ESR 分别建模；输入滤波互动、轻载跳脉冲和关断保护通过开关仿真核对。
+                </div>
+                <div v-else-if="summary.feedback?.mode === 'PSR-MP6005'" class="notice">
+                  <Icon name="info" />基准输出用于配置反馈分压。反馈信号来自辅助绕组，各路负载和输出电容共同影响环路响应。
                 </div>
                 <div v-else class="notice">
                   <Icon

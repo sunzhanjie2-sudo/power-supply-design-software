@@ -131,7 +131,13 @@ def analyze_loop(p, models, op=None, n=6000):
             return result
         feedback = metadata['feedback_output']-1
         voltages = np.array([r['voltage'] for r in outputs])
-        if bank is None:
+        psr_ports = getattr(models[0], '_psr_ports', None)
+        if psr_ports is not None:
+            ports = _frequency_values(psr_ports, 2j*np.pi*f)[:,0,:]
+            reference = (ports*gains[1]/(1+gains[2])*
+                         (metadata['reference_voltage']/voltages)[:,None])
+            load, dc_load = None, None
+        elif bank is None:
             # Only the existing rigid-ratio approximation, not cross-regulation.
             reference = np.tile(gains[2]/(1+gains[2]), (len(outputs), 1))
             load, dc_load = None, None

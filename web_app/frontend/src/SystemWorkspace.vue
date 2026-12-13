@@ -630,6 +630,7 @@ onBeforeUnmount(() => {
         ><i>→</i><span>03 工程交付</span>
       </div>
       <span class="system-local"><i />本机计算</span>
+      <a v-if="view !== 'unit' || current?.spec.topology === 'LDO'" class="button help-center-link" href="/help/index.html" target="_blank" rel="noopener">帮助中心</a>
     </header>
     <div v-if="view === 'unit' && current" class="system-unit-bar">
       <button class="button primary" @click="back">← 返回系统架构</button

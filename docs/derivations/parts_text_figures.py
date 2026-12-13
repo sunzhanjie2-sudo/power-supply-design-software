@@ -1,6 +1,8 @@
 """Illustrations integrated into the capacitor, magnetics and device chapters."""
 
 import numpy as np
+from . import schematic_plates as plates
+from .visio_circuit import Circuit
 from matplotlib.patches import Circle, FancyArrowPatch, Rectangle
 
 from docs.derivations.illustrations import BLUE, INK, MUTED, ORANGE, TEAL, figure, panel_label
@@ -59,30 +61,7 @@ def capsym(ax, x, top, bottom, color=BLUE):
 
 
 def cap_paths():
-    fig = figure(height=4)
-    for index, (ax, source, active) in enumerate(zip(fig.subplots(1, 3),
-            ('Buck 输出电感', '反激整流管截止', '反激整流管导通'), (True, False, True))):
-        board(ax, f'（{"abc"[index]}）{source}', 8, 8)
-        wire(ax, ((.4, 1.45), (7.5, 1.45), (7.5, 2.55)), MUTED)
-        wire(ax, ((.4, 5.8), (7.5, 5.8), (7.5, 4.35)), MUTED)
-        box(ax, 7.18, 2.55, .64, 1.8, fill=WARM, color=ORANGE)
-        note(ax, 6.9, 3.45, '负载', ORANGE, 'right')
-        capsym(ax, 3.45, 5.8, 1.45)
-        ax.scatter([3.45], [5.8], s=14, c=INK, zorder=4)
-        if active:
-            arrow(ax, (.3, 5.8), (3.1, 5.8), BLUE)
-            note(ax, .3, 6.45, '输入节点', BLUE)
-            arrow(ax, (4.35, 5.1), (4.35, 4.08), TEAL)
-            note(ax, 3.9, .78, '仅示充电时刻', TEAL, 'center')
-        else:
-            ax.plot([.6, 1.15], [6.22, 5.61], color=MUTED)
-            ax.plot([.6, 1.15], [5.61, 6.22], color=MUTED)
-            arrow(ax, (4.35, 4.08), (4.35, 5.1), TEAL)
-            note(ax, 3.9, .78, '电容向负载供电', TEAL, 'center')
-        arrow(ax, (5, 5.8), (7.1, 5.8), ORANGE)
-        note(ax, 5.1, 6.45, '$i_{load}$', ORANGE)
-        note(ax, 3.45, 3.05, 'C', BLUE, 'center')
-    return fig
+    return plates.cap_paths()
 
 
 def cap_impedance():
@@ -116,13 +95,20 @@ def cap_phasors():
     z2 = .010 + 1j * (w * 1e-9 - 1 / (w * 1e-6))
     z = 1 / (1 / z1 + 1 / z2)
     h1, h2 = z / z1, z / z2
-    box(ax, .4, 5.7, 9.2, 1.25, '总电流  1∠0° A RMS', fill=GREEN, color=TEAL)
-    arrow(ax, (5, 5.7), (5, 4.9))
-    box(ax, .4, 3.6, 9.2, 1.25, f'公共电压  {abs(z)*1e3:.1f}∠{np.angle(z, deg=True):.1f}° mV')
-    for x, h, col in ((2.5, h1, BLUE), (7.5, h2, ORANGE)):
-        arrow(ax, (x, 3.6), (x, 2.7), col)
-        box(ax, x - 2.15, 1.2, 4.3, 1.45, f'除以 $Z_{1 if x < 5 else 2}$\n{abs(h):.2f} A RMS',
-            fill=PALE if x < 5 else WARM, color=col)
+    k=Circuit.on_axes(ax,7.65,7.1)
+    plates.current_source(k,.73,5.5,1.29)
+    k.wire((.73,5.5),(6.14,5.5))
+    k.wire((.73,1.29),(6.14,1.29))
+    k.text(3.67,6.18,'总电流  1∠0° A RMS',color=TEAL)
+    k.text(3.77,.54,f'公共电压  {abs(z)*1e3:.1f}∠{np.angle(z,deg=True):.1f}° mV')
+    for x,h,j,col in ((3.05,h1,'1',BLUE),(6.14,h2,'2',ORANGE)):
+        k.resistor((x,5.5),(x,4.31),'R'+j)
+        k.coil((x,4.31),(x,2.64),'L'+j)
+        k.cap((x,2.64),(x,1.29),'C'+j)
+        k.arrow((x-.58,5.15),(x-.58,4.33),color=col)
+        k.text(x-.35,3.35,f'{abs(h):.2f} A',color=col,ha='right',fontsize=8.1)
+    k.node(3.05,5.5)
+    k.node(3.05,1.29)
     detail.set(xlim=(-.16, 1.36), ylim=(-.85, .36), xlabel='同相分量 / A', ylabel='正交分量 / A')
     detail.set_aspect('equal', anchor='N')
     detail.axhline(0, lw=.8, color=MUTED)
@@ -386,9 +372,13 @@ def mag_turn_segment():
     note(ax, 5.08, 5.63, '连线示意跨层电气关系', MUTED, 'center')
     board(net, '（b）同截面并联路径的长度')
     for y, v, label, col, fill in ((5.6, 1.0, 'A', BLUE, PALE), (2.4, 1.2, 'B', ORANGE, WARM)):
-        wire(net, ((.5, 4), (1.15, 4), (1.15, y), (2, y)), col)
-        wire(net, ((8, y), (8.85, y), (8.85, 4), (9.5, 4)), col)
-        box(net, 2, y-.65, 6, 1.3, f'路径 {label}   {v:.1f} m', fill=fill, color=col)
+        c=Circuit.on_axes(net,10,8)
+        c.wire((.5,4),(1.15,4),(1.15,y))
+        c.resistor((1.15,y),(8.85,y))
+        c.wire((8.85,y),(8.85,4),(9.5,4))
+        c.text(5,y+.59,f'路径 {label}   {v:.1f} m',color=col)
+    c.node(1.15,4)
+    c.node(8.85,4)
     note(net, 5.0, 4, '电导相加 → 1.0909 m', TEAL, 'center')
     return fig
 
@@ -473,16 +463,17 @@ def fet_events():
 def fet_gate_rc():
     fig, (ax, scope) = pair(('（a）驱动路径与电压参考', '（b）平台之前的指数充电'))
     board(ax, '（a）栅极电流由总栅阻决定')
-    box(ax, .70, 3.03, 2.2, 2.2, '驱动器\n10 V', fill=GREEN, color=TEAL)
-    box(ax, 3.75, 4.31, 2.13, .68, '8 Ω', fill=WARM, color=ORANGE)
-    wire(ax, ((2.9, 4.65), (3.75, 4.65)))
-    wire(ax, ((5.88, 4.65), (8.4, 4.65)))
-    arrow(ax, (3.22, 5.73), (6.73, 5.73))
-    note(ax, 4.98, 6.28, '$i_G=(10-v_G)/8$', TEAL, 'center')
-    capsym(ax, 8.4, 4.65, 2.06)
-    wire(ax, ((8.4, 2.06), (2.22, 2.06), (2.22, 3.03)), MUTED)
-    note(ax, 8.02, 3.35, '1 nF', BLUE, 'right')
-    note(ax, 5.32, 1.36, '源极为 0 V 参考点', MUTED, 'center')
+    c=Circuit.on_axes(ax,7.5,6.65)
+    plates.dc(c,.84,4.85,1.35,'10 V')
+    c.resistor((.84,4.85),(5.28,4.85),'8 Ω')
+    c.cap((5.28,4.85),(5.28,1.35),'1 nF')
+    c.wire((.84,1.35),(5.28,1.35))
+    c.node(5.28,4.85,'G',dx=.44,dy=.09)
+    c.node(5.28,1.35,'S',dx=.44,dy=.09)
+    c.ground(3.16,1.35)
+    plates.flow(c,3.6,4.85,5,TEAL)
+    c.text(3.6,6.04,'$i_G=(10-v_G)/8$',color=TEAL)
+    c.text(3.52,.42,'源极为 0 V 参考点',color=MUTED)
     t = np.linspace(0, 6.3, 301)
     gv = 10 * (1 - np.exp(-t/8))
     scope.plot(t, gv, c=BLUE)
@@ -547,28 +538,7 @@ def diode_event():
 
 
 def clamp_paths():
-    fig, axes = pair(('（a）关断后先给等效端口电容充电', '（b）钳位管导通时向钳位电容送电'))
-    for idx, ax in enumerate(axes):
-        board(ax, ('（a）漏感电流给端口电容充电', '（b）钳位导通后电流改道')[idx])
-        wire(ax, ((1.0, 1.3), (9.0, 1.3)), MUTED)
-        box(ax, .55, 3.43, 2.2, 1.40, '漏感\n＋反射源', fill=PALE, color=BLUE)
-        wire(ax, ((1.65, 3.43), (1.65, 1.3)), MUTED)
-        wire(ax, ((1.65, 4.83), (1.65, 6.0), (6.15, 6.0)))
-        capsym(ax, 4.98, 6.0, 1.3, TEAL if idx == 0 else MUTED)
-        note(ax, 4.47, 3.63, '$C_{oss}$', TEAL if idx == 0 else MUTED, 'right')
-        box(ax, 6.15, 5.53, 1.6, .94, '钳位管', fill=WARM if idx else 'white', color=ORANGE if idx else MUTED, fontsize=8.2)
-        wire(ax, ((7.75, 6.0), (8.66, 6.0)))
-        capsym(ax, 8.66, 6.0, 1.3, ORANGE if idx else MUTED)
-        note(ax, 8.16, 3.63, '$C_{cl}$', ORANGE if idx else MUTED, 'right')
-        ax.scatter([4.98], [6.0], s=18, c=INK, zorder=4)
-        arrow(ax, (2.42, 6.22), (4.48, 6.22), TEAL if idx == 0 else ORANGE)
-        if idx:
-            arrow(ax, (5.25, 6.72), (8.52, 6.72), ORANGE)
-            arrow(ax, (9.13, 5.47), (9.13, 4.56), ORANGE)
-        else:
-            arrow(ax, (5.36, 5.45), (5.36, 4.48), TEAL)
-        note(ax, 5.05, .61, '母线参考节点', MUTED, 'center')
-    return fig
+    return plates.clamp_paths()
 
 
 def clamp_energy():
@@ -598,21 +568,18 @@ def clamp_energy():
 def ringing_local():
     fig, (ax, chart) = pair(('（a）在同一电压参考下列方程', '（b）串联损耗改变振铃包络'))
     board(ax, '（a）集中参数换流端口')
-    box(ax, .48, 5.5, 2.23, 1.00, '$L$', fill=PALE, color=BLUE)
-    box(ax, 3.05, 5.5, 2.0, 1.00, '$R$', fill=WARM, color=ORANGE)
-    wire(ax, ((.48, 6), (.22, 6), (.22, 1.3), (9.20, 1.3)))
-    wire(ax, ((2.71, 6), (3.05, 6)))
-    wire(ax, ((5.05, 6), (8.58, 6)))
-    capsym(ax, 6.18, 6, 1.3)
-    note(ax, 5.7, 3.6, '$C$', BLUE, 'right')
-    wire(ax, ((8.58, 6), (8.58, 5.35)), ORANGE)
-    box(ax, 8.06, 4.37, 1.04, .98, '$R_s$', fill=WARM, color=ORANGE)
-    capsym(ax, 8.58, 4.37, 1.3, ORANGE)
-    note(ax, 8.01, 2.8, '$C_s$', ORANGE, 'right')
-    ax.scatter([6.18, 6.18], [6, 1.3], c=INK, s=16)
-    note(ax, 6.18, 6.52, '$u$ 对平台', INK, 'center')
-    arrow(ax, (1.32, 6.92), (3.74, 6.92), TEAL)
-    note(ax, 2.5, 7.32, '$i$', TEAL, 'center')
+    c=Circuit.on_axes(ax,8,7)
+    c.coil((.41,5.48),(2.5,5.48),'L')
+    c.resistor((2.5,5.48),(4.7,5.48),'R')
+    c.wire((4.7,5.48),(6.84,5.48))
+    c.wire((.41,5.48),(.41,1.14),(6.84,1.14))
+    c.cap((4.7,5.48),(4.7,1.14),'C')
+    c.resistor((6.84,5.48),(6.84,3.31),'$R_s$')
+    c.cap((6.84,3.31),(6.84,1.14),'$C_s$')
+    c.node(4.7,5.48,'$u$ 对平台',dx=.46,dy=.57)
+    c.node(4.7,1.14)
+    c.arrow((1.02,4.45),(3.39,4.45),'$i$')
+    c.text(3.89,.49,'串联阻尼 R 与吸收支路分开',color=MUTED)
     t = np.linspace(0, 210e-9, 701)
     l, c = 500e-9, 200e-12
     for r, col, label in ((0, BLUE, 'R = 0 Ω'), (20, ORANGE, 'R = 20 Ω')):

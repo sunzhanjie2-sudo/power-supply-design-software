@@ -66,7 +66,7 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
         return None
 
     def _sync_param_field(self, key, *_):
-        if key in self._param_binding_busy:
+        if self._building or key in self._param_binding_busy:
             return
         self._param_binding_busy.add(key)
         try:
@@ -133,7 +133,6 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
             self._param_binding_busy.discard(key)
         if META[key].auto and key in INTEGER_PARAMETERS and value == 0:
             self._sync_param_field(key)
-        self._refresh_param_summaries()
 
     def _commit_auto_zero(self, key):
         try:
@@ -216,6 +215,7 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
     def _scalar_parameter_active(self, key):
         """Calculation ownership, independent of search/folding/basic mode."""
         if key in DEPRECATED_RD:return False
+        if self._llc_external_field_hidden(key):return False
         from inductor_selection import DESIGN_FIELDS, FIELDS
         if self._purchased_inductor() and key in DESIGN_FIELDS:return False
         if not self._purchased_inductor() and key in FIELDS:return False
@@ -572,7 +572,7 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
         self._register_param_extra(frame, [toggle], text='电感设计 一体成型 成品 外购',
                                    predicate=lambda:self._topo_key() in ('BUCK','BOOST','BUCK-BOOST'))
         row += 1
-        bought_note = ttk.Label(frame, text='成品电感的感值在「② 功率级与钳位」填写。DCR 用于计算直流铜损，额定电流和附加损耗可选填，0 表示未提供。缺少磁件资料时，磁密和温升待评估。',
+        bought_note = ttk.Label(frame, text='感值在「② 功率级与钳位」填写。单颗温升按（Irms² × DCR + 附加损耗）× 热阻估算。三项均须提供，填 0 表示缺数据。',
                                 style='Muted.TLabel', wraplength=350, justify='left')
         bought_note.grid(row=row, column=0, columnspan=4, sticky='ew', pady=4)
         self._register_param_extra(frame, [bought_note], text='成品电感 L DCR 损耗 电流', predicate=self._purchased_inductor)
@@ -585,7 +585,8 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
         self.params['core_choice_L'] = tk.StringVar(value='auto')
         self.params['core_material'] = tk.StringVar(value=DEFAULT_PARAMS['core_material'])
         def independent_core_visible():
-            return self._topo_key()=='LLC' or (self._topo_key()=='ACF-FORWARD' and not self._multiple_active())
+            return ((self._topo_key()=='LLC' and not self._llc_external_field_hidden('llc_lr_turns'))
+                    or (self._topo_key()=='ACF-FORWARD' and not self._multiple_active()))
         for name, var, choices, attr, callback, predicate in (
                 ('磁芯材料', self.params['core_material'], list(mag.STEINMETZ_MATERIALS), 'mat_combo', self.on_material_change, None),
                 ('磁芯形状', self.params['core_shape'], ['auto']+mag.core_shape_list(), 'shape_combo', self.on_core_shape_change, None),
@@ -666,7 +667,7 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
             self.edit_outputs()
 
     def _parameter_context_changed(self):
-        if not hasattr(self, '_param_display_vars'):
+        if self._building or not hasattr(self, '_param_display_vars'):
             return
         self._filter_params()
         if hasattr(self, 'nb') and hasattr(self, 'tab_comp'):
@@ -681,6 +682,11 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
         cot = self._cot_active()
         llc = topo == 'LLC'
         phases = self._buck_phase_count() if topo == 'BUCK' else None
+        if llc:
+            cfg = self._llc_magnetic_config
+            measured = cfg.get('mode')=='integrated' and cfg.get('source') in ('lcr','matrix')
+            for key, label in (('llc_lr','谐振电感 Lr'),('llc_lm','励磁电感 Lm')):
+                self._param_widgets[key][0].configure(text=('设计目标 · ' if measured else '')+label)
         label = ('每相功率电感 Lφ' if cot else '励磁电感 Lm' if topo in ('FLYBACK', 'QR-FLYBACK')
                  else '输出滤波电感 Lout' if topo == 'ACF-FORWARD' else '功率电感 L')
         if topo=='FLYBACK' and hasattr(self,'coupling_enabled') and self.coupling_enabled.get() and self._effective_feedback_mode()=='SSR':
@@ -733,15 +739,6 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
         return {side+'_capacitors':editor.get() if self._cap_bank_active[side] else None
                 for side,editor in self._cap_editors.items()}
 
-    def _load_capacitor_parameters(self,cfg):
-        from capacitor_banks import bank
-        from config_io import decode_config
-        from power_stage import DEFAULT_PARAMS
-        p=dict(DEFAULT_PARAMS,**decode_config(cfg))
-        for side,editor in self._cap_editors.items():
-            editor.load(bank(p,side))
-            self._cap_bank_active[side]=p.get(side+'_capacitors') is not None
-
     def _refresh_param_summaries(self):
         if not hasattr(self, '_param_summary_vars'):
             return
@@ -759,7 +756,11 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
         range_text = val('V_in_min')+'–'+val('V_in_max', ' V')
         state = '' if self._snapshot_valid else ' · 待计算'
         input_span = '' if val('V_in_min') == val('V_in_max') else f' · {range_text}'
-        self.input_case_note.set(f"Vin {case} {val('V_in', ' V')}{input_span}{state}")
+        self.input_case_note.set(f"当前 Vin {case} = {val('V_in', 'V')}{input_span}{state}")
+        for endpoint, button in getattr(self, '_case_choices', {}).items():
+            caption = f"Vin {endpoint}   {val('V_in_' + endpoint, ' V')}"
+            if button.cget('text') != caption:
+                button.configure(text=caption)
         multiple = topo in ISOLATED and self.multi_enabled.get()
         if multiple:
             demand = f'{range_text} · {len(self.output_config)} 路输出'
@@ -813,6 +814,11 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
         except (ValueError, KeyError, tk.TclError):
             return True
 
+    def _llc_external_field_hidden(self, key):
+        if self._topo_key() != 'LLC' or self._llc_magnetic_config.get('mode') != 'integrated':
+            return False
+        return key.startswith('llc_lr_')
+
     def _filter_parameter_panel(self, *, refresh_rows=True):
         if not hasattr(self, '_param_extras'):
             return
@@ -832,7 +838,7 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
             allowed = (key != 'V_in' and key not in DEPRECATED_RD and key not in CAPACITOR_FIELDS
                        and visible(key, topo, mode, True, flags))
             if allowed:
-                allowed = not (self._mos_charge_parameter_hidden(key) or self._output_owns_parameter(key)
+                allowed = not (self._llc_external_field_hidden(key) or self._mos_charge_parameter_hidden(key) or self._output_owns_parameter(key)
                                or (psr_active and key in PSR_COMPATIBILITY)
                                or (key == 'Vgp_off' and mos_mode in ('curve', 'gfs'))
                                or (key == 'gfs' and mos_mode != 'gfs')
@@ -862,6 +868,8 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
             layout[frame][header] = allowed or any(
                 layout[frame].get(self._param_switches.get(OPTIONAL.get(key)), False) for key in keys)
         self._param_row_layout = layout
+        if not search and self._folded_sections.issuperset(self._param_sections.values()):
+            self.left_canvas.yview_moveto(0)
         next_container = None
         # Reinsert hidden sections in order without disturbing mapped siblings.
         for section in reversed(SECTION_ORDER):

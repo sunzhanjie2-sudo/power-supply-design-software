@@ -37,7 +37,7 @@ def main():
                 examples={name: normalize_config(read_example(name)) for name in EXAMPLES})
     modules = ['power_stage', 'isolated_outputs', 'voltage_nodes', 'transformer_turns',
                'coupled_flyback', 'winding_coupling', 'magnetics', 'mos_gate',
-               'semiconductor', 'plants', 'multi_output_loop', 'capripple']
+               'semiconductor', 'plants', 'psr_loop', 'mp6005', 'multi_output_loop', 'capripple']
     data['reference'] = {name: hashlib.sha256((ROOT/(name+'.py')).read_bytes()).hexdigest() for name in modules}
     write(TARGET/'reference-data.json', data)
     fixtures = []

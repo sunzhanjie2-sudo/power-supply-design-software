@@ -131,3 +131,87 @@ def add_llc_chapter(doc):
                       '本章方程和数值对应软件实现的通用可配置行为模型。', 'Reference Note')
     doc.add_paragraph('https://www.ti.com/lit/ds/symlink/ucc256403.pdf  ·  https://www.ti.com/lit/an/sluaaj7/sluaaj7.pdf',
                       'Reference Note')
+    add_integrated_magnetics(doc)
+    add_winding_structures(doc)
+
+
+def add_integrated_magnetics(doc):
+    for token in ('Lpp','Lss','Lsc','Lr','Lm'):
+        wm.ALIASES[token] = 'L_'+token[1:]
+    wm.NAMES = sorted(wm.ALIASES,key=len,reverse=True)
+    heading=doc.add_heading('22.6  用变压器漏感实现 LLC 磁集成',2)
+    heading.paragraph_format.page_break_before=True
+    paragraph(doc,'在「磁件 → 磁件设计与温升」选择「T1 磁集成」。此时磁芯和绕组均在 T1 上，'
+              '其副边短接时测得的原边电感参与串联谐振。下式适用于单副边、线性互易的双绕组变压器。')
+    paragraph(doc,'把电流参考方向均取为流入同名端。副边开路测原边自感 Lpp，原边开路测副边自感 Lss，'
+              '再在副边引脚处短接，测原边短路电感 Lsc。三次测量采用相同的小信号幅值、频率和温度，先做夹具开短路补偿。')
+    equation(doc,'Lsc = Lpp - M²/Lss')
+    paragraph(doc,'副边短接时副边磁链的交流分量为零，副边电流抵消部分原边磁链，得到上式。'
+              'M 为同名端互感，上式中的电感均以 H 表示。实测 Lsc 与两个开路自感可反求 M。')
+    equation(doc,'M = √((Lpp-Lsc)·Lss)')
+    equation(doc,'Lr = Lsc ; Lm = M²/Lss ; n = M/Lss')
+    paragraph(doc,'Lr 为原边串联谐振电感，Lm 为等效并联励磁电感，n 为电路折算变比。'
+              'k = M/√(Lpp·Lss) 为耦合系数。绕线仍按实际匝比 Np/Ns，气隙按共同主磁路电感 (Np/Ns)·M 初估。')
+    paragraph(doc,'300 W 半桥算例取 24∶6 匝、目标 Lr = 50 µH、Lm = 250 µH。按折算漏感对称初选，'
+              'Lpp = 300 µH、Lss = 18.75 µH、M = 68.465 µH，得到 k = 0.91287、电路变比 n = 3.6515。'
+              '做出样件后以实测值替换初选矩阵，频率、磁密和环路随之复算。')
+    paragraph(doc,'已配置可容纳的层序时，磁件页还按各层安匝沿径向的累积量积分漏场能量，'
+              '与同一矩阵在原副安匝抵消时的磁能比较。两项差距大时，应先复核交错层序和层间距。'
+              '端部漏场、分槽骨架、磁分路及局部热点由同结构场解或样机核对。')
+    doc.add_paragraph('参考 STMicroelectronics，AN2450，第 5 节，磁集成变压器的等效模型。','Reference Note')
+    doc.add_paragraph('https://www.st.com/resource/en/application_note/an2450-llc-resonant-halfbridge-converter-design-guideline-stmicroelectronics.pdf','Reference Note')
+
+
+def _winding_figure():
+    """Draw the actual window and wires used in the 300 W design, all at one scale."""
+    from io import BytesIO
+    from pathlib import Path
+    import json
+    from matplotlib import rc_context
+    from matplotlib.figure import Figure
+    from matplotlib.patches import Ellipse, Rectangle
+    from llc_winding import proposed_layout
+    p=json.loads((Path(__file__).resolve().parents[1]/'examples/300W_LLC_HALF_HHC.json').read_bytes())
+    wires=[dict(id=key,name=key,turns=p[n],strands=p['n_strand_'+s],bare_diameter=p['d_wire_'+s])
+           for key,n,s in (('P','Np','p'),('OUT1','Ns','s'))]
+    with rc_context({'font.family':['Microsoft YaHei','DejaVu Sans'],'axes.unicode_minus':False}):
+        fig=Figure(figsize=(7,2.7),layout='constrained')
+        for ax,style,title in zip(fig.subplots(2,2).flat,('sandwich','concentric','partial','split'),
+                ('夹层交错','同心分层','原边分段，4 匝与副边同槽','双槽分绕')):
+            spec=dict(style=style)
+            if style in ('partial','split'): spec.update(divider_m=.8e-3,left_fraction=.5)
+            if style=='partial': spec['primary_right_turns']=4
+            cfg,a=proposed_layout(wires,p['winding_config'],spec)
+            width,height=cfg['window_width']*1e3,cfg['window_height']*1e3
+            ax.add_patch(Rectangle((0,0),width,height,facecolor='#f5f8fc',edgecolor='#627c95',lw=.8))
+            if zones:=a.get('compartments'):
+                ax.add_patch(Rectangle((zones['left'][1]*1e3,0),spec['divider_m']*1e3,height,color='#cdb58c'))
+            for b in a['cross_sections']:
+                x,y,bw,bh=(b[k]*1e3 for k in ('x','y','width','height'))
+                ax.add_patch(Ellipse((x+bw/2,y+bh/2),bw,bh,facecolor='#964a26' if b['winding_id']=='P' else '#245d99',edgecolor='white',lw=.5))
+            ax.set(xlim=(-.2,width+.2),ylim=(-.2,height+.2),aspect='equal',title=title)
+            ax.title.set_fontsize(10); ax.axis('off')
+        out=BytesIO(); fig.savefig(out,format='png',dpi=195)
+    return out.getvalue()
+
+
+def add_winding_structures(doc):
+    h=doc.add_heading('22.7  怎样绕出需要的谐振电感',2)
+    h.paragraph_format.page_break_before=True
+    paragraph(doc,'取 300 W 半桥、PQ35/35、原边 24 匝、副边 6 匝。T1 同时完成隔离变压和谐振储能。'
+              '在磁件设计页选择「T1 磁集成 → 设计集成绕法」。比较时固定磁芯、气隙、线材和总匝数，只改变相对位置。')
+    figure(doc,_winding_figure(),'图 22-3  同一窗口的四种排布。横向为骨架轴向，棕色为原边，蓝色为副边，浅棕色为隔板。',width=5.8)
+    paragraph(doc,'夹层交错使原副边安匝就近抵消。双槽分绕使漏场跨过隔板。原边分段可把一部分原边匝数移到副边槽，'
+              '同向串接的两段仍属于同一个原边端口。示例总宽 24 mm，每侧留边 3 mm，隔板厚 0.8 mm，等分后每槽净宽 8.6 mm。')
+    paragraph(doc,'窗口初估令原边电流为 1 A，副边电流为负的物理匝比倍数。将每匝的电流均布在其线束外接矩形内，'
+              '在矩形窗口求二维磁场能量，两方向各展开至第 40 阶余弦模态。窗口外边界近似为高磁导率表面，'
+              '沿平均匝长折算为能量电感。按图中夹层、同心、原边分段和双槽的次序，初估分别为 1.35、4.39、38.17 和 51.65 µH。')
+    wm.ALIASES.update({'Lsc':'L_sc','Lss':'L_ss','L_opp':'L_opp','n_t':'n_t'})
+    wm.NAMES=sorted(wm.ALIASES,key=len,reverse=True)
+    equation(doc,'L_opp = Lsc + Lss·(n_t-M/Lss)²')
+    paragraph(doc,'Lopp 为等安匝反接电感，Lsc 为副边短接时的原边电感，Lss 为原边开路时的副边自感，M 为互感，单位均为 H。'
+              'nt 为物理匝比，无量纲。对同一矩阵配方即可得上式。短路时的电流比由矩阵决定，'
+              '所以用 51.65 µH 初选绕法后，仍应从同结构的场解或 LCR 测量取得 Lsc，再回填到电路的 Lr。')
+    paragraph(doc,'打开「半桥 LLC · 300 W 双槽磁集成」。同结构 Elmer 粗网格在等安匝反接下给出 33.02 µH，'
+              '副边短路时为 32.01 µH。示例采用后者，较 50 µH 目标低 36.0%。原夹层交错绕组的短路场解为 1.21 µH。')
+    doc.add_paragraph('结构参考　STMicroelectronics，AN2450，第 5 节，图 11。双槽为设计骨架，样件需核对过线、爬电距离和气隙边缘漏场。','Reference Note')

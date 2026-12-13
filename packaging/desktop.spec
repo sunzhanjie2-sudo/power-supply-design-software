@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 sys.path.insert(0, SPECPATH)
-from bundle_common import ROOT, DATA, EXCLUDES
+from bundle_common import ROOT, DATA, EXCLUDES, windows_version
 import gmsh
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 field_data = [(str(ROOT/'transformer_field_runtime'/name), 'transformer_field_runtime')
@@ -25,5 +25,6 @@ a = Analysis([str(ROOT/'desktop_entry.py')],pathex=[str(ROOT)],
 pyz = PYZ(a.pure)
 exe = EXE(pyz,a.scripts,[],exclude_binaries=True,name='SwitchingPowerSupplyDesign_V0',
     debug=False,bootloader_ignore_signals=False,strip=False,upx=False,console=False,
+    version=windows_version('开关电源设计 · 桌面版', 'SwitchingPowerSupplyDesign_V0'),
     icon=str(ROOT/'resources/icons/icon.ico'))
 coll = COLLECT(exe,a.binaries,a.datas,strip=False,upx=False,name='PowerDesignDesktop')

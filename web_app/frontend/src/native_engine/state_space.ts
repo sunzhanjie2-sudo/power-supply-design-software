@@ -15,7 +15,7 @@ import {
   expm,
 } from "./math";
 export type System = { A: Matrix; B: Matrix; C: Matrix; D: Matrix };
-export type Gain = ((f: number) => C) & { system?: System };
+export type Gain = ((f: number) => C) & { system?: System; ports?: System };
 export function eigenvalues(a: Matrix): C[] {
   if (!a.length) return [];
   const n = a.length,

@@ -51,11 +51,8 @@ class IsolatedUI(CrossRegulationUI,OutputParameterPanel):
                     feedback_mode=p.get('feedback_mode','SSR'),feedback_output=p.get('feedback_output',1),
                     coupling_config=copy.deepcopy(p['coupling_config']),**self.psr_config)
 
-    def _load_isolated_config(self,cfg):
-        from config_io import decode_config
-        from power_stage import DEFAULT_PARAMS
-        decoded=decode_config(cfg)
-        candidate=dict(DEFAULT_PARAMS,**decoded)
+    @staticmethod
+    def _prepare_isolated_outputs(candidate):
         rails=output_specs(candidate)
         coupling=copy.deepcopy(candidate.get('coupling_config',default_coupling_config(len(rails) or 1)))
         # Validate the complete saved matrix before touching any existing UI
@@ -64,19 +61,21 @@ class IsolatedUI(CrossRegulationUI,OutputParameterPanel):
             resolve_winding_model(dict(candidate,coupling_config=coupling),rails)
         else:
             validate_coupling_config(coupling,len(rails) or 1)
+        return rails, coupling
+
+    def _load_isolated_config(self, candidate, rails, coupling):
         self._inline_binding_busy=True
         try:
             self.output_config=[{k:v for k,v in r.items() if k!='id'} for r in rails]
             self.multi_enabled.set(bool(rails))
             self.feedback_mode.set(candidate['feedback_mode'])
             self.feedback_output.set(int(candidate['feedback_output']) if rails else 1)
-            self.psr_config={k:decoded.get(k,v) for k,v in DEFAULTS.items()}
+            self.psr_config={k:candidate.get(k,v) for k,v in DEFAULTS.items()}
             self._reset_inline_output_forms(candidate, self.output_config)
             self._sync_inline_psr_values()
             self._set_inline_coupling_config(coupling,len(rails) or 1)
         finally:
             self._inline_binding_busy=False
-        self._sync_inline_output_context()
 
     def _build_isolated_controls(self,parent):
         book=ttk.Notebook(parent); book.pack(fill='both',expand=True)
@@ -176,16 +175,26 @@ class IsolatedUI(CrossRegulationUI,OutputParameterPanel):
         self.psr_text.configure(state='disabled')
 
     def _psr_auto_tune(self,p):
-        from loss_model import compute_design
-        from plants import build_loop_models
-        from loop_tuning import kfactor_tune
-        from mp6005 import compensation_parts
-        res=compute_design(p); models,_=build_loop_models(p,res['op'])
-        fc=min(p['fc_target'],res['op']['f_sw']/10)
-        tuned=kfactor_tune(models[0],fc,p['pm_target'],'type2')
-        if not tuned['feasible']: raise ValueError('此 fc/PM 需要超过二型可提供的相位提升；参数未写回')
-        self.psr_config.update(compensation_parts(tuned))
+        from design_api import autotune_loop
+        current = self._last if self._snapshot_valid else None
+        if not current or p != current['p']:
+            self.tune_result.set('请等待当前工况计算完成后再整定。')
+            return
+        from calculation_scheduler import parameter_signature
+        signature = parameter_signature(p)
+        if current['op'].get('regulation_region') == 'PWM' and self._loop_signature != signature:
+            self._loop_tune_pending = signature
+            self._queue_coupled_loop(p,current['op'])
+            self.tune_result.set('正在建立 PSR 采样环路，完成后整定。')
+            return
+        if self._loop_error:
+            raise ValueError(self._loop_error)
+        tuned = autotune_loop(p,p['fc_target'],p['pm_target'])
+        if not tuned['feasible']:
+            raise ValueError('该目标未通过二型补偿与闭环裕度校验')
+        self.psr_config.update(tuned['spec_updates'])
         self._sync_inline_psr_values()
-        self.set_param('fc_target',fc)
-        self.tune_result.set('MP6005 PWM 近似整定：已写回 PSR 页 Rcomp/Ccomp/Cpole；须 FRA 实测复核。')
+        self.set_param('fc_target',tuned['fc_target'])
+        actual = tuned['achieved']
+        self.tune_result.set(f"已写回 MP6005 的 COMP 阻容。复算交越频率 {actual['fc']:.0f} Hz，最小相位裕度 {actual['min_pm']:.1f}°。"+tuned.get('message',''))
         self.schedule_update()

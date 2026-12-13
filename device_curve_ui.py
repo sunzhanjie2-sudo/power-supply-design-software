@@ -33,27 +33,40 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
     def _build_device_curve_controls(self, frame, row):
         frame.columnconfigure(0, weight=1)
         from capacitor_ui import CapacitorModelPicker
+        from model_precision_ui import PrecisionPanel, tab_bar, wrap
+        self._precision_page = tk.StringVar(frame, 'grades')
+        terms = ('器件 模型 精度 可信度 等级 L1 L2 L3 L4 L5 原厂 SPICE 验证 拟合 辨识 实测 '
+                 '磁件 变压器 控制器 电阻 半导体 MOS 二极管 Q1 Vgs Id Qg Vf If LLC Rds Coss Rd Cj '
+                 '输入 输出 电容 RLC 固定值 固定参数 阻抗曲线 C_IN C_O')
+        tabs = tab_bar(frame, self)
+        tabs.grid(row=row, column=0, columnspan=4, sticky='ew', pady=(0, 6))
+        self._register_param_extra(frame, [tabs], text=terms)
+        def page(widget, name, *, llc=None):
+            widget.grid(row=row+1, column=0, columnspan=4, sticky='ew', pady=(0, 5))
+            self._register_param_extra(frame, [widget], text=terms, predicate=lambda: (
+                self._precision_page.get() == name and (llc is None or (self._topo_key() == 'LLC') == llc)))
 
+        self._precision_panel = PrecisionPanel(frame, self)
+        page(self._precision_panel, 'grades')
         self._cap_model_picker = CapacitorModelPicker(frame, self._capacitor_model_banks)
-        self._cap_model_picker.grid(row=row, column=0, columnspan=4, sticky='ew', pady=(0, 8))
-        self._register_param_extra(frame, [self._cap_model_picker],
-            text='电容 输入 输出 RLC 固定参数 阻抗曲线 模型 精度 C_IN C_O')
+        page(self._cap_model_picker, 'caps')
         panel = ttk.Frame(frame)
-        panel.grid(row=row+1, column=0, columnspan=4, sticky='ew')
+        page(panel, 'chips', llc=False)
         self._curve_global = tk.StringVar(value='fixed')
-        ttk.Label(panel, text='半导体模型 · MOS 与二极管', style='Param.TLabel').pack(anchor='w', pady=(0, 4))
         self._curve_summary = tk.StringVar()
         self._curve_summary_label = ttk.Label(panel, textvariable=self._curve_summary, wraplength=310,
                                               justify='left', style='ResultConclusion.TLabel')
         self._curve_summary_label.pack(fill='x', pady=(0, 4))
-        for value, text in (('fixed', '固定值模型'), ('curve', '曲线模型')):
-            ttk.Radiobutton(panel, text=text, value=value, variable=self._curve_global,
-                            style='CurveMode.TRadiobutton', command=self._choose_global_curve_mode).pack(anchor='w', pady=2)
-        ttk.Label(panel, text='切换默认模型会重置半导体的逐项选择。',
+        modes = ttk.Frame(panel)
+        modes.pack(fill='x')
+        for value, text in (('fixed', '统一固定值'), ('curve', '统一曲线')):
+            ttk.Radiobutton(modes, text=text, value=value, variable=self._curve_global,
+                            style='CurveMode.TRadiobutton', command=self._choose_global_curve_mode).pack(side='left', expand=True, pady=2)
+        ttk.Label(panel, text='统一设置会重置逐项选择。单独调整请选中下表一行。',
                   style='Muted.TLabel', wraplength=310, justify='left').pack(fill='x', pady=4)
         box = ttk.Frame(panel); box.pack(fill='x')
         self._curve_tree = ttk.Treeview(box, columns=('object', 'kind', 'state'), show='headings',
-                                       height=5, selectmode='browse', takefocus=True)
+                                       height=7, selectmode='browse', takefocus=True)
         for key, title, width in (('object', '器件 / 输出', 90), ('kind', '计算项', 100), ('state', '模型 / 状态', 112)):
             self._curve_tree.heading(key, text=title)
             self._curve_tree.column(key, width=width, minwidth=60)
@@ -66,26 +79,75 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
         self._curve_detail = tk.StringVar()
         ttk.Label(panel, textvariable=self._curve_detail, wraplength=310, justify='left',
                   style='Muted.TLabel').pack(fill='x', pady=3)
-        ttk.Label(panel, text='所选项模型', style='Param.TLabel').pack(anchor='w')
+        edit = ttk.Frame(panel)
+        edit.pack(fill='x')
         self._curve_row_source = tk.StringVar(value='跟随默认')
-        self._curve_source_combo = ttk.Combobox(panel, textvariable=self._curve_row_source,
+        self._curve_source_combo = ttk.Combobox(edit, textvariable=self._curve_row_source, width=10,
                                                values=tuple(CHOICES)[:3], state='readonly')
-        self._curve_source_combo.pack(fill='x')
+        self._curve_source_combo.pack(side='left', fill='x', expand=True)
         self._curve_source_combo.bind('<<ComboboxSelected>>', self._choose_row_curve_source)
+        ttk.Button(edit, text='曲线数据…', style='Compact.TButton',
+                   command=self._open_selected_curve).pack(side='left', padx=(4, 0))
         def fit(event):
             width = max(180, event.width - 8)
             for child in panel.winfo_children():
                 if isinstance(child, ttk.Label): child.configure(wraplength=width)
         panel.bind('<Configure>', fit)
-        self._register_param_extra(frame, [panel], text='模型 精度 固定值 曲线 MOS 二极管 Q1 Vgs Id Qg Vf If',
-                                   predicate=lambda:self._topo_key() != 'LLC')
-        llc_note = ttk.Label(frame, text='LLC 以固定 Rds(on)、Coss 和整流 Vf／Rd／Cj 建模。电容阻抗曲线用于频域分流和损耗。',
-                             style='Muted.TLabel', wraplength=310, justify='left')
-        llc_note.grid(row=row+2, column=0, columnspan=4, sticky='ew')
-        self._register_param_extra(frame, [llc_note], text='LLC Rds Coss Vf Rd Cj 电容曲线',
-                                   predicate=lambda:self._topo_key() == 'LLC')
+        llc_note = wrap(ttk.Label(frame, text='LLC 按固定 Rds(on)、Coss 和整流 Vf／Rd／Cj 计算。'
+                                  '要核对原厂模型，请在「器件等级」选中位号，打开「原厂模型库」。',
+                                  style='Muted.TLabel', wraplength=310, justify='left'))
+        page(llc_note, 'chips', llc=True)
         self._curve_signature = None
-        return row + 3
+        return row + 2
+
+    def _show_precision_page(self, page):
+        previous = getattr(self, '_shown_precision_page', 'grades')
+        self._precision_page.set(page)
+        self._shown_precision_page = page
+        hub = self._precision_panel
+        ref = hub.current
+        if previous == 'grades' and page == 'caps':
+            self._cap_model_picker.select_reference(ref)
+        elif previous == 'grades' and page == 'chips':
+            choice = next((r['target'] for r in self._curve_rows if r['ref'] == ref), None)
+            if choice and self._curve_tree.exists(choice):
+                self._curve_tree.selection_set(choice)
+                self._curve_tree.focus(choice)
+                self._curve_tree.see(choice)
+                self._curve_selection_note()
+        elif page == 'grades':
+            if previous == 'caps':
+                ref = self._cap_model_picker.device.get()
+            elif previous == 'chips' and self._topo_key() != 'LLC':
+                ref = (self._selected_curve_row() or {}).get('ref')
+            if ref:
+                hub.current = ref
+            hub.refresh()
+            hub.focus_ref(ref)
+        self._filter_parameter_panel(refresh_rows=False)
+
+    def _open_precision_action(self, ref, action):
+        if not self._snapshot_valid:
+            return
+        self._refresh_components(sync_topology=False)
+        editor = self._bom_editor
+        if not editor.select_ref(ref):
+            return
+        if action == 'library':
+            return editor.open_vendor_library()
+        if action == 'grade':
+            return editor.edit_evidence()
+        self._ensure_topology_scene()
+        self._show_topology_selection(ref)
+        self.nb.select(self.tab_bom)
+
+    def _open_selected_curve(self):
+        item = self._selected_curve_row()
+        if item:
+            kind = 'mos' if item['target'] in (TRANSFER, CHARGE) else item['kind']
+            if kind == 'freewheel':
+                kind = 'rectifier'
+            self._open_curve_data(kind, item.get('rail'), item['target'])
 
     def _capacitor_model_banks(self):
         if 'input' not in self._cap_editors or 'output' not in self._cap_editors:
@@ -95,13 +157,16 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
             banks.update({f'OUT{index+1}': editor
                           for index, editor in self._inline_cap_editors.items() if self._inline_output_visible(index)})
         else:
+            # A single-output PSR still uses the winding designators C_O1A, C_O1B…
+            self._cap_editors['output'].rail = 1 if self._psr_active() else 0
             banks['输出'] = self._cap_editors['output']
         return banks
 
     def _device_data_rows(self, kind, rail):
         if self._topo_key() == 'LLC':
             return []
-        if rail is not None and not self._inline_output_visible(rail-1):
+        if rail is not None and not self._inline_output_visible(rail-1) and not (
+                rail == 1 and self._psr_active() and not self._multiple_active()):
             return []
         if kind not in ('mos', 'input') and rail is None and self._multiple_active():
             return []
@@ -126,7 +191,7 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
             return row+2
         return row+1
 
-    def _open_curve_data(self, kind, rail):
+    def _open_curve_data(self, kind, rail, target=None):
         rows = self._device_data_rows(kind, rail)
         if not rows:
             return
@@ -146,7 +211,7 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
         picker = ttk.Combobox(content, state='readonly', width=42,
                              values=[row['ref']+' · '+row['role'] for row in rows])
         picker.pack(fill='x')
-        picker.current(0)
+        picker.current(next((i for i, row in enumerate(rows) if row['target'] == target), 0))
         detail = tk.StringVar()
         ttk.Label(content, textvariable=detail, wraplength=420, justify='left').pack(fill='x', pady=10)
 
@@ -286,7 +351,9 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
         self._curve_summary.set(f'待导入 {missing} 项 · 请在相应器件分组补齐数据。\n{text}'
                                 if missing else f'当前模型 · {text}')
         self._curve_summary_label.configure(foreground=COLORS['missing' if missing else 'warning' if '混合' in text else 'curve' if settings['mode']=='curve' else 'fixed'])
-        self._param_summary_vars['curves'].set('电容按位号配置 · '+text.split('\n')[0])
+        self._precision_panel.refresh()
+        if missing:
+            self._param_summary_vars['curves'].set(f'半导体曲线待导入 {missing} 项 · 请补齐数据或切换为固定值')
         self._curve_selection_note()
 
     def _curve_selection_note(self):

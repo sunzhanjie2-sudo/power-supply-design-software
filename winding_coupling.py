@@ -15,6 +15,19 @@ DEFAULT_COUPLING = .995
 DEFAULT_DCR = .02
 
 
+def shorted_port_response(matrix, primary, shorted):
+    """Input inductance and induced currents per ampere into the primary dot.
+
+    The supplied principal block for the independently shorted ports must be
+    nonsingular. Open ports carry zero current.
+    """
+    shorted = list(shorted)
+    induced = np.zeros(len(matrix))
+    if len(shorted):
+        induced[shorted] = -np.linalg.solve(matrix[np.ix_(shorted, shorted)], matrix[shorted, primary])
+    return float(matrix[primary, primary] + matrix[primary] @ induced), induced
+
+
 def default_coupling_config(count):
     """Return independent, JSON-safe defaults for primary + ``count`` outputs."""
     if not isinstance(count, int) or not 1 <= count <= 6:

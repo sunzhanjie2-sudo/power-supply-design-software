@@ -6,7 +6,7 @@ from numbers import Real
 import numpy as np
 
 from isolated_outputs import output_specs
-from loop_acceptance import MIN_PHASE_MARGIN_DEG
+from loop_acceptance import MIN_PHASE_MARGIN_DEG, phase_margin_for_acceptance, phase_margin_review_reason
 
 
 VOLTAGE_KEYS = ('voltage_min', 'voltage_max')
@@ -242,7 +242,7 @@ def output_measurements(snapshot, external_limits, *, context=None, evidence=Non
         add(f'out{index}_voltage_high', f'OUT{index} 端口电压最大值', 'V', 'max', high,
             limits['voltage_max'], complete=coverage, reason=reason)
     loop = res.get('loop') or {}
-    add('phase_margin', '最小相位裕度', 'deg', 'min', loop.get('min_pm'), external_limits['phase_margin'], strict=True,
-        reason=snapshot.get('loop_error') or ('相位裕度取当前模型全部 0 dB 穿越的最小值。' if _number(loop.get('min_pm')) is not None
+    add('phase_margin', '最小相位裕度', 'deg', 'min', phase_margin_for_acceptance(loop), external_limits['phase_margin'], strict=True,
+        reason=snapshot.get('loop_error') or phase_margin_review_reason(loop) or ('相位裕度取当前模型全部 0 dB 穿越的最小值。' if _number(loop.get('min_pm')) is not None
                                             else '当前模型相位裕度未定义。'))
     return results

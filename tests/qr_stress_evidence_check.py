@@ -41,6 +41,25 @@ class SyntheticRaw:
 
 
 class QrStressEvidenceChecks(unittest.TestCase):
+    def test_auxiliary_rectifier_voltage_across_device_not_series_resistor(self):
+        raw = SyntheticRaw()
+        raw.values.update({'i(ls2)':raw.values['i(ls1)']*.1,
+                           'v(rect2)':raw.values['v(rect1)'],
+                           'v(vcc_rect)':raw.values['v(cap1)'],
+                           'v(cap2)':raw.values['v(cap1)']+11.})
+        case = dict(result=dict(op={}))
+        cycles = [dict(start_s=n*raw.period, end_s=(n+1)*raw.period,ton_s=raw.ton)
+                  for n in range(1,raw.cycles+1)]
+        record = dict(periodicity=dict(cycles=cycles),nominal_comparable=True)
+        meta = dict(hardware=dict(windings=[{},{}]),vendor_models={'D_O2':{'part_number':'fixture'}})
+        def peak(**extra):
+            return next(r for r in analyze(raw,case,record,dict(meta,**extra),5)['rows'] if r['ref']=='D_O2')
+        aux=peak(qr={'vcc_supply':{'mode':'auxiliary'}})
+        self.assertEqual((aux['positive'],aux['negative']),('v(vcc_rect)','v(rect2)'))
+        self.assertAlmostEqual(peak()['observed']['peak_V']-aux['observed']['peak_V'],11.)
+        del raw.values['v(vcc_rect)']
+        self.assertFalse(peak(settings={'qr_vcc_mode':1})['observed'])
+
     def test_command_origin_requires_a_valid_native_drive_ramp(self):
         from types import SimpleNamespace
 

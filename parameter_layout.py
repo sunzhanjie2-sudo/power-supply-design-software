@@ -80,7 +80,7 @@ GROUPS = {
     ],
     'mag': [
         ('成品电感参数（0=未提供）', ('inductor_dcr', 'inductor_rated_current',
-                              'inductor_saturation_current', 'inductor_extra_loss')),
+                              'inductor_saturation_current', 'inductor_extra_loss', 'inductor_thermal_resistance')),
         ('磁密与窗口约束', ('Bmax', 'Bsat', 'Ku')),
         ('磁导率与气隙估算', ('mu_r',)),
         ('绕组与导线', ('Np', 'Ns', 'd_wire_p', 'd_wire_s', 'n_strand_p',
@@ -107,6 +107,7 @@ META = {
     'inductor_rated_current': FieldSpec('厂家额定 RMS 电流', 'Irms,rated', 'A', topologies=('BUCK','BOOST','BUCK-BOOST')),
     'inductor_saturation_current': FieldSpec('厂家饱和电流', 'Isat', 'A', topologies=('BUCK','BOOST','BUCK-BOOST')),
     'inductor_extra_loss': FieldSpec('当前工况附加损耗估算', 'Pextra', 'W', topologies=('BUCK','BOOST','BUCK-BOOST')),
+    'inductor_thermal_resistance': FieldSpec('成品电感等效热阻', 'Rθ', 'K/W', topologies=('BUCK','BOOST','BUCK-BOOST')),
     'V_in': FieldSpec('输入电压', 'Vin', 'V', required=True),
     'V_in_min': FieldSpec('输入电压下限', 'Vin,min', 'V', required=True),
     'V_in_max': FieldSpec('输入电压上限', 'Vin,max', 'V', required=True),

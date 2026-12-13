@@ -46,10 +46,12 @@ def _endpoint_metrics(cases):
         result = case['result']
         op = result['op']
         clamp = op.get('clamp') or {}
+        magnetic = (op.get('llc') or {}).get('magnetic') or {}
         row = dict(case=case['id'], vin_V=float(case['voltage']), frequency_Hz=float(op['f_sw']),
                    switch_peak_A=float(op['I_sw_pk']), switch_stress_V=float(op['V_sw_max']),
                    duty=float(op['D']), efficiency=float(result['eta']),
-                   primary_short_H=clamp.get('L_leak'), clamp_loss_W=result.get('P_rcd'))
+                   primary_short_H=magnetic.get('leakage_H') if magnetic.get('integrated') else clamp.get('L_leak'),
+                   clamp_loss_W=result.get('P_rcd'))
         if not all(v is None or isinstance(v, str) or math.isfinite(v) for v in row.values()):
             raise ValueError(f"{case['id']} 出现无效工况值")
         rows.append(row)
@@ -101,6 +103,13 @@ def _proposal(config, base, values, notes):
     k = np.asarray(values['k_ports'])
     if np.any(k < 0):
         raise ValueError('端口存在反向互感，请核对同名端和接线后再采用。带符号矩阵保留在场解报告。')
+    if base['topology'] == 'LLC':
+        from llc_magnetic_model import field_config, integrated
+        if not integrated(base):
+            raise ValueError('请在磁件设计页选用 T1 磁集成后采用场解矩阵')
+        q['llc_magnetic_config'] = field_config(values, '本工程 Elmer 场解')
+        notes.append('已由同一副 T1 的两端口矩阵回填谐振漏感、励磁电感和等效变比，保留实际绕组匝数。')
+        return q
     forward = base['topology'] == 'ACF-FORWARD'
     _set_si(q, 'Lm_forward' if forward else 'L', lp)
     if base.get('coupling_config', {}).get('enabled'):

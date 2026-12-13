@@ -109,10 +109,10 @@ class CustomCoreUI:
     def _custom_core_parameters(self):
         return {key:json.loads(value.get() or '{}') for key,value in self._custom_core_vars.items()}
 
-    def _load_custom_core_config(self,cfg):
-        from config_io import decode_config
-        decoded=decode_config(cfg)
-        for key,var in self._custom_core_vars.items():
-            data=decoded.get(key,{})
+    def _prepare_custom_cores(self, parameters):
+        cores = {}
+        for key in self._custom_core_vars:
+            data=parameters.get(key,{})
             if not isinstance(data,dict):raise ValueError(key+' 必须为磁芯尺寸字典')
-            var.set(json.dumps(data,ensure_ascii=False))
+            cores[key] = json.dumps(data,ensure_ascii=False)
+        return cores

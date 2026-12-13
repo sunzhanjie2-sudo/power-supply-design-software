@@ -18,6 +18,21 @@ class Raw:
 class QRCurrentMetrology(unittest.TestCase):
     def quality(self):return {'cycles':[dict(start_s=i,end_s=i+1.) for i in range(8)]}
 
+    def test_bias_uses_primary_return_and_actual_rectifier_cathode(self):
+        raw = Raw()
+        signals = {'i(lp)':1.,'i(ls2)':.5,'i(xd_o2:vprobe)':.5,'i(xd_o2:dmain)':.5,
+                   'v(sgnd)':2.,'v(rect2)':15.,'v(vcc_rect)':14.5,'v(cap2)':12.,
+                   'v(out2)':12.}
+        raw.trace=lambda k: np.full_like(raw.time,signals[k])
+        for vendors in ({},{'D_O2':{}}):
+            result = cycle_current_statistics(raw,self.quality(),2,vendor_models=vendors,auxiliary=True)
+            powers = {s['signal']:s.get('mean_power_W') for s in result['signals']}
+            self.assertAlmostEqual(powers['i(ls2)'],-7.5)
+            self.assertAlmostEqual(powers['i(xd_o2:vprobe)' if vendors else 'i(xd_o2:dmain)'],.25)
+            self.assertAlmostEqual(result['outputs'][1]['mean_voltage_V'],12.)
+        ordinary = cycle_current_statistics(raw,self.quality(),2)
+        self.assertAlmostEqual(ordinary['outputs'][1]['mean_voltage_V'],10.)
+
     def test_excitation_ramp_retains_only_real_points_and_separates_pulses(self):
         time = np.arange(81)*25e-9
         gate = np.where(((time>=100e-9)&(time<800e-9)) | ((time>=950e-9)&(time<1750e-9)),10.,0.)

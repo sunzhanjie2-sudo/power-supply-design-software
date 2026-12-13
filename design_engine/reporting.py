@@ -128,7 +128,8 @@ def report_for_result(p, res, user_spec=None, range_snapshot=None):
                 'regulation_ok','setpoint_reached','hhc_threshold_V','residual','loss_W',
                 'cr_peak_V','zvs_available_charge_C','zvs_required_charge_C','switch_count')
         report['llc'] = {key: x.get(key) for key in keys}
-        report['magnetics']['devices'] = {key:copy.deepcopy(md[key]) for key in ('inductor','transformer')}
+        report['magnetics']['devices'] = {key:copy.deepcopy(md[key]) for key in ('inductor','transformer') if key in md}
+        report['llc']['magnetic'] = copy.deepcopy(md['llc_magnetic'])
     if op['topology'] == 'ACF-FORWARD':
         report['active_clamp'] = {k: float(op[k]) for k in (
             'Lm_forward','C_clamp','V_clamp','V_reset','V_clamp_hump',

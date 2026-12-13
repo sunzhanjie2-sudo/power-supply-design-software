@@ -13,17 +13,19 @@ export function designPSR(p: Spec, op: Spec, tr: Spec = {}): Spec | null {
       psr_Ccomp: 10e-9,
       psr_Cpole: 220e-12,
       psr_Vcc: 8.5,
+      psr_sample_fraction: 0,
     };
   for (const k in v) {
     v[k] = p[k] ?? v[k];
     if (
       !Number.isFinite(v[k]) ||
       v[k] < 0 ||
-      (!["psr_Na", "psr_RfbL", "psr_Rreg"].includes(k) && v[k] === 0)
+      (!["psr_Na", "psr_RfbL", "psr_Rreg", "psr_sample_fraction"].includes(k) && v[k] === 0)
     )
       throw Error(k + " 参数无效");
   }
   if (!Number.isInteger(v.psr_Na)) throw Error("辅助绕组必须为整数匝数");
+  if (v.psr_sample_fraction >= 1) throw Error("PSR 采样位置须小于一个周期");
   const np = tr.Np || q.Np || 1,
     ns = tr.Ns || q.Ns || Math.max(1, roundEven(np / op.N)),
     cap = q.V_out + blockDrop(q),
@@ -99,7 +101,7 @@ export function designPSR(p: Spec, op: Spec, tr: Spec = {}): Spec | null {
     Vcc: v.psr_Vcc,
     P_controller: q.V_in * 0.0008 + loss,
     P_feedback: loss,
-    note: "MODE 悬空；PSR PWM 为平均模型，含 gEA、辅助分压与半周期延迟近似；内部斜坡、采样细节和动态补偿未建精确模型，PFM 不提供 SSR Bode 裕度。",
+    note: "固定 PWM 在副边导通段读取辅助绕组，使用实际 COMP 阻容与典型跨导。采样时刻及内部斜坡按工程假设，PFM 单独核算。",
   };
 }
 export function psrCompensation(t: Spec) {

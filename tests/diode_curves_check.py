@@ -27,6 +27,12 @@ def spec():
     return p
 
 
+def enable_test_curves(p):
+    # Current examples explicitly choose fixed values. Assigning a curve
+    # alone must not silently change that setting in the application.
+    p['device_curve_settings'] = dict(mode='fixed', overrides={k:'curve' for k in p['diode_curves']})
+
+
 class CurveChecks(unittest.TestCase):
     def test_pixel_backsteps_are_fitted_and_cleanup_survives_validation(self):
         raw=dict(name='描点回退回归',points=[[.557,.2],[1.0915462814,10.9274191939],
@@ -91,6 +97,7 @@ class CurveChecks(unittest.TestCase):
 
     def test_independent_rectifier_input_output_bindings(self):
         p=spec();p['diode_curves']={'D1':curve('整流'), 'D_IN':curve('输入',.2,.03),'D_OUT':curve('输出',.3,.05)}
+        enable_test_curves(p)
         saved=copy.deepcopy(p);r=compute_design(p)
         self.assertEqual(p,saved)
         self.assertAlmostEqual(r['semi']['diode']['P_cond'],conduction(r['wf']['i_d'],p['diode_curves']['D1'])['P_cond'])
@@ -102,6 +109,7 @@ class CurveChecks(unittest.TestCase):
         p=load_spec(json.loads((ROOT/'examples/6_OUTPUT_FLYBACK_SSR.json').read_text(encoding='utf-8')))
         p['outputs']=p['outputs'][:3];p['feedback_output']=2
         p['diode_curves']={f'D_O{i}':curve(f'器件{i}',.2+i*.1,.01*i) for i in range(1,4)}
+        enable_test_curves(p)
         r=compute_design(p)
         for row,wf in zip(r['outputs'],r['wf']['outputs']):
             c=p['diode_curves'][f"D_O{row['id']}"]
@@ -112,6 +120,7 @@ class CurveChecks(unittest.TestCase):
     def test_forward_rectifier_and_freewheel_are_independent(self):
         p=load_spec(json.loads((ROOT/'examples/40W_ACF_FORWARD.json').read_text(encoding='utf-8')))
         p['diode_curves']={'D1':curve('正向整流'), 'D2':curve('续流',.2,.02)}
+        enable_test_curves(p)
         r=compute_design(p)
         self.assertAlmostEqual(r['semi']['freewheel']['P_cond'],conduction(r['wf']['i_free'],p['diode_curves']['D2'])['P_cond'])
         self.assertEqual(r['semi']['diode']['curve_name'],'正向整流')
@@ -120,6 +129,7 @@ class CurveChecks(unittest.TestCase):
     def test_two_input_endpoints_reuse_same_curve_not_same_loss(self):
         from input_voltage_range import calculate_input_endpoints
         p=spec();p.update(V_in_min=20.,V_in_max=40.,diode_curves={'D1':curve()})
+        enable_test_curves(p)
         out=calculate_input_endpoints(p,include_loop=False,include_cross_regulation=False)
         self.assertEqual(len(out['cases']),2)
         losses=[]

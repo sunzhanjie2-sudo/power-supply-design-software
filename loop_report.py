@@ -6,12 +6,12 @@ def add_capacitor_bank_snapshot(doc,model):
     if not model.get('esr_included'):return
     rows=[]
     for bank in model['capacitor_banks']:
-        branch=[f"{c['C']*1e6:.5g} μF / {c['ESR']*1e3:.5g} mΩ" for c in bank['branches']]
-        rows.append((f'OUT{bank["output"]}',branch[0],branch[1] if len(branch)>1 else '未启用',
-                     str(bank['states'])))
+        for number, cap in enumerate(bank['branches'], 1):
+            rows.append((f'OUT{bank["output"]}', number, f"{cap['C']*1e6:.5g}",
+                         f"{cap['ESR']*1e3:.5g}", str(bank['states']) if number == 1 else ''))
     paragraph(doc,f"环路已包含各电容独立 ESR 支路，共 {model['capacitor_states']} 个电容状态、{model['state_count']} 个功率级状态。")
-    table(doc,['输出','电容 1 容量 / ESR','电容 2 容量 / ESR','电容状态数'],rows,[.65,2.55,2.55,1.35])
-    paragraph(doc,'每颗启用电容分别建模。只有 ESR 严格为零且直接并联的理想电容才合并其共享电压状态；第二颗停用时完全退出网络。低频等效 ESR 只作为参考，不替代实际双支路网络。',True)
+    table(doc,['输出','电容序号','容量 / µF','ESR / mΩ','该路电容状态数'],rows,[1.,1.2,1.7,1.55,1.65])
+    paragraph(doc,'每颗具有有限 ESR 的电容各占一个电压状态。同一路直接并联的零 ESR 电容共享一个电压状态，容量相加。',True)
 
 
 def add_multi_output_loop_reference(doc, *, symbols=None):

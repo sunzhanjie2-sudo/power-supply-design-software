@@ -191,16 +191,16 @@ class GUIChecks(unittest.TestCase):
         a._refresh_visible_tab()
         panel = a.acceptance_panel
         self.assertTrue(panel.trees['components'].get_children())
-        self.assertEqual(panel.trees['performance'].get_children(), ('out1_ripple', 'phase_margin', 'eta'))
-        eta = panel.rows['eta']
-        self.assertEqual(eta['limit'], a._last['p']['target_eta'])
-        self.assertEqual(eta['cases']['Vinmin']['calculation'], a._last['res']['eta'])
-        self.assertEqual(eta['cases']['Vinmax']['pending_reason'], '缺结果')
+        self.assertEqual(panel.trees['performance'].get_children(), ('out1_voltage_low', 'out1_voltage_high', 'out1_ripple', 'out1_transient', 'phase_margin'))
+        self.assertNotIn('eta', panel.rows)
+        ripple = panel.rows['out1_ripple']
+        self.assertEqual(ripple['cases']['Vinmin']['calculation'], a._last['res']['wf']['ripple_pp'])
+        self.assertEqual(ripple['cases']['Vinmax']['pending_reason'], '缺结果')
 
         a.set_param('L', -1)
         self.assertFalse(a.update_all())
         panel.refresh()
-        self.assertIsNone(panel.rows['eta']['cases']['Vinmin']['calculation'])
+        self.assertIsNone(panel.rows['out1_ripple']['cases']['Vinmin']['calculation'])
 
     def test_acceptance_uses_per_output_ripple_and_exact_phase_target(self):
         a = self.app
@@ -210,14 +210,15 @@ class GUIChecks(unittest.TestCase):
         self.assertTrue(a.update_all())
         panel = a.acceptance_panel
         self.assertEqual(panel.trees['performance'].get_children(),
-                         ('out1_ripple', 'out2_ripple', 'out3_ripple', 'phase_margin', 'eta'))
+                         tuple(f'out{i}_{k}' for i in (1,2,3) for k in
+                               ('voltage_low','voltage_high','ripple','transient')) + ('phase_margin',))
         last = a._last
         for index, rail in enumerate(last['res']['outputs'], 1):
             row = panel.rows[f'out{index}_ripple']['cases']['Vinmin']
             self.assertEqual(row['calculation'], rail['ripple_pp'])
             self.assertEqual(row['limit'], rail['spec']['ripple_target'] * rail['spec']['V_out'])
 
-        target = last['p']['pm_target']
+        target = 45.
         near_target = target - 0.5
         diagnostics = [{'id': 'phase_margin', 'value': near_target, 'state': 'pass', 'limit': target - 1}]
         with patch.dict(last, res=dict(last['res'], loop=dict(min_pm=near_target)), checks=diagnostics):

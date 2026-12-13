@@ -4,6 +4,7 @@ import numpy as np
 from matplotlib.patches import Circle, Rectangle
 
 from docs.derivations.illustrations import BLUE, INK, MUTED, ORANGE, TEAL, figure, panel_label
+from docs.derivations.teaching_loop import example_loop, peak_current_pole
 
 
 def buck_perturbation():
@@ -36,8 +37,9 @@ def sampled_peak():
     fig = figure(height=2.42)
     axes = fig.subplots(1, 2)
     periods = np.arange(5)
-    for ax, pole, color, title, scale in zip(
-            axes, [-2., -.5], [ORANGE, BLUE], ['无补偿斜坡', '增加 1 A/µs 补偿斜坡'], [180, 12]):
+    for ax, ramp, color, title, scale in zip(
+            axes, [0., 1.], [ORANGE, BLUE], ['无补偿斜坡', '增加 1 A/µs 补偿斜坡'], [180, 12]):
+        pole = peak_current_pole(1., 2., ramp)
         points = 10 * pole ** periods
         ax.axhline(0, color=MUTED, lw=.8)
         ax.vlines(periods, 0, points, color=color, lw=2)
@@ -75,14 +77,6 @@ def qr_cycle_and_slope():
     average.legend(loc='upper left', borderaxespad=0)
     panel_label(average, '两种算法在标称点的斜率')
     return fig
-
-
-def example_loop():
-    """Unity-feedback teaching example with a crossing at 1 kHz and PM of 60°."""
-    omega_c = 2*np.pi*1000
-    tau_p = 1/(np.sqrt(3)*omega_c)
-    k_int = omega_c*np.sqrt(1+(omega_c*tau_p)**2)
-    return tau_p, k_int
 
 
 def bode_reading():

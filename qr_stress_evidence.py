@@ -3,6 +3,7 @@ import math
 
 import numpy as np
 from scipy.signal import find_peaks
+from qr_bias import auxiliary_export, rectifier_probes
 
 
 _MOS = 'mos_turnoff'
@@ -308,8 +309,10 @@ def analyze(raw, case, record, meta, tolerance):
                        demag,guard,'gate_command_start' if command is not None else 'gate_terminal_edge'))
     comparable = bool(record.get('nominal_comparable'))
     devices = [('Q1',_MOS,'v(drain)','v(sense)','i(lp)')]
-    devices.extend((f'D_O{n}',_DIODE,f'v(cap{n})',f'v(rect{n})',f'i(ls{n})')
-                   for n in range(1, windings+1))
+    for n in range(1, windings+1):
+        ref = f'D_O{n}'
+        cathode, anode = rectifier_probes(n, probes.get(ref), auxiliary=auxiliary_export(meta))
+        devices.append((ref, _DIODE, cathode, anode, f'i(ls{n})'))
     rows = []
     for ref, event, positive, negative, current in devices:
         prediction = expected.get(ref) or {}

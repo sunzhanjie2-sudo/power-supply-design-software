@@ -5,15 +5,18 @@ import multiprocessing
 import queue
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from app_release import project_version
 from app_resources import resource_path
-from network_layout import next_position, node_height
-from project_identity import GITHUB_LABEL, add_github_menu_item, open_github
+from network_layout import WIDTH, next_position, node_height
+from project_identity import GITHUB_LABEL, open_github
+from help_library import add_help_menu, open_reader
 from system_canvas import CANVAS_BG, draw_grid, draw_network, draw_pending, update_drag, update_selection
+from system_topology_preview import topology_label
 
 import system_workspace as model
 from config_io import decode_config
 
-BG, INK, BLUE, MUTED = '#f1f5f9', '#102238', '#1469d8', '#526987'
+BG, INK, BLUE, MUTED, TEAL = '#F1F5FA', '#10243D', '#1764D9', '#526987', '#087F80'
 NAMES = {'FLYBACK': 'CCM 反激', 'QR-FLYBACK': '准谐振反激', 'BUCK': 'Buck 降压',
          'BOOST': 'Boost 升压', 'BUCK-BOOST': '反相升降压', 'ACF-FORWARD': '有源钳位正激'}
 ARCHITECTURE_EXAMPLES = (
@@ -27,6 +30,8 @@ class SystemWorkspace:
 
     def __init__(self, root, *, recovery=True):
         self.root, self.use_recovery = root, recovery
+        from scrollable_results import install_input_wheel
+        install_input_wheel(root)
         self.project = model.fresh_project()
         self._project_baseline = None
         self.path, self.selected, self.link, self.drag, self.removal = None, None, None, None, None
@@ -58,7 +63,7 @@ class SystemWorkspace:
         self._panning=False
         self._toolbar_layout_job=None
         self._sequence_dialog=None
-        root.title('开关电源设计 · 系统工作台')
+        root.title(f'开关电源设计 · 系统工作台 · {project_version()}')
         root.geometry(f'{min(1560, root.winfo_screenwidth()-50)}x{min(960, root.winfo_screenheight()-90)}')
         root.minsize(1000, 600)
         root.configure(bg=BG)
@@ -70,6 +75,8 @@ class SystemWorkspace:
         filemenu.add_command(label='打开工程或导入配置…', command=self.open_file)
         filemenu.add_command(label='保存工程', command=self.save, accelerator='Ctrl+S')
         filemenu.add_command(label='另存为…', command=lambda: self.save(save_as=True))
+        from report_demo_ui import add_demo_option
+        add_demo_option(filemenu, root)
         menubar.add_cascade(label='文件', menu=filemenu)
         add_architecture_menu(menubar, root)
         examples = tk.Menu(menubar, tearoff=False)
@@ -79,9 +86,7 @@ class SystemWorkspace:
         for label, filename in (*ARCHITECTURE_EXAMPLES, alternate):
             examples.add_command(label=label, command=lambda name=filename: self._load_architecture_example(name))
         menubar.add_cascade(label='架构示例', menu=examples)
-        help_menu = tk.Menu(menubar, tearoff=False)
-        add_github_menu_item(help_menu, root)
-        menubar.add_cascade(label='帮助', menu=help_menu)
+        add_help_menu(menubar, root)
         self._architecture_menu = menubar
         ldo_menu = self._ldo_menu = tk.Menu(root)
         ldo_file = tk.Menu(ldo_menu, tearoff=False)
@@ -92,10 +97,9 @@ class SystemWorkspace:
         ldo_file.add_command(label='返回系统架构', command=self.back_to_architecture)
         ldo_menu.add_cascade(label='文件', menu=ldo_file)
         add_architecture_menu(ldo_menu, root)
-        ldo_help = tk.Menu(ldo_menu, tearoff=False)
-        add_github_menu_item(ldo_help, root)
-        ldo_menu.add_cascade(label='帮助', menu=ldo_help)
+        add_help_menu(ldo_menu, root)
         root.configure(menu=menubar)
+        root.bind('<F1>', lambda _event: open_reader(root))
         style = ttk.Style(root)
         if style.theme_use() != 'clam':
             style.theme_use('clam')
@@ -104,13 +108,21 @@ class SystemWorkspace:
         from ui_preferences import style_conclusion
         style_conclusion(style, 14)
         style_conclusion(style, 14, 'SystemConclusion.TLabel')
-        for name, padding in [('System.TButton', (12, 7)), ('SystemToolbar.TButton', (12, 8)),
-                              ('SystemMini.TButton', (8, 4))]:
+        for name, padding in [('System.TButton', (12, 7)), ('SystemToolbar.TButton', (9, 6)),
+                              ('SystemMini.TButton', (7, 4))]:
             style.configure(name, padding=padding, font=('Microsoft YaHei UI', -13),
                             background='white', foreground=INK, bordercolor='#cedbea',
                             lightcolor='white', darkcolor='white', relief='flat')
             style.map(name, background=[('active', '#e7f0ff')],
                       bordercolor=[('focus', BLUE), ('active', '#9bbdeb')])
+        style.configure('AddNode.SystemToolbar.TButton', foreground='#124DA6', background='#E8F1FF',
+                        lightcolor='#E8F1FF', darkcolor='#E8F1FF', bordercolor='#C4D9FA')
+        style.map('AddNode.SystemToolbar.TButton', background=[('active', '#D4E6FF')])
+        style.configure('Review.SystemMini.TButton', foreground=TEAL, background='#E5F6F4',
+                        lightcolor='#E5F6F4', darkcolor='#E5F6F4', bordercolor='#B1DDDB')
+        style.map('Review.SystemMini.TButton', background=[('active', '#CAEBE8')])
+        style.configure('Remove.System.TButton', foreground='#A4353C')
+        style.map('Remove.System.TButton', background=[('active', '#FFF0ED')])
         style.configure('SystemPrimary.TButton', padding=(12, 8), font=('Microsoft YaHei UI', -13, 'bold'),
                         background=BLUE, foreground='white', bordercolor=BLUE,
                         lightcolor=BLUE, darkcolor=BLUE, relief='flat')
@@ -129,59 +141,64 @@ class SystemWorkspace:
         self._architecture.grid(row=0, column=0, sticky='nsew')
         self._opening_view = ttk.Frame(self._views, style='System.TFrame', padding=24)
         ttk.Label(self._opening_view, text='正在打开电源设计…', style='System.TLabel').place(relx=.5, rely=.43, anchor='center')
-        bar = ttk.Frame(self._architecture, style='System.TFrame', padding=(20, 12, 20, 6))
+        bar = ttk.Frame(self._architecture, style='System.TFrame', padding=(14, 10))
         bar.pack(fill='x')
         filebar = ttk.Frame(bar, style='System.TFrame')
-        filebar.grid(row=0, column=0, sticky='w')
-        for i, (text, command) in enumerate([('新建工程', self.new), ('打开工程或导入配置…', self.open_file),
-                                             ('查看系统检查', self.show_checks)]):
-            ttk.Button(filebar, text=text, command=command, style='SystemToolbar.TButton').grid(
-                row=0, column=i, sticky='ew', padx=(0, 8))
+        filebar.grid(row=0, column=0, sticky='ew')
+        filebar.columnconfigure(1, weight=1)
+        ttk.Label(filebar, text='工程名称', style='Project.System.TLabel').grid(row=0, column=0, padx=(0, 8))
+        self.title = tk.StringVar(value=self.project['title'])
+        entry = self._title_entry = ttk.Entry(filebar, textvariable=self.title, width=18, style='System.TEntry',
+                                              font=('Microsoft YaHei UI', -14))
+        entry.grid(row=0, column=1, sticky='ew', padx=(0, 8))
+        entry.bind('<FocusOut>', lambda event: self.rename_project())
+        entry.bind('<Return>', lambda event: self.rename_project())
+        for column, (label, command) in enumerate([('新建工程', self.new), ('打开 / 导入…', self.open_file)], 2):
+            ttk.Button(filebar, text=label, command=command, width=0, style='SystemToolbar.TButton').grid(
+                row=0, column=column, padx=(0, 6))
         self.metrics = tk.StringVar()
         self.check_summary = tk.StringVar(value='正在检查供电预算与接口…')
-        utilities = ttk.Frame(bar, style='System.TFrame')
-        utilities.grid(row=0, column=1, sticky='e')
-        self.title = tk.StringVar(value=self.project['title'])
-        ttk.Label(utilities, text='工程名称', style='System.TLabel').pack(side='left', padx=(0, 8))
-        entry = ttk.Entry(utilities, textvariable=self.title, width=23, style='System.TEntry',
-                          font=('Microsoft YaHei UI', -14))
-        entry.pack(side='left', fill='x', expand=True)
-        entry.bind('<FocusOut>', lambda e: self.rename_project())
-        entry.bind('<Return>', lambda e: self.rename_project())
-        self._projectbar=bar;self._project_filebar=filebar;self._project_utilities=utilities;self._project_toolbar_rows=None
-        bar.columnconfigure(0,weight=1);bar.bind('<Configure>',self.layout_project_toolbar)
-        nodebar = ttk.Frame(self._architecture, style='System.TFrame', padding=(20, 0, 20, 7))
-        nodebar.pack(fill='x')
-        self._nodebar=nodebar;self._node_buttons=[];self._node_columns=0
-        for text, command in [('增加输入源', self.add_bus), ('增加电源模块', self.add_unit),
-                              ('增加 LDO',self.add_ldo),
-                              ('增加 OR 汇流', lambda:self.add_node('junction')), ('增加负载', lambda:self.add_node('load')),
-                              ('自动排列', self.arrange), ('撤销删除', self.undo)]:
-            self._node_buttons.append(ttk.Button(nodebar, text=text, command=command, style='SystemToolbar.TButton'))
-        nodebar.bind('<Configure>',self.layout_node_toolbar)
-        self.layout_node_toolbar()
+        nodebar = ttk.Frame(bar, style='System.TFrame')
+        nodebar.grid(row=0, column=1, sticky='ew', padx=(12, 0))
+        self._projectbar, self._project_filebar, self._nodebar = bar, filebar, nodebar
+        self._project_toolbar_rows = None
+        self._node_buttons = []
+        actions = [('+ 输入源', self.add_bus), ('+ 电源模块', self.add_unit), ('+ LDO', self.add_ldo),
+                   ('+ OR 汇流', lambda: self.add_node('junction')), ('+ 负载', lambda: self.add_node('load')),
+                   ('自动排列', self.arrange), ('撤销删除', self.undo)]
+        for column, (label, command) in enumerate(actions):
+            kind = 'AddNode.SystemToolbar.TButton' if column < 5 else 'SystemToolbar.TButton'
+            button = ttk.Button(nodebar, text=label, command=command, style=kind, width=0)
+            button.grid(row=0, column=column, sticky='ew', padx=(16 if column == 5 else 6 if column else 0, 0))
+            nodebar.columnconfigure(column, weight=1)
+            self._node_buttons.append(button)
+        self._undo_button = self._node_buttons[-1]
+        bar.columnconfigure(0, weight=1)
+        bar.bind('<Configure>', self.layout_project_toolbar)
         split = ttk.Panedwindow(self._architecture, orient='horizontal')
-        split.pack(fill='both', expand=True, padx=22)
+        split.pack(fill='both', expand=True, padx=14)
         board = ttk.Frame(split,style='SystemCard.TFrame')
         split.add(board, weight=1)
         tools = tk.Frame(board, bg='white', padx=14, pady=8)
         tools.grid(row=0, column=0, columnspan=2, sticky='ew')
-        board_title = tk.Frame(tools, bg='white')
-        board_title.pack(side='left', fill='x', expand=True)
-        tk.Label(board_title, text='供电网络', bg='white', fg=INK, font=('Microsoft YaHei UI', -16, 'bold'),
-                 anchor='w').pack(fill='x')
-        conclusion = tk.Label(board_title, textvariable=self.check_summary, bg='white', fg=INK,
-                              font=('Microsoft YaHei UI', -14, 'bold'), anchor='w', justify='left')
-        conclusion.pack(fill='x', pady=(2, 1))
-        board_title.bind('<Configure>', lambda event: conclusion.configure(wraplength=max(120, event.width)))
-        tk.Label(board_title, textvariable=self.metrics, bg='white', fg=MUTED, font=('Microsoft YaHei UI', -12),
-                 anchor='w').pack(fill='x')
-        ttk.Button(tools, text='适应画布', command=self.fit_canvas, style='SystemMini.TButton').pack(side='right', padx=(7, 0))
-        for label, factor in (('+', 1.2), ('−', 1/1.2)):
-            ttk.Button(tools, text=label, width=3, style='SystemMini.TButton',
-                       command=lambda multiplier=factor: self.set_zoom(self.zoom * multiplier)).pack(side='right', padx=2)
+        tools.columnconfigure(0, weight=1)
+        ttk.Label(tools, textvariable=self.metrics, style='Stats.System.TLabel').grid(row=0, column=0, sticky='ew')
+        self._conclusion = ttk.Label(tools, textvariable=self.check_summary, style='Check.System.TLabel', justify='left')
+        self._conclusion.grid(row=1, column=0, sticky='ew', pady=(2, 0))
+        self._conclusion.bind('<Configure>', lambda event: self._conclusion.configure(wraplength=max(100, event.width)))
+        view = ttk.Frame(tools, style='SystemCard.TFrame')
+        view.grid(row=0, rowspan=2, column=1, sticky='e', padx=(8, 0))
+        ttk.Button(view, text='系统检查', command=self.show_checks, width=0,
+                   style='Review.SystemMini.TButton').pack(side='left', padx=(0, 12))
+        ttk.Button(view, text='−', width=2, style='SystemMini.TButton',
+                   command=lambda: self.set_zoom(self.zoom / 1.2)).pack(side='left')
         self.zoom_text=tk.StringVar(value='100%')
-        tk.Label(tools,textvariable=self.zoom_text,bg='white',fg=MUTED,font=('Segoe UI',-13)).pack(side='right',padx=10)
+        ttk.Button(view, textvariable=self.zoom_text, width=5, style='SystemMini.TButton',
+                   command=lambda: self.set_zoom(1)).pack(side='left', padx=2)
+        ttk.Button(view, text='+', width=2, style='SystemMini.TButton',
+                   command=lambda: self.set_zoom(self.zoom * 1.2)).pack(side='left')
+        ttk.Button(view, text='适应画布', width=0, command=self.fit_canvas,
+                   style='SystemMini.TButton').pack(side='left', padx=(6, 0))
         self.canvas = tk.Canvas(board, bg=CANVAS_BG, highlightthickness=1, highlightbackground='#dce5ef')
 
         def scroll_board(view, *args):
@@ -198,17 +215,22 @@ class SystemWorkspace:
         board.columnconfigure(0, weight=1)
         side = ttk.Frame(split, width=310,style='SystemCard.TFrame')
         split.add(side, weight=0)
-        tk.Label(side,text='节点与支路',bg='white',fg=INK,font=('Microsoft YaHei UI',-16,'bold'),anchor='w',padx=16,pady=12).pack(fill='x')
+        heading = ttk.Frame(side, style='SystemCard.TFrame', padding=(14, 10))
+        heading.pack(fill='x')
+        self._sidebar_title = ttk.Label(heading, style='Panel.System.TLabel')
+        self._sidebar_title.pack(side='left')
+        self._find_button = ttk.Button(heading, text='查找节点  Ctrl+F', command=self.find_node,
+                                       style='SystemMini.TButton', width=0)
+        self._find_button.pack(side='right')
         ttk.Separator(side).pack(fill='x')
-        footer=ttk.Frame(side,style='SystemCard.TFrame',padding=12);footer.pack(side='bottom',fill='x')
+        footer = self._inspector_footer = ttk.Frame(side, style='SystemCard.TFrame', padding=12)
         self.edit_state=tk.StringVar(value='请先选择节点或支路')
         self.inspector_save=ttk.Button(footer,text='保存节点修改',style='SystemPrimary.TButton',command=self.save_inspector,state='disabled')
-        edit_hint = ttk.Label(footer, textvariable=self.edit_state, font=('Microsoft YaHei UI', -12),
-                              background='white', foreground=MUTED)
+        edit_hint = ttk.Label(footer, textvariable=self.edit_state, style='Stats.System.TLabel')
         edit_hint.pack(fill='x', pady=(0, 8))
         self.inspector_save.pack(fill='x')
         footer.bind('<Configure>', lambda event: edit_hint.configure(wraplength=max(100, event.width-24)))
-        scroll = tk.Canvas(side, highlightthickness=0, bg='white', width=292)
+        scroll = tk.Canvas(side, highlightthickness=0, bg='white', width=304)
         self.inspector_scroll=scroll
         vs = ttk.Scrollbar(side, orient='vertical', command=scroll.yview)
         scroll.configure(yscrollcommand=vs.set)
@@ -234,15 +256,19 @@ class SystemWorkspace:
         self.canvas.bind('<B2-Motion>',self.pan_motion)
         self.canvas.bind('<ButtonRelease-2>',self.end_pan)
         self.canvas.bind('<Motion>',self.hover)
-        self.canvas.bind('<Configure>', lambda _event: self.request_draw())
+        self.canvas.bind('<Configure>', self._resize_canvas)
+        self.canvas.bind('<Home>', lambda _event: self.fit_canvas())
+        self.canvas.bind('<Return>', lambda _event: self.schedule_open_unit(self.selected[1])
+                         if self.selected and self.selected[0] == 'unit' else None)
         self.status = tk.StringVar(value='正在准备架构…')
-        activity = ttk.Label(self._architecture, textvariable=self.status, style='System.TLabel', padding=(24, 9))
+        activity = ttk.Label(self._architecture, textvariable=self.status, style='Status.System.TLabel', padding=(16, 6))
         activity.pack(fill='x')
         activity.bind('<Configure>', lambda event: activity.configure(wraplength=max(200, event.width - 48)))
         root.protocol('WM_DELETE_WINDOW', self.close)
         root.bind('<Control-Return>', lambda _event: self.save_inspector() if not self.calculator else None)
         root.bind('<Control-s>', lambda _event: self.save())
         root.bind('<Control-o>', lambda _event: self.open_current_config())
+        root.bind('<Control-f>', self.find_node, add='+')
         root.bind('<Control-e>', lambda _event: self.export_current_report())
         root.bind('<Destroy>',self._cancel_view_jobs,add='+')
         root.after(30, self.initialize)
@@ -274,7 +300,7 @@ class SystemWorkspace:
                                        command=self.back_to_architecture)
         labels = ttk.Frame(location, style='Workbench.TFrame')
         labels.pack(side='left', fill='x', expand=True)
-        self._context_title = tk.StringVar(value='系统架构')
+        self._context_title = tk.StringVar(value='电源树  /  系统架构')
         self._save_state = tk.StringVar(value='开关电源设计工作台')
         self._header_title = ttk.Label(labels, textvariable=self._context_title, style='WorkbenchTitle.TLabel')
         self._header_title.pack(anchor='w', fill='x')
@@ -305,19 +331,42 @@ class SystemWorkspace:
                                         style='Workbench.TButton', command=self.simulation_tasks.show)
         self._tasks_button.grid(row=0, column=6, padx=(8, 0))
         self._tasks_button.grid_remove()
+        style.configure('Help.Workbench.TButton', background='#c9f3eb', foreground='#123e42',
+                        bordercolor='#a0dcd0', lightcolor='#c9f3eb', darkcolor='#c9f3eb')
+        style.map('Help.Workbench.TButton', background=[('active', '#a9e9dc')], foreground=[('active', '#103a3c')])
+        self._help_button = ttk.Button(head, text='帮助中心', style='Help.Workbench.TButton',
+                                       command=lambda: open_reader(self.root))
+        for control in (*actions.winfo_children(), self._help_button):
+            if isinstance(control, (ttk.Button, ttk.Menubutton)):
+                control.configure(width=0)
+        self._help_button.grid(row=0, column=2, padx=(8, 0), sticky='e')
         self._style_workbench_font(font_size())
         head.bind('<Configure>', self._layout_workbench_header)
+        actions.bind('<Configure>', self._layout_workbench_header)
         location.bind('<Configure>', self._wrap_workbench_location)
 
     def _style_workbench_font(self, value):
         style = ttk.Style(self.root)
-        size = min(value, 22)
+        size = min(value, 19)
         family = 'Microsoft YaHei UI'
+        for menu in (self._architecture_menu, self._ldo_menu):
+            menu.configure(font=(family, -size))
         style.configure('WorkbenchTitle.TLabel', font=(family, -min(value + 5, 28), 'bold'))
-        style.configure('WorkbenchMeta.TLabel', font=(family, -size))
+        style.configure('WorkbenchMeta.TLabel', font=(family, -min(size, 15)))
         for name in ('Workbench.TButton', 'WorkbenchPrimary.TButton', 'Workbench.TMenubutton'):
             style.configure(name, font=(family, -size, 'bold'))
         style.configure('WorkbenchLink.TButton', font=(family, -min(size, 17)))
+        style.configure('Project.System.TLabel', font=(family, -min(size, 18), 'bold'))
+        style.configure('Panel.System.TLabel', background='white', foreground=INK,
+                        font=(family, -min(size + 2, 20), 'bold'))
+        style.configure('Stats.System.TLabel', background='white', foreground=MUTED,
+                        font=(family, -min(size - 1, 15)))
+        style.configure('Check.System.TLabel', background='white', font=(family, -min(size, 17), 'bold'))
+        style.configure('Status.System.TLabel', foreground=MUTED, font=(family, -min(size - 1, 16)))
+        style.configure('Directory.Treeview', font=(family, -min(size, 18)),
+                        rowheight=min(size, 18) + 18, background='white', fieldbackground='white',
+                        foreground=INK, bordercolor='white', relief='flat')
+        style.map('Directory.Treeview', background=[('selected', '#E7F0FF')], foreground=[('selected', BLUE)])
 
     def _wrap_workbench_location(self, event):
         back_width = self._back_button.winfo_reqwidth() + 12 if self._back_button.winfo_manager() else 0
@@ -327,13 +376,14 @@ class SystemWorkspace:
 
     def _layout_workbench_header(self, _event=None):
         location_width = 400 if self.calculator is not None else 245
-        stacked = self._header_actions.winfo_reqwidth() + location_width > self._header.winfo_width()
+        actions_width = self._header_actions.winfo_reqwidth() + self._help_button.winfo_reqwidth() + 8
+        stacked = location_width + actions_width > self._header.winfo_width() - 36
         if stacked == self._header_stacked:
             return
         self._header_stacked = stacked
         self._header_location.grid_configure(columnspan=2 if stacked else 1)
         self._header_actions.grid_configure(row=int(stacked), column=0 if stacked else 1,
-                                            columnspan=2 if stacked else 1, pady=(7, 0) if stacked else 0)
+                                            columnspan=3 if stacked else 1, pady=(7, 0) if stacked else 0)
 
     def initialize(self):
         if self.initialized:
@@ -353,10 +403,10 @@ class SystemWorkspace:
             self.status.set('恢复工程失败，已打开默认架构。' + str(error))
         self.title.set(self.project['title'])
         self.render()
-        from ui_preferences import apply_studio_fonts
-        apply_studio_fonts(self._architecture, int(self._font_choice.get()))
+        self._apply_tree_fonts(int(self._font_choice.get()))
         if not restored:
             self._project_baseline = copy.deepcopy(self.project)
+        self._refresh_save_state()
         self.root.after_idle(self.fit_canvas)
 
     def changed(self, note='架构已更新。点击「保存工程」写入文件。'):
@@ -384,6 +434,9 @@ class SystemWorkspace:
             self.changed()
 
     def render(self):
+        # A structural change invalidates the ports and coordinates of a gesture.
+        self.link = self.drag = None
+        self._drag_dirty = self._panning = False
         self._review=None
         positions = self.project.setdefault('layout', {}).setdefault('nodes', {})
         if not positions:
@@ -397,11 +450,15 @@ class SystemWorkspace:
                 positions[key] = next_position(kind, node, placed)
                 placed.append((positions[key], node_height(node)))
             self.nodes[key] = (kind, node, positions[key])
-        self.metrics.set(f"{len(self.project['sources'])} 个输入源 · {len(self.project['units'])} 个模块 · "
-                         f"{len(self.project['loads'])} 个负载 · {len(self.project['connections'])} 条供电支路")
+        self._undo_button.configure(state='normal' if self.removal else 'disabled')
+        groups = (('sources', '输入'), ('units', '模块'), ('junctions', '汇流'),
+                  ('loads', '负载'), ('connections', '支路'))
+        self.metrics.set('  ·  '.join(f'{label} {len(self.project[key])}' for key, label in groups
+                                     if key != 'junctions' or self.project[key]))
+        self._conclusion.configure(foreground=MUTED)
         self.check_summary.set('正在核对供电预算与接口…')
-        payload=copy.deepcopy(self.project)
-        payload.pop('layout',None)  # Moving a node does not change the electrical inputs.
+        # submit() takes its own isolated snapshot for the worker.
+        payload = {key: value for key, value in self.project.items() if key != 'layout'}
         self._network_worker.submit('system-network',payload,self._review_network,cache=True)
         if self._network_poll is None:
             self._network_poll=self.root.after(40,self._poll_network)
@@ -425,24 +482,40 @@ class SystemWorkspace:
             self._network_poll=self.root.after(50,self._poll_network)
             return
         if result.error:
+            self._conclusion.configure(foreground='#A4353C')
             self.check_summary.set('系统检查未完成。'+str(result.error))
         else:
             self._review=result.value
-            self.check_summary.set(self._check_status(self._review))
-            if self.calculator is None and not self.drag:
+            status = self._check_status(self._review)
+            self.check_summary.set(status)
+            self._conclusion.configure(foreground=TEAL if status.startswith('通过') else '#99530A')
+            if self.calculator is None and not self.drag and self._review.get('ldo'):
                 self.draw()
         if self._network_review_window is not None and self._network_review_window.winfo_exists():
             self._populate_network_review(self._network_review_window)
 
     def draw(self):
         draw_network(self)
+        self._extend_viewport()
+
+    def _resize_canvas(self, event):
+        if hasattr(self, '_canvas_bounds'):
+            self._extend_viewport()
+        self.request_draw()
+
+    def _extend_viewport(self):
+        left, top, right, bottom = self._canvas_bounds
+        half_width, half_height = self.canvas.winfo_width() / 2, self.canvas.winfo_height() / 2
+        self.canvas.configure(scrollregion=(min(0, left * self.zoom - half_width),
+                                            min(0, top * self.zoom - half_height),
+                                            right * self.zoom + half_width, bottom * self.zoom + half_height))
 
     def choose_font(self,value):
-        from ui_preferences import apply_studio_fonts, save_font_size
+        from ui_preferences import save_font_size
         value = save_font_size(value)
         self._font_choice.set(str(value))
         self._style_workbench_font(value)
-        apply_studio_fonts(self._architecture, value)
+        self._apply_tree_fonts(value)
         self._layout_workbench_header()
         if self.calculator is not None:
             self.calculator.set_font_size(value)
@@ -450,31 +523,37 @@ class SystemWorkspace:
         if self._toolbar_layout_job:self.root.after_cancel(self._toolbar_layout_job)
         def layout():
             self._toolbar_layout_job=None
-            self.layout_node_toolbar();self.layout_project_toolbar()
+            self.layout_project_toolbar()
         self._toolbar_layout_job=self.root.after_idle(layout)
         self.status.set(f'界面字号已设为 {value} px。图内文字随画布缩放。')
 
-    def layout_node_toolbar(self,event=None):
-        minimum=max(116,max(b.winfo_reqwidth() for b in self._node_buttons))
-        columns=next((n for n in (len(self._node_buttons),4,3,2) if self._nodebar.winfo_width()>=n*(minimum+8)+40),1)
-        if columns==self._node_columns:return
-        self._node_columns=columns
-        for column in range(len(self._node_buttons)):self._nodebar.columnconfigure(column,weight=1 if column<columns else 0,minsize=0,uniform='node-actions' if column<columns else '')
-        for i,button in enumerate(self._node_buttons):button.grid(row=i//columns,column=i%columns,sticky='ew',padx=(0,8) if i%columns<columns-1 else 0,pady=4)
+    def _apply_tree_fonts(self, value):
+        from ui_preferences import apply_studio_fonts
+        apply_studio_fonts(self._architecture, value)
+        self._title_entry.configure(font=('Microsoft YaHei UI', -min(value, 20)))
+        self._style_tree_controls(value)
+
+    def _style_tree_controls(self, value):
+        style = ttk.Style(self.root)
+        for name, maximum in [('SystemToolbar.TButton', 20), ('SystemMini.TButton', 15),
+                              ('System.TButton', 19), ('System.TCheckbutton', 17)]:
+            style.configure(name, font=('Microsoft YaHei UI', -min(value, maximum)))
+        style.configure('SystemPrimary.TButton', font=('Microsoft YaHei UI', -min(value, 20), 'bold'))
 
     def layout_project_toolbar(self,event=None):
         width=self._projectbar.winfo_width()
         if width<100:return
-        split=self._project_filebar.winfo_reqwidth()+self._project_utilities.winfo_reqwidth()+40>width
+        split=self._project_filebar.winfo_reqwidth()+self._nodebar.winfo_reqwidth()+40>width
         if split==self._project_toolbar_rows:return
         self._project_toolbar_rows=split
-        self._project_filebar.grid(columnspan=2 if split else 1,sticky='ew' if split else 'w')
-        self._project_utilities.grid(row=1 if split else 0,column=0 if split else 1,columnspan=2 if split else 1,
-                                     sticky='ew' if split else 'e',pady=(8,0) if split else 0)
+        self._project_filebar.grid_configure(columnspan=2 if split else 1)
+        self._nodebar.grid_configure(row=1 if split else 0, column=0 if split else 1,
+                                     columnspan=2 if split else 1, padx=0 if split else (12, 0),
+                                     pady=(7, 0) if split else 0)
 
     def _cancel_view_jobs(self, event):
         if event.widget is self.root:
-            for name in ('_toolbar_layout_job', '_draw_job'):
+            for name in ('_toolbar_layout_job', '_draw_job', '_network_poll'):
                 if job := getattr(self, name):
                     self.root.after_cancel(job)
                     setattr(self, name, None)
@@ -482,7 +561,7 @@ class SystemWorkspace:
     def mark_edit_dirty(self,*_):
         self._edit_dirty=True
         self.inspector_save.configure(state='normal')
-        self.edit_state.set('有未应用修改。按 Ctrl+Enter 可应用。')
+        self.edit_state.set('有未保存的修改，按 Ctrl+Enter 应用。')
 
     def save_inspector(self):
         if not self._edit_dirty or self._commit_edit is None:return True
@@ -525,7 +604,7 @@ class SystemWorkspace:
         left, top, right, bottom = self._canvas_bounds
         z = min((width-38)/max(1, right-left+52), (height-38)/max(1, bottom-top+52), 1.25)
         self.zoom=max(.35,z);self.zoom_text.set(f'{self.zoom:.0%}');self.draw()
-        self._position_view((left-24)*self.zoom, (top-24)*self.zoom)
+        self._position_view(((left+right)*self.zoom-width)/2, ((top+bottom)*self.zoom-height)/2)
 
     def wheel(self,e):
         if e.state & 4:self.set_zoom(self.zoom*(1.12 if e.delta>0 else 1/1.12),(e.x,e.y))
@@ -569,8 +648,9 @@ class SystemWorkspace:
         if not hit:
             self.selected = None
             self.pan_start(e)
-            update_selection(self, previous)
-            self.show_inspector()
+            if previous:
+                update_selection(self, previous)
+                self.show_inspector()
             return
         kind, identity = hit
         if kind == 'delete':
@@ -651,16 +731,127 @@ class SystemWorkspace:
         self.canvas.delete('pending')
         self.status.set('连线已取消。')
 
+    def find_node(self, event=None):
+        if self.calculator is not None or not self.initialized or self._opening_unit is not None:
+            return
+        if not self.save_inspector():
+            return 'break'
+        if self.link:
+            self.cancel_link()
+        if self.selected:
+            previous, self.selected = self.selected, None
+            update_selection(self, previous)
+            self.show_inspector()
+        self.inspector_scroll.yview_moveto(0)
+        self._node_query.focus_set()
+        self._node_query.selection_range(0, 'end')
+        return 'break'
+
+    def _locate_node(self, key):
+        if key not in self.nodes:
+            return 'break'
+        if self.link:
+            self.cancel_link()
+        kind, node, point = self.nodes[key]
+        previous, self.selected = self.selected, (kind, node['id'])
+        update_selection(self, previous)
+        self._position_view((point['x'] + WIDTH / 2) * self.zoom - self.canvas.winfo_width() / 2,
+                            (point['y'] + node_height(node) / 2) * self.zoom - self.canvas.winfo_height() / 2)
+        self.canvas.focus_set()
+        self.show_inspector()
+        self.status.set(f"已定位 {node['id']} · {node['name']}。按 Ctrl+F 继续查找。")
+        return 'break'
+
+    def _build_node_directory(self, label):
+        from tkinter import font
+        from scrollable_results import _scroll_input_form
+        from system_canvas import _fits
+
+        label('按编号、名称或拓扑查找')
+        self._node_filter = tk.StringVar(self.inspector)
+        self._node_query = ttk.Entry(self.inspector, style='System.TEntry', font=('Microsoft YaHei UI', -14),
+                                     textvariable=self._node_filter)
+        self._node_query.pack(fill='x', pady=(0, 6))
+        directory = ttk.Treeview(self.inspector, columns=('node',), show='', selectmode='browse',
+                                 height=1, style='Directory.Treeview')
+        directory.column('node', width=100, stretch=True)
+        directory.pack(fill='x')
+        directory.tag_configure('off', foreground=MUTED)
+        directory.tag_configure('unit', foreground=BLUE)
+        directory.tag_configure('load', foreground=TEAL)
+        hint = tk.Label(self.inspector, bg='white', fg=MUTED, anchor='w', justify='left',
+                        wraplength=max(120, self.inspector_scroll.winfo_width()-32),
+                        font=('Microsoft YaHei UI', -12))
+        hint.pack(fill='x', pady=(6, 12))
+        entries = {}
+        for key, (kind, node, _) in self.nodes.items():
+            spec = node.get('spec', {})
+            text = f"{node['id']}   {node['name']}" + ('' if node['enabled'] else ' · 已停用')
+            search = f"{text} {topology_label(kind, spec)} {spec.get('topology', '')}"
+            entries[key] = (text, kind if node['enabled'] else 'off', search.casefold())
+
+        def fit_names(event=None):
+            face = font.Font(directory, font=ttk.Style(directory).lookup('Directory.Treeview', 'font'))
+            limit = max(80, directory.winfo_width() - 14)
+            for key in directory.get_children():
+                directory.set(key, 'node', _fits(entries[key][0], face, limit)[0])
+
+        def show_hint(event=None):
+            key = directory.identify_row(event.y) if event else ''
+            if key:
+                hint.configure(text=entries[key][0])
+            elif count := len(directory.get_children()):
+                hint.configure(text=f'{count} 个节点 · 单击或按 Enter 定位')
+            else:
+                hint.configure(text='未找到匹配节点' if entries else '请在上方添加节点')
+
+        def filter_nodes(*_):
+            terms = self._node_filter.get().casefold().split()
+            directory.delete(*directory.get_children())
+            for key, (_, tag, search) in entries.items():
+                if all(term in search for term in terms):
+                    directory.insert('', 'end', iid=key, tags=(tag,))
+            keys = directory.get_children()
+            directory.configure(height=max(1, len(keys)))
+            if keys:
+                directory.focus(keys[0])
+                if terms:
+                    directory.selection_set(keys[0])
+            if directory.winfo_ismapped():
+                fit_names()
+            show_hint()
+
+        filter_nodes()
+        self._node_filter.trace_add('write', filter_nodes)
+        self._node_query.bind('<Return>', lambda event: self._locate_node(directory.focus()))
+        directory.bind('<Configure>', fit_names)
+        directory.bind('<Motion>', show_hint)
+        directory.bind('<Leave>', lambda event: show_hint())
+        directory.bind('<Return>', lambda event: self._locate_node(directory.focus()))
+        directory.bind('<ButtonRelease-1>', lambda event: self._locate_node(directory.identify_row(event.y)))
+        directory.bind('<MouseWheel>', _scroll_input_form)
+        ttk.Separator(self.inspector).pack(fill='x', pady=(4, 14))
+        label('画布操作', heading=True)
+        label('双击电源模块进入设计。拖动输出端口到 IN 端口建立供电支路。')
+        label('拖动空白处平移，Ctrl + 滚轮缩放。点击缩放百分比恢复 100%。')
+
     def show_inspector(self):
+        self._node_filter = None
         self._edit_dirty=False;self._commit_edit=None;self._inspector_vars=[]
-        self.inspector_save.configure(state='disabled',text='保存支路修改' if self.selected and self.selected[0]=='edge' else '保存节点修改')
-        self.edit_state.set('当前设置已应用。保存工程后将写入文件。' if self.selected else '请先选择节点或支路')
+        self._sidebar_title.configure(text='节点目录' if not self.selected else
+                                     '支路属性' if self.selected[0] == 'edge' else '节点属性')
+        if self.selected:
+            self._inspector_footer.pack(side='bottom', fill='x', before=self.inspector_scroll)
+        else:
+            self._inspector_footer.pack_forget()
+        self.inspector_save.configure(state='disabled',text='应用支路修改' if self.selected and self.selected[0]=='edge' else '应用节点修改')
+        self.edit_state.set('已应用到工程，按 Ctrl+S 写入文件。')
         for w in self.inspector.winfo_children():
             w.destroy()
         def label(text, *, heading=False):
             tk.Label(self.inspector, text=text, bg='white', fg=INK if heading else MUTED,
                      wraplength=max(120, self.inspector_scroll.winfo_width()-32), justify='left',
-                     anchor='w', font=('Microsoft YaHei UI', -15 if heading else -13, 'bold' if heading else 'normal')).pack(
+                     anchor='w', font=('Microsoft YaHei UI', -13, 'bold' if heading else 'normal')).pack(
                          fill='x', pady=(0, 10))
 
         def make_form():
@@ -693,9 +884,7 @@ class SystemWorkspace:
 
         self.inspector_scroll.yview_moveto(0)
         if not self.selected:
-            label('选择节点或支路', heading=True)
-            label('拖动卡片调整位置，从输出端口拖到输入端口建立供电关系。')
-            label('双击电源模块进入设计。')
+            self._build_node_directory(label)
         if self.selected:
             kind, identity = self.selected
             if kind == 'edge':
@@ -727,11 +916,15 @@ class SystemWorkspace:
                         self.project['layout'].setdefault('diodes',{}).pop(identity,None)
                         self.changed('二极管已恢复自动布置。');self.render()
                     ttk.Button(self.inspector,text='重置二极管位置',command=reset_diode).pack(fill='x',pady=6)
-                ttk.Button(self.inspector, text='断开连接', command=lambda: self.disconnect(identity)).pack(fill='x')
+                ttk.Button(self.inspector, text='断开连接', style='Remove.System.TButton',
+                           command=lambda: self.disconnect(identity)).pack(fill='x')
             else:
                 item = next((n for n in self.project[model.COLLECTIONS[kind]] if n['id'] == identity), None)
                 if item:
-                    label(identity + ' · 节点配置', heading=True)
+                    label(identity + ' · ' + topology_label(kind, item.get('spec', {})), heading=True)
+                    if kind == 'unit':
+                        ttk.Button(self.inspector, text='进入电源设计 →', style='SystemPrimary.TButton',
+                                   command=lambda: self.schedule_open_unit(identity)).pack(fill='x', pady=(0, 12))
                     fields = [('name', '名称', '')]
                     if kind == 'bus':
                         fields += [('min', '最小电压', 'V'), ('max', '最大电压', 'V'), ('capacity', '输入容量', 'W')]
@@ -748,7 +941,7 @@ class SystemWorkspace:
                     if kind == 'load':
                         label('输入上下限为 0 时，表示该项不限。')
                     enabled=tk.BooleanVar(value=item['enabled'])
-                    ttk.Checkbutton(self.inspector,text='启用节点（取消可模拟掉电）',variable=enabled).pack(anchor='w',pady=8)
+                    ttk.Checkbutton(self.inspector,text='启用节点（关闭可模拟掉电）',variable=enabled).pack(anchor='w',pady=8)
                     def apply():
                         try:
                             candidate = copy.deepcopy(self.project)
@@ -789,14 +982,16 @@ class SystemWorkspace:
                         for edge in model.incoming(self.project,identity):
                             text=f"{edge['source']['id']} · "+(f"Vf {edge['vf']:g} V" if edge['mode']=='diode' else '直连')+(' · 已停用' if not edge['enabled'] else '')
                             def edit_branch(eid=edge['id']):
-                                self.selected=('edge',eid)
-                                self.render()
+                                if self.save_inspector():
+                                    previous = self.selected
+                                    self.selected=('edge',eid)
+                                    update_selection(self, previous)
+                                    self.show_inspector()
                             ttk.Button(self.inspector,text=text+' · 编辑',command=edit_branch).pack(fill='x',pady=4)
                     if kind == 'unit':
                         ttk.Button(self.inspector, text='沿用上游电压', command=lambda: self.sync(identity)).pack(fill='x', pady=6)
-                        ttk.Button(self.inspector, text='进入电源设计 →', style='SystemPrimary.TButton',
-                                   command=lambda: self.schedule_open_unit(identity)).pack(fill='x', pady=6)
-                    ttk.Button(self.inspector, text='删除节点', command=self.delete_selected).pack(fill='x', pady=6)
+                    ttk.Button(self.inspector, text='删除节点', style='Remove.System.TButton',
+                               command=self.delete_selected).pack(fill='x', pady=6)
         for widget in self.inspector.winfo_children():
             if isinstance(widget,ttk.Button) and not widget.cget('style'):widget.configure(style='System.TButton')
             elif isinstance(widget,ttk.Combobox):widget.configure(style='System.TCombobox',font=('Microsoft YaHei UI',-14))
@@ -804,7 +999,9 @@ class SystemWorkspace:
             elif isinstance(widget,ttk.Checkbutton):widget.configure(style='System.TCheckbutton')
         for variable in self._inspector_vars:variable.trace_add('write',self.mark_edit_dirty)
         from ui_preferences import apply_studio_fonts,font_size
-        apply_studio_fonts(self.inspector, font_size())
+        size = font_size()
+        apply_studio_fonts(self.inspector, size)
+        self._style_tree_controls(size)
 
     @staticmethod
     def _check_status(check):
@@ -813,8 +1010,9 @@ class SystemWorkspace:
         capacity = sum(not row['ok'] for row in check['capacity'])
         interfaces = sum(not row['ok'] or bool(row['unavailable']) for row in check['interfaces'])
         if capacity or interfaces:
-            return f'待复核 · 功率预算 {capacity} 项 · 电压与失电 {interfaces} 项'
-        return '已算稳态预算与电源接口满足当前配置'
+            findings = (('功率预算', capacity), ('电压与失电', interfaces))
+            return '待复核 · ' + ' · '.join(f'{name} {count} 项' for name, count in findings if count)
+        return '通过 · 当前稳态功率预算与电压接口均满足要求'
 
     def show_checks(self):
         if self._network_review_window is not None and self._network_review_window.winfo_exists():
@@ -851,6 +1049,8 @@ class SystemWorkspace:
                   style='System.TLabel', padding=(16, 8)).pack(fill='x')
 
     def choose_source(self, identity, source):
+        if not self.save_inspector():
+            return
         self.link = source
         self.finish_link(identity)
 
@@ -861,6 +1061,8 @@ class SystemWorkspace:
         self.render()
 
     def sync(self, identity):
+        if not self.save_inspector():
+            return
         try:
             lo, hi = model.sync_input(self.project, identity)
             self.changed(f'输入范围已更新为 {lo:g}–{hi:g} V。')
@@ -875,7 +1077,7 @@ class SystemWorkspace:
         self.add_node('unit')
 
     def add_ldo(self):
-        if len(self.project['units'])>=24:return
+        if len(self.project['units'])>=24 or not self.save_inspector():return
         from ldo import DEFAULTS
         identity=model.next_id(self.project,'LDO')
         self.project['units'].append(dict(id=identity,name='新增 LDO 线性稳压器',spec=copy.deepcopy(DEFAULTS),enabled=True))
@@ -886,7 +1088,7 @@ class SystemWorkspace:
 
     def add_node(self,kind):
         collection=model.COLLECTIONS[kind]
-        if len(self.project[collection]) >= (24 if kind in ('bus','unit') else 48):
+        if len(self.project[collection]) >= (24 if kind in ('bus','unit') else 48) or not self.save_inspector():
             return
         identity = model.next_id(self.project, {'bus':'BUS','unit':'PSU','junction':'OR','load':'LOAD'}[kind])
         item=dict(id=identity,name={'bus':'新增输入源','unit':'新增电源','junction':'二极管竞争供电母线','load':'自定义负载'}[kind],enabled=True)
@@ -938,9 +1140,10 @@ class SystemWorkspace:
         self.project = model.normalize_project(model.fresh_project())
         self.title.set(self.project['title'])
         self.path, self.selected, self.removal = None, None, None
+        self._project_baseline = copy.deepcopy(self.project)
         self.changed('已创建新系统工程。上次编辑保留在手动保存的 JSON 中。')
         self.render()
-        self._project_baseline = copy.deepcopy(self.project)
+        self.root.after_idle(self.fit_canvas)
 
     def load_example(self):
         self._load_architecture_example('SYSTEM_AUX_ORING.json')
@@ -993,6 +1196,7 @@ class SystemWorkspace:
             self.render()
             self._project_baseline = copy.deepcopy(self.project)
             self._save_state.set('已打开工程文件' if self.path else '已导入配置 · 待保存工程')
+            self.root.after_idle(self.fit_canvas)
         except Exception as error:
             messagebox.showerror('打开工程', str(error), parent=self.root)
 
@@ -1125,7 +1329,8 @@ class SystemWorkspace:
         self._calculate_button.grid(row=0, column=2, padx=(0, 8), sticky='ew')
         menu = tk.Menu(self._unit_report_button, tearoff=False)
         if hasattr(app, '_export_report_ui'):
-            menu.add_command(label='设计报告 · Word / Excel / HTML / Markdown', command=app._export_report_ui)
+            from report_demo_ui import populate_unit_report_menu
+            populate_unit_report_menu(menu, app)
         else:
             for kind in ('docx', 'xlsx', 'json'):
                 menu.add_command(label=kind.upper(), command=lambda fmt=kind: app.report(fmt))
@@ -1141,7 +1346,7 @@ class SystemWorkspace:
 
     def _show_architecture_header(self):
         self._back_button.pack_forget()
-        self._context_title.set('系统架构')
+        self._context_title.set('电源树  /  系统架构')
         self._calculate_button.grid_remove()
         self._unit_report_button.grid_remove()
         menu = self._unit_report_button.cget('menu')
@@ -1351,6 +1556,9 @@ class SystemWorkspace:
             self.report_stop.set()
             self.status.set('正在取消报告，当前单元完成后停止。')
             return
+        if not self.save_inspector():
+            return
+        self.rename_project()
         if not list(model.all_nodes(self.project)):
             self.status.set('请先增加至少一个节点。')
             return
@@ -1358,10 +1566,23 @@ class SystemWorkspace:
         if not path:
             return
         from system_report_worker import export_system_report
+        from report_demo_ui import begin_demo
         ctx = multiprocessing.get_context('spawn')
         self.report_events, self.report_stop = ctx.Queue(), ctx.Event()
-        self.report_process = ctx.Process(target=export_system_report, args=(copy.deepcopy(self.project), path, self.report_events, self.report_stop), daemon=True)
-        self.report_process.start()
+        self.report_demo = begin_demo(self.root, 'system', self.project['title'] + ' · 系统报告', cancel=self.report_stop.set)
+        if self.report_demo:
+            self.report_demo.post('calculation', '正在检查电源树、功率预算和各单元输入。')
+        self.report_process = ctx.Process(target=export_system_report, args=(copy.deepcopy(self.project), path,
+            self.report_events, self.report_stop, self.report_demo is not None), daemon=True)
+        try:
+            self.report_process.start()
+        except Exception as error:
+            self.status.set('系统报告启动失败 · ' + str(error))
+            if self.report_demo:
+                self.report_demo.finish('failed', self.status.get())
+            self.report_process = None
+            self.report_events.close()
+            return
         self.report_button.configure(text='取消报告')
         self.status.set('正在生成系统报告。可继续查看架构。')
         self.root.after(150, self.poll_report)
@@ -1373,14 +1594,23 @@ class SystemWorkspace:
                 kind, payload = self.report_events.get_nowait()
                 if kind == 'progress':
                     self.status.set('报告生成：' + payload)
+                elif kind == 'demo' and self.report_demo:
+                    self.report_demo.post(**payload)
                 elif kind == 'done':
                     finished = True
                     successful, total = payload['successful'], payload['total']
                     status = '已导出系统报告' if successful == total else '已导出部分系统报告'
                     self.status.set(f"{status}。{successful}/{total} 个单元的报告完整。\n{payload['path']}")
+                    if self.report_demo:
+                        state = 'complete' if successful == total else 'partial'
+                        self.report_demo.post('calculation', f'{successful} / {total} 个单元的报告完整。', state=state)
+                        self.report_demo.post('report', '系统报告包已保存。', state='complete')
+                        self.report_demo.finish(state, status+'。', payload['path'])
                 elif kind in ('error', 'cancelled'):
                     finished = True
                     self.status.set('报告：' + str(payload))
+                    if self.report_demo:
+                        self.report_demo.finish('failed' if kind == 'error' else 'cancelled', str(payload))
         except queue.Empty:
             pass
         if not finished and self.report_process.is_alive():
@@ -1388,5 +1618,7 @@ class SystemWorkspace:
         else:
             if not finished:
                 self.status.set('报告进程已结束，请检查输出或重试。')
+                if self.report_demo:
+                    self.report_demo.finish('failed', self.status.get())
             self.report_button.configure(text='导出系统报告')
             self.report_process.join(timeout=.1)

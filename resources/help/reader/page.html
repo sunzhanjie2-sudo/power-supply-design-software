@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>@@TITLE@@ · 开关电源设计工作台</title>
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="reader.css">
+  <link rel="stylesheet" href="lessons.css">
+  <script defer src="reader.js"></script>
+  @@LESSON_SCRIPTS@@
+</head>
+<body data-book="@@NAME@@">
+  <a class="skip" href="#reading-start">跳到正文</a>
+  <header class="bar">
+    <a class="home" href="index.html"><span class="book-icon" aria-hidden="true">▤</span> 开关电源设计 <span class="divider">/</span> 帮助中心</a>
+    <div class="actions"><button id="menu" aria-controls="sidebar" aria-expanded="false">目录</button><button id="smaller" aria-label="缩小正文字号">A−</button><button id="larger" aria-label="放大正文字号">A＋</button><button id="print">打印</button></div>
+  </header>
+  <div class="layout">
+    <aside id="sidebar" aria-label="阅读导航">
+      <a class="back" href="index.html">← 全部手册</a>
+      <h2 class="side-title">@@NAV_TITLE@@</h2>
+      <label class="search-box"><span aria-hidden="true">⌕</span><input id="query" type="search" autocomplete="off" placeholder="搜索本书正文" aria-label="搜索本书正文"><kbd>/</kbd></label>
+      <div id="results" hidden><p id="count" role="status"></p><div id="matches"></div></div>
+      <nav id="outline" aria-label="目录">@@SIDEBAR@@</nav>
+    </aside>
+    <main>@@BODY@@<footer><a href="#reading-start">返回开头 ↑</a><a href="index.html">全部手册</a></footer></main>
+  </div>
+  <dialog id="viewer" aria-label="插图原图"><div class="viewer-tools"><span id="image-label"></span><button id="close-viewer" autofocus>关闭 ×</button></div><div class="image-scroll"><img id="original" alt=""></div></dialog>
+</body>
+</html>

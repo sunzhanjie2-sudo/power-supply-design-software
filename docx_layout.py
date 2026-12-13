@@ -171,12 +171,12 @@ def finalize_book_report(doc, *, nested_chapters_under=None):
 
 
 def status_color(text):
-    if text in ('满足', '通过', '模型内满足'):
+    if text in ('满足', '通过', '模型内满足', '未超配置', '未超容量', '电压覆盖', '已完成', '完成'):
         return '29633B'
-    if text in ('需复核', '需整改', '超限', '超出限值', '不满足', '失败',
+    if text in ('需整改', '超限', '超出限值', '不满足', '失败', '容量不足', '计算或报告失败', '压差不足', '热设计需核对',
                 '超过器件额定电压', '超过配置降额限值'):
         return 'A12D24'
-    if text.startswith('待') or text == '未计算':
+    if text.startswith('待') or text in ('未计算','未完成','需复核','需核对','资料待补充','部分工况未完成','证据已失效','未运行'):
         return '8C5D16'
     return None
 
@@ -272,7 +272,7 @@ def table_gap(doc):
 
 
 def table(doc, headers, rows, widths=None, math_columns=(), *, column_groups=()):
-    """Real data tables only: fixed widths, repeated header, no split rows."""
+    """Keep the header with its first record and fit columns to the active section."""
     from design_theme import is_pcs
     pcs = is_pcs()
     t = doc.add_table(rows=1, cols=len(headers))
@@ -281,6 +281,9 @@ def table(doc, headers, rows, widths=None, math_columns=(), *, column_groups=())
     section=doc.sections[-1]
     available=(section.page_width-section.left_margin-section.right_margin)/914400
     widths = widths or [available/len(headers)]*len(headers)
+    if sum(widths) > available:
+        factor = available / sum(widths)
+        widths = [w * factor for w in widths]
     for col,w in zip(t.columns,widths):
         col.width = Inches(w)
     pr = t._tbl.tblPr
@@ -303,8 +306,9 @@ def table(doc, headers, rows, widths=None, math_columns=(), *, column_groups=())
     for i,vals in enumerate(all_rows):
         row = t.rows[0] if i==0 else t.add_row()
         rpr = row._tr.get_or_add_trPr()
-        rpr.append(OxmlElement('w:cantSplit'))
         is_header = i < header_rows
+        if is_header or all(len(str(value)) < max(80, 180*w) for value,w in zip(vals,widths)):
+            rpr.append(OxmlElement('w:cantSplit'))
         if is_header:
             rpr.append(OxmlElement('w:tblHeader'))
         for j,(cell,val,w) in enumerate(zip(row.cells,vals,widths)):
@@ -313,7 +317,7 @@ def table(doc, headers, rows, widths=None, math_columns=(), *, column_groups=())
             cp = cell._tc.get_or_add_tcPr()
             sh = OxmlElement('w:shd')
             sh.set(qn('w:fill'), ('0D1726' if pcs else TABLE_HEADER) if is_header
-                   else ('F3F6FA' if pcs and i%2 else 'FFFFFF'))
+                   else (('F3F6FA' if pcs else 'F5F8FC') if (i-header_rows)%2 else 'FFFFFF'))
             cp.append(sh)
             margins = OxmlElement('w:tcMar')
             vertical = 40 if getattr(doc,'_compact_design_tables',False) else 65
@@ -343,7 +347,10 @@ def table(doc, headers, rows, widths=None, math_columns=(), *, column_groups=())
                     props.append(size)
                 p._p.append(math)
             elif not (groups and i == 0 and val == ''):
-                color = status_color(str(val)) if not is_header and headers[j] in ('结论','判定') else None
+                color = status_color(str(val)) if not is_header and headers[j] in (
+                    '结论','判定','状态','初查','核对结果','检查','电压检查','温升检查','压差','满载稳态') else None
+                if color:
+                    sh.set(qn('w:fill'), {'29633B':'E6F5EE','A12D24':'FEECEB','8C5D16':'FFF3D8'}[color])
                 _font(p.add_run(str(val)),10,is_header or bool(color),'FFFFFF' if is_header and pcs
                       else INK if is_header else color or '000000',heading=is_header)
     start = 0
@@ -366,7 +373,13 @@ def figure(doc, blob, caption, width=7.1):
     p.paragraph_format.keep_with_next = True
     p.paragraph_format.space_after = Pt(3)
     run=p.add_run()
-    run.add_picture(BytesIO(blob),width=Inches(width))
+    section = doc.sections[-1]
+    available = section.page_width - section.left_margin - section.right_margin
+    max_height = section.page_height - section.top_margin - section.bottom_margin - Inches(.75)
+    drawing = run.add_picture(BytesIO(blob),width=min(Inches(width),available))
+    if drawing.height > max_height > 0:
+        drawing.width = round(drawing.width * max_height/drawing.height)
+        drawing.height = max_height
     alt = run._r.xpath('.//wp:docPr')
     if alt:
         alt[0].set('descr',caption)

@@ -67,11 +67,14 @@ def validate_winding_config(raw=None):
         raw = {}
     if not isinstance(raw,dict):
         raise ValueError('winding_config 必须是参数字典')
-    unknown=set(raw)-set(DEFAULT_WINDING_CONFIG)-{'model_3d','preview_core_reference'}
+    unknown=set(raw)-set(DEFAULT_WINDING_CONFIG)-{'model_3d','preview_core_reference','llc_winding'}
     if unknown:
         raise ValueError('未知绕制参数：'+', '.join(sorted(unknown)))
     cfg=copy.deepcopy(DEFAULT_WINDING_CONFIG)
     cfg.update(copy.deepcopy(raw))
+    if 'llc_winding' in cfg:
+        from llc_winding import validate_structure
+        cfg['llc_winding']=validate_structure(cfg['llc_winding'])
     if 'model_3d' in cfg:
         from transformer_geometry_contract import validate_profile
         validate_profile(cfg['model_3d'])
@@ -81,7 +84,7 @@ def validate_winding_config(raw=None):
             raise ValueError('3D 外形参考型号必须为非空文字')
     from winding_positions import validate as validate_positions
     cfg['turn_positions']=validate_positions(cfg['turn_positions'])
-    for key in set(cfg)-{'order','overrides','layer_plan','model_3d','turn_positions','preview_core_reference'}:
+    for key in set(cfg)-{'order','overrides','layer_plan','model_3d','turn_positions','preview_core_reference','llc_winding'}:
         value=cfg[key]
         if isinstance(value,bool) or not isinstance(value,(int,float)) or not math.isfinite(value) or value<0:
             raise ValueError(key+' 必须为有限非负长度（SI：m）')
@@ -93,7 +96,7 @@ def validate_winding_config(raw=None):
     if not isinstance(cfg['layer_plan'],list) or len(cfg['layer_plan'])>MAX_MANUAL_LAYERS:
         raise ValueError(f'手动逐层排布必须是列表，最多 {MAX_MANUAL_LAYERS} 层')
     for index,entry in enumerate(cfg['layer_plan'],1):
-        if (not isinstance(entry,dict) or set(entry)-{'winding_id','turns','winding_style','section_id'} or
+        if (not isinstance(entry,dict) or set(entry)-{'winding_id','turns','winding_style','section_id','zone'} or
             not {'winding_id','turns'}<=set(entry)):
             raise ValueError(f'第 {index} 层必须指定 winding_id、turns，可选 winding_style')
         if not isinstance(entry['winding_id'],str) or not entry['winding_id'].strip():
@@ -101,6 +104,9 @@ def validate_winding_config(raw=None):
         entry['turns']=_finite_number(entry['turns'],f'第 {index} 层匝数',minimum=1,maximum=10000000,integer=True)
         if entry.get('winding_style','sparse') not in ('sparse','dense_left','dense_right'):
             raise ValueError(f'第 {index} 层绕法无效')
+        if 'zone' in entry and (entry['zone'] not in ('left','right') or
+                cfg.get('llc_winding',{}).get('style') not in ('split','partial')):
+            raise ValueError(f'第 {index} 层的槽位与骨架配置不符')
     identify_layers(cfg['layer_plan'])
     if not isinstance(cfg['overrides'],dict):
         raise ValueError('逐绕组设置必须为参数字典')
@@ -256,36 +262,60 @@ def assess_winding_window(windings, config=None):
     # Electrical turns/strands and area above are counted once per winding,
     # independent of how often that winding reappears in the physical stack.
     rows_by_id={r['id']:r for r in base['windings']}
-    if cfg['layer_plan']:
+    plan=cfg['layer_plan']
+    zones={}
+    if spec:=cfg.get('llc_winding'):
+        from llc_winding import blocks, compartments, layer_capacity, make_plan
+        zones=compartments(cfg)
+        if not plan:
+            plan=make_plan(spec,rows_by_id,cfg,zones)
+        if zones:
+            expected={(key,zone):n for key,n,zone in blocks(spec,rows_by_id)}
+            actual={}
+            for entry in plan:
+                pair=(entry['winding_id'],entry.get('zone'))
+                actual[pair]=actual.get(pair,0)+entry['turns']
+            if expected != actual:
+                raise ValueError('左右槽的绕组与分段匝数须与集成绕法一致，请重新生成绕法或核对逐层排布')
+            base['compartments']=zones
+        base['interleaved']=True
+    if plan:
         totals={key:0 for key in rows_by_id}
-        for index,entry in enumerate(cfg['layer_plan'],1):
+        for index,entry in enumerate(plan,1):
             key=entry['winding_id']
             if key not in rows_by_id:
                 raise ValueError(f'第 {index} 层引用不存在的绕组 {key}；请按当前输出重新排层')
             row=rows_by_id[key]
-            if entry['turns']>row['turns_per_layer']:
-                raise ValueError(f"第 {index} 层 {key} 的 {entry['turns']} 匝超过每层允许 {row['turns_per_layer']} 匝（窗口容量 {row['capacity']}）")
+            cap=layer_capacity(row,cfg,zones[entry['zone']]) if zones else row['turns_per_layer']
+            if entry['turns']>cap:
+                raise ValueError(f"第 {index} 层 {key} 的 {entry['turns']} 匝超过每层允许 {cap} 匝（窗口容量 {cap}）")
             totals[key]+=entry['turns']
         for key,row in rows_by_id.items():
             if totals[key]!=row['turns']:
                 raise ValueError(f"手动排层 {key} 合计 {totals[key]} 匝，应为 {int(row['turns'])} 匝；请补齐或调整各层匝数")
         cursor=cfg['margin_y']
-        previous=None
+        stacks={}
         physical=[]
-        for index,entry in enumerate(cfg['layer_plan'],1):
+        for index,entry in enumerate(plan,1):
             key=entry['winding_id']; row=rows_by_id[key]
+            zone=entry.get('zone')
+            cursor,previous=stacks.get(zone,(cfg['margin_y'],None))
             kind='none' if previous is None else ('layer' if previous==key else 'interwinding')
             tape=0. if previous is None else cfg['layer_insulation'] if previous==key else cfg['interwinding_insulation']
             cursor+=tape
             layer=_physical_layer(row,index,entry['turns'],cursor,tape,kind,
-                entry.get('winding_style',row['winding_style']),cfg)
+                entry.get('winding_style',row['winding_style']),cfg,zones.get(zone))
+            if zone:
+                layer.update(zone=zone,axial_bounds=zones[zone])
             layer['section_id']=entry['section_id']
-            physical.append(layer);cursor=layer['top'];previous=key
+            physical.append(layer)
+            stacks[zone]=(layer['top'],key)
+        cursor=max(top for top,_ in stacks.values())
         for key,row in rows_by_id.items():
             entries=[layer for layer in physical if layer['winding_id']==key]
             _assign_layer_metadata(row,entries)
             row['layers']=len(entries)
-            row['y']=entries[0]['y']; row['top']=entries[-1]['top']
+            row['y']=min(e['y'] for e in entries); row['top']=max(e['top'] for e in entries)
             row['stack_span']=row['top']-row['y']
             row['buildup']=sum(e['height']+(e['insulation_before'] if e['insulation_kind']=='layer' else 0.) for e in entries)
             row['x']=min(e['x'] for e in entries)
@@ -332,10 +362,11 @@ def assess_winding_window(windings, config=None):
     return base
 
 
-def _physical_layer(row,index,turns,y,tape,kind,style,cfg):
-    wu=cfg['window_width']-2*cfg['margin_x']
+def _physical_layer(row,index,turns,y,tape,kind,style,cfg,bounds=None):
+    left,right=bounds or (cfg['margin_x'],cfg['window_width']-cfg['margin_x'])
+    wu=right-left
     occupied=turns*row['turn_width']+(turns-1)*cfg['wire_gap']
-    x=cfg['margin_x']
+    x=left
     if row['horizontal_fit']:
         if style=='dense_right':
             x+=wu-occupied
@@ -368,8 +399,8 @@ def build_automatic_layer_plan(windings,config=None):
         raise ValueError(f'自动方案超过 {MAX_MANUAL_LAYERS} 层，不能转为手动逐层编辑；请先修正窗口和线材')
     if any(not row['horizontal_fit'] for row in assessment['windings']):
         raise ValueError('完整匝束超出窗口宽度，不能生成有效逐层排布')
-    return [dict(section_id=e['section_id'],winding_id=e['winding_id'],turns=e['turns'],winding_style=e['winding_style'])
-            for e in assessment['physical_layers']]
+    from winding_positions import plan_entry
+    return [plan_entry(e) for e in assessment['physical_layers']]
 
 
 def iter_bundle_records(row, config):
@@ -379,7 +410,8 @@ def iter_bundle_records(row, config):
     turns, not individual microscopic strands, are iterated.
     """
     count=int(row['turns']); q=max(1,row['turns_per_layer'])
-    gap=config['wire_gap']; wu=config['window_width']-2*config['margin_x']
+    gap=config['wire_gap']
+    bounds=(config['margin_x'],config['window_width']-config['margin_x'])
     layout=row.get('layer_layout')
     entries=layout if layout is not None else (
         dict(turns=min(q,count-layer*q),y=row['y']+layer*(row['bundle_height']+config['layer_insulation']),
@@ -388,7 +420,9 @@ def iter_bundle_records(row, config):
         sid=entry.get('section_id',row['id']+'_'+section_suffix(index))
         n=entry['turns']
         occupied=n*row['turn_width']+(n-1)*gap
-        start=config['margin_x']; pitch=row['turn_width']+gap
+        left_bound,right_bound=entry.get('axial_bounds',bounds)
+        wu=right_bound-left_bound
+        start=left_bound; pitch=row['turn_width']+gap
         if row['horizontal_fit']:
             if entry['winding_style']=='dense_right':
                 start+=wu-occupied
@@ -439,6 +473,11 @@ def draw_winding_cross_section(ax, assessment, max_circles=12000):
     ax.add_patch(Rectangle((0,0),width,height,facecolor='#f1f3f5',edgecolor='#334155',lw=1.1))
     ax.add_patch(Rectangle((mx,my),width-2*mx,height-2*my,facecolor='white',edgecolor='#66758a',ls='--',lw=.8))
     handles=[]
+    zones=assessment.get('compartments')
+    if zones:
+        a,b=zones['left'][1]*1e3,zones['right'][0]*1e3
+        ax.add_patch(Rectangle((a,0),b-a,height,facecolor='#d8c29a',edgecolor='#896c43',lw=.8))
+        handles.append(Patch(facecolor='#d8c29a',label=f'轴向隔板 {b-a:.3g} mm'))
     detail=(assessment['bundle_count']<=max_circles and
             assessment['total_layer_count']<=MAX_DETAILED_LAYERS)
     x_extent=width
@@ -479,13 +518,16 @@ def draw_winding_cross_section(ax, assessment, max_circles=12000):
         tape=layer['insulation_before']*1e3
         if tape:
             tape_color='#d8bf89' if layer['insulation_kind']=='layer' else '#b6a27a'
+            tx,tx_end=(v*1e3 for v in layer['axial_bounds']) if 'axial_bounds' in layer else (mx,width-mx)
             if bulk:
-                tapes.append(Rectangle((mx,y-tape),width-2*mx,tape));tape_colors.append(tape_color)
+                tapes.append(Rectangle((tx,y-tape),tx_end-tx,tape));tape_colors.append(tape_color)
             else:
-                ax.add_patch(Rectangle((mx,y-tape),width-2*mx,tape,
+                ax.add_patch(Rectangle((tx,y-tape),tx_end-tx,tape,
                     facecolor=tape_color,edgecolor='none',alpha=.6))
         if physical is not None and len(physical)<=24:
-            ax.text(width+wall+.06,y+h/2,f"L{layer['layer_index']} · {row['id']}",fontsize=7,color=color,va='center')
+            on_left=layer.get('zone')=='left'
+            ax.text(-wall-.06 if on_left else width+wall+.06,y+h/2,f"L{layer['layer_index']} · {row['id']}",
+                    fontsize=7,color=color,va='center',ha='right' if on_left else 'left',clip_on=False)
         if not layer['horizontal_fit'] or not layer['vertical_fit']:
             if bulk:
                 overflows.append(Rectangle((x,y),w,h))

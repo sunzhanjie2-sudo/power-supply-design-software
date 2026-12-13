@@ -43,6 +43,25 @@ META = {'resolved_controller':{'VG':10.}}
 
 
 class QrStressBenchValleyCheck(unittest.TestCase):
+    def test_auxiliary_terminal_and_snubber_follow_actual_diode(self):
+        from tools.qualify_qr_startup import menu_spec, PUBLIC_QR
+        from design_engine.service import prepare_endpoint_bundle
+        from qr_stress_bench import _fixture
+        from qr_spice_export import project_files
+        from spice_boundary import endpoint_cases
+        p = menu_spec(PUBLIC_QR)
+        p['parasitic_config']['rails']['OUT2'] = dict(snub_r=22.,snub_c=100e-12,cw=10e-12)
+        bundle = prepare_endpoint_bundle(p,include_loop=False,include_cross_regulation=False,include_efficiency=False)
+        files = project_files(p,bundle=bundle)
+        self.assertIn(b'XD_O2 rect2 vcc_rect ',files['power_stage.inc'])
+        self.assertIn(b'C_PAR_S2 rect2 0 ',files['parasitics.inc'])
+        self.assertIn(b'C_PAR_D2 par_D2 vcc_rect ',files['parasitics.inc'])
+        self.assertIn(b'.include parasitics.inc',files['Flyback.asc'])
+        deck,_,probes,_ = _fixture(files,endpoint_cases(p,bundle['cases'])[0])
+        self.assertEqual(probes['D_O2']['positive'],'vcc_rect')
+        self.assertIn(b'v(vcc_rect)',deck['analysis.inc'].lower())
+        self.assertIn(b'v(cap2)',deck['analysis.inc'].lower())
+
     def test_requested_valley_can_move_earlier_or_later_than_schedule(self):
         raw = FreeRing()
         first = _find_valley(raw,_case(),_setup(raw),META)

@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 
 from calculation_scheduler import CalculationCancelled
 from transformer_geometry import read_geometry_package, strict_json
@@ -347,7 +347,14 @@ def run_field_solver(package_path, *, tool_root='', project_file, output_directo
                            POWER_DESIGN_FIELD_WORKDIR=str(runtime), MPLBACKEND='Agg')
         command += ['run', '--project', str(config), '--events', str(events)]
         events.touch()
-        with console.open('wb') as log, events.open('rb') as stream:
+        from solver_presentation import current_presentation, FieldViewer
+        presentation = current_presentation()
+        with ExitStack() as stack, console.open('wb') as log, events.open('rb') as stream:
+            viewer = None
+            if presentation:
+                viewer = FieldViewer(presentation, project['solver']['elmer_home'], runtime, progress)
+                stack.callback(viewer.close)
+                environment['GFORTRAN_UNBUFFERED_ALL'] = 'y'
             with _field_process(command, job, environment, log) as poll:
                 while True:
                     if cancelled and cancelled():
@@ -362,10 +369,17 @@ def run_field_solver(package_path, *, tool_root='', project_file, output_directo
                             event = json.loads(raw[8:])
                             if progress:
                                 progress(event['message'])
+                            if viewer and presentation.enabled:
+                                viewer.event(event, job)
                             if event['stage'] == 'complete':
                                 complete = Path(event['output']).resolve()
                     if code is not None:
                         break
+                    if viewer:
+                        if presentation.enabled:
+                            viewer.poll()
+                        elif viewer.process:
+                            viewer.close()
                     time.sleep(.25)
             if code or complete is None or complete.parent != job:
                 detail = _diagnostic(events) or _diagnostic(console)

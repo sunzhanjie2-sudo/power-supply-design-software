@@ -210,42 +210,59 @@ def partial_transient_time(path):
 
 def _run(executable,folder,timeout,cancelled,*,progress=None,simulation_end=None):
     from calculation_scheduler import CalculationCancelled
+    from contextlib import nullcontext
+    from solver_presentation import current_presentation, prepare_spice_view, SpiceGuiCompletion, stop_owned
     if cancelled():
         raise CalculationCancelled()
     folder=Path(folder).resolve()
     kwargs=dict(cwd=str(folder),stdout=subprocess.DEVNULL,stderr=subprocess.STDOUT)
-    if os.name=='nt':
+    viewer = current_presentation() if os.name == 'nt' else None
+    completion = None
+    if viewer:
+        completion = SpiceGuiCompletion(folder, prepare_spice_view(folder))
+    elif os.name=='nt':
         startup=subprocess.STARTUPINFO();startup.dwFlags=subprocess.STARTF_USESHOWWINDOW;startup.wShowWindow=0
         kwargs.update(startupinfo=startup,creationflags=subprocess.CREATE_NO_WINDOW|subprocess.BELOW_NORMAL_PRIORITY_CLASS)
-    process=subprocess.Popen([executable,'-b',str(folder/'Flyback.cir')],**kwargs)
+    process=subprocess.Popen([executable,'-Run' if viewer else '-b',str(folder/'Flyback.cir')],**kwargs)
     start=time.monotonic()
-    next_update=start
     try:
-        while process.poll() is None:
-            if cancelled():raise CalculationCancelled()
-            now=time.monotonic()
-            if progress and now>=next_update:
-                elapsed=now-start;next_update=now+1.
-                reached=partial_transient_time(folder/'Flyback.raw')
-                message=f'本阶段 {elapsed:.0f} s / 超时上限 {timeout:g} s'
-                if reached is not None:
-                    message+=f' · 已推进 {reached*1000:.3g} ms'
-                    if simulation_end and reached>0 and elapsed>5:
-                        remaining=max(0.,elapsed*(simulation_end/reached-1))
-                        message+=f' / {simulation_end*1000:g} ms，按当前速度尚需约 {remaining:.0f} s'
-                progress(message)
-            if time.monotonic()-start>timeout:
-                reached=partial_transient_time(folder/'Flyback.raw')
-                detail=f'；瞬态约推进至 {reached*1000:.4g} ms' if reached is not None else ''
-                raise TimeoutError(f'LTspice 超过 {timeout:g} s{detail}；本工况未完成')
-            time.sleep(.1)
-        if process.returncode:raise RuntimeError(f'LTspice 返回退出码 {process.returncode}')
+        with viewer.showing(process, 'LTspice · 电路波形') if viewer else nullcontext():
+            return _wait_spice(process, folder, timeout, cancelled, progress, simulation_end, completion, start)
     finally:
-        if process.poll() is None:
-            process.terminate()
-            try:process.wait(timeout=5)
-            except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
-    return time.monotonic()-start
+        stop_owned(process)
+
+
+def _wait_spice(process, folder, timeout, cancelled, progress, simulation_end, completion, start):
+    from calculation_scheduler import CalculationCancelled
+    next_update = start
+    while True:
+        if cancelled():
+            raise CalculationCancelled()
+        if completion and completion.complete():
+            return time.monotonic()-start
+        if process.poll() is not None:
+            if process.returncode:
+                raise RuntimeError(f'LTspice 返回退出码 {process.returncode}')
+            if completion:
+                raise RuntimeError('LTspice 窗口在本次求解和测量写完前已关闭。')
+            return time.monotonic()-start
+        now = time.monotonic()
+        if progress and now >= next_update:
+            elapsed = now-start
+            next_update = now+1.
+            reached = partial_transient_time(folder/'Flyback.raw')
+            message = f'本阶段 {elapsed:.0f} s / 超时上限 {timeout:g} s'
+            if reached is not None:
+                message += f' · 已推进 {reached*1000:.3g} ms'
+                if simulation_end and reached>0 and elapsed>5:
+                    remaining = max(0., elapsed*(simulation_end/reached-1))
+                    message += f' / {simulation_end*1000:g} ms，按当前速度尚需约 {remaining:.0f} s'
+            progress(message)
+        if now-start > timeout:
+            reached = partial_transient_time(folder/'Flyback.raw')
+            detail = f'；瞬态约推进至 {reached*1000:.4g} ms' if reached is not None else ''
+            raise TimeoutError(f'LTspice 超过 {timeout:g} s{detail}；本工况未完成')
+        time.sleep(.1)
 
 
 def _comparison_rows(case,measured,meta,periodicity=None,steady=None,*,boost_edges=None,acf_cycle_ripple=None):
@@ -457,7 +474,9 @@ def _simulate_nominal(executable,folder,case,meta,settings,record,cancelled,prog
             measured['frequency_actual']=record['periodicity']['frequency_mean_hz']
             meta['qr_measured_min_frequency_hz']=record['periodicity']['frequency_min_hz']
             from qr_spice_analysis import cycle_current_statistics
+            from qr_bias import auxiliary_export
             audit=cycle_current_statistics(raw,record['periodicity'],len(meta['hardware']['windings']),
+                auxiliary=auxiliary_export(meta),
                 current_observation=meta.get('current_observation'),vendor_models=meta.get('vendor_models'),
                 white_box_probes=meta.get('white_box_probes') or ())
             record['qr_current_audit']=audit
@@ -657,21 +676,27 @@ def _refine_qr_steady_stress(executable,folder,meta,settings,record,cancelled,pr
     return result
 
 
-def compare_design(run,destination,*,cancelled=lambda:False,progress=None,executable=None,parallel=True):
+def compare_design(run,destination,*,cancelled=lambda:False,progress=None,executable=None,parallel=True,
+                   report_progress=None):
     """Publish the report formats from the same frozen simulation evidence."""
     from spice_export import project_files,normalize_settings
     from calculation_scheduler import CalculationCancelled
+    from solver_presentation import current_presentation
+    recording = current_presentation() is not None
+    if recording:
+        parallel = False  # One visible endpoint at a time on the same recording monitor.
     executable=executable or find_ltspice()
     if not executable:raise ValueError('未检测到 LTspice。请在桌面仿真设置中选择 LTspice.exe 后重试')
     bundle=run.runtime_bundle();p=bundle['base_spec']
     if p.get('topology') == 'LLC':
         from llc_spice_comparison import compare_design as compare_llc
         return compare_llc(bundle,destination,executable=executable,cancelled=cancelled,
-                           progress=progress,parallel=parallel)
+                           progress=progress,parallel=parallel,report_progress=report_progress)
     from cot_settings import active as cot_active
     if cot_active(p):
         from cot_spice_comparison import compare_design as compare_cot
-        return compare_cot(bundle,destination,executable=executable,cancelled=cancelled,progress=progress,parallel=parallel)
+        return compare_cot(bundle,destination,executable=executable,cancelled=cancelled,progress=progress,
+                           parallel=parallel,report_progress=report_progress)
     settings=normalize_settings(p.get('spice_config'))
     from qr_bias import uses_auxiliary, with_startup_window
     auxiliary=uses_auxiliary(p)
@@ -760,7 +785,7 @@ def compare_design(run,destination,*,cancelled=lambda:False,progress=None,execut
                     cm=case['result']['op']['acf_model']
                     record['calculation_model']={key:cm[key] for key in ('kind','revision','assumptions','mesh','current_mesh_verified','normalized_residual','energy_balance_relative')}
                 key=None;cached=None
-                if settings['simulation_reuse'] and not fault_case:
+                if settings['simulation_reuse'] and not fault_case and not recording:
                     try:
                         key=cache_key(nominal_files,case,settings,executable,processors)
                         with cache_io:
@@ -906,7 +931,11 @@ def compare_design(run,destination,*,cancelled=lambda:False,progress=None,execut
         evidence['accuracy'] = build_accuracy(evidence)
         archive_files['comparison.json']=json.dumps(evidence,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode('utf-8')
         try:
+            if report_progress:
+                report_progress('生成 Word 仿真对比报告。', evidence)
             write_report(pending_report,evidence)
+            if report_progress:
+                report_progress('生成 Excel 数据与波形索引。')
             write_spice_xlsx(pending_xlsx,evidence)
         except Exception as exc:
             recovery=destination.with_name(destination.stem+f'-evidence-{time.time_ns()}.zip')
@@ -916,6 +945,8 @@ def compare_design(run,destination,*,cancelled=lambda:False,progress=None,execut
         archive_files[report_path.name]=pending_report.read_bytes()
         archive_files[xlsx_path.name]=pending_xlsx.read_bytes()
         pending_zip=work/'comparison.zip'
+        if report_progress:
+            report_progress('归档网表、波形摘要及本次仿真证据。')
         with zipfile.ZipFile(pending_zip,'w',zipfile.ZIP_DEFLATED) as archive:
             for name,data in archive_files.items():archive.writestr(name,data)
         if cancelled():raise CalculationCancelled()

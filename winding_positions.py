@@ -43,11 +43,14 @@ def prepare(assessment):
     assessment['editable']=True
     if not cfg['turn_positions']:return
     by_layer={};seen=set();bad=set();issues=[]
+    bounds={e['section_id']: e.get('axial_bounds',(cfg['margin_x'],cfg['window_width']-cfg['margin_x']))
+            for e in assessment['physical_layers']}
     for s in sections:
         sid=s['section_id'];pid=s['position_key'];seen.add((sid,pid))
         by_layer.setdefault(sid,[]).append(s)
-        if s['x']<cfg['margin_x']-1e-12 or s['x']+s['width']>cfg['window_width']-cfg['margin_x']+1e-12:
-            bad.add(s['id']);issues.append(f"{sid} 第 {s['turn']} 匝 / 束 {s['bundle']} 超出轴向留边")
+        left,right=bounds[sid]
+        if s['x']<left-1e-12 or s['x']+s['width']>right+1e-12:
+            bad.add(s['id']);issues.append(f"{sid} 第 {s['turn']} 匝 / 束 {s['bundle']} 超出轴向留边或本槽边界")
     for sid,entries in cfg['turn_positions'].items():
         for key in entries:
             if (sid,key) not in seen:issues.append(f'{sid} 位置 {key} 已失效；请清除或重新排布后核对')
@@ -78,9 +81,12 @@ def prepare(assessment):
         assessment['warnings'][-1:-1]=issues
 
 
+def plan_entry(layer):
+    return {k:layer[k] for k in ('section_id','winding_id','turns','winding_style','zone') if k in layer}
+
+
 def freeze_plan(assessment):
     """Freeze the resolved layers before a user starts moving individual wires."""
     if not assessment.get('editable') or len(assessment.get('physical_layers') or [])>1000:
         raise ValueError('当前层数或截面数过多，不能进行逐匝编辑；请先调整窗口和线材')
-    return [dict(section_id=e['section_id'],winding_id=e['winding_id'],turns=e['turns'],
-                 winding_style=e['winding_style']) for e in assessment['physical_layers']]
+    return [plan_entry(e) for e in assessment['physical_layers']]

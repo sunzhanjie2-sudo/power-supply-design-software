@@ -15,4 +15,5 @@ FIELDS = {
     'psr_Rreg':('SENSE 设置电阻','kΩ',1e3),'psr_Rcomp':('COMP 电阻','kΩ',1e3),
     'psr_Ccomp':('COMP 串联电容','nF',1e-9),'psr_Cpole':('COMP 并联电容','pF',1e-12),
     'psr_Vcc':('控制器供电 VCC','V',1),
+    'psr_sample_fraction':('辅助采样时刻（周期起点为零，0=自动）','%',.01),
 }

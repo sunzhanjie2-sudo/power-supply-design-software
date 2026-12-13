@@ -10,6 +10,22 @@ from magnetics import CORE_SHAPES
 
 
 class CoreShapeCatalogCheck(unittest.TestCase):
+    def test_llc_pq35_return_legs_share_yoke_edges_after_simplification(self):
+        import math
+        from field_core_cad import _mating_outlines
+        profile=get_core_shape('PQ35-35')['shape_profile']
+        contours=[profile['yoke_xy_mm'],*profile['returns_xy_mm']]
+        def edges(path):
+            ring=list(map(tuple,path))
+            return {tuple(sorted((a,b))) for a,b in zip(ring,ring[1:]+ring[:1]) if a!=b}
+        yoke,*legs=map(edges,contours)
+        reduced_yoke,*reduced_legs=map(edges,_mating_outlines(contours))
+        for leg,reduced_leg in zip(legs,reduced_legs):
+            length=sum(math.dist(a,b) for a,b in yoke & leg)
+            retained=sum(math.dist(a,b) for a,b in reduced_yoke & reduced_leg)
+            self.assertGreater(length,10.)
+            self.assertAlmostEqual(retained,length,delta=.15)
+
     def test_covers_each_builtin_exactly_once(self):
         expected = {name for family in CORE_SHAPES.values() for name in family}
         records = list_core_shapes()

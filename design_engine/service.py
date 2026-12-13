@@ -102,7 +102,7 @@ def _provenance(spec):
              'resources/core_shapes/catalog.json', 'transformer_geometry.py', 'transformer_geometry_contract.py',
              'transformer_turns.py', 'transformer_gap.py', 'voltage_nodes.py', 'custom_cores.py',
              'input_voltage_range.py', 'analysis_workflows.py', 'flyback_clamp.py',
-             'active_clamp.py', 'mp6005.py', 'multi_output_loop.py', 'output_capacitors.py', 'cross_regulation.py',
+             'active_clamp.py', 'mp6005.py', 'psr_loop.py', 'multi_output_loop.py', 'output_capacitors.py', 'cross_regulation.py',
              'diode_curves.py', 'mos_curves.py', 'mos_gate_charge.py', 'mos_gate.py',
              'mos_manual.py', 'device_curve_sources.py', 'config_io.py', 'component_management.py',
              'parasitics.py', 'parasitic_ringing.py', 'switching_stress.py', 'examples/40W_CCM_FLYBACK.json')
@@ -198,6 +198,13 @@ class DesignRun:
 
     def runtime_bundle(self) -> dict[str, Any]:
         return copy.deepcopy(self._bundle)
+
+    def report_preview(self):
+        """Bounded measurements and waveform samples for a live report view."""
+        from report_demo_data import design_readout
+        metrics, trace = design_readout(self._bundle)
+        failed = sum(bool(case.get('error') or case.get('result') is None) for case in self._bundle['cases'])
+        return metrics, trace, failed
 
     @property
     def analysis(self) -> Analysis:

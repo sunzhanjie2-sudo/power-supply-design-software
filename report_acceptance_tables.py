@@ -2,6 +2,7 @@
 from collections import defaultdict
 import hashlib
 import math
+import re
 
 from engineering_acceptance import SOURCES, STATE_LABELS, _judge
 
@@ -77,6 +78,49 @@ def _voltage(key, cell, labels):
     return name if cell.get('V_in') is None else f"{cell['V_in']:g} V"
 
 
+ORDER = ('review', 'stale', 'undefined', 'pass', 'na')
+STATUS_NAMES = dict(STATE_LABELS, undefined='待补', stale='失效')
+
+
+def metric_status(item, labels):
+    """One verdict per indicator, taking the most restrictive displayed endpoint."""
+    states = {item.get('cases', {}).get(key, {}).get('status', 'undefined')
+              for key in endpoint_ids(labels)}
+    return next((state for state in ORDER if state in states), 'undefined')
+
+
+def review_overview(snapshot, labels):
+    totals = dict.fromkeys(ORDER, 0)
+    for item in snapshot.get('rows', ()):
+        totals[metric_status(item, labels)] += 1
+    return totals
+
+
+def next_action(failed, pending):
+    if failed:
+        _, (subject, unit, limit, worst, _, location) = failed[0]
+        suffix = '' if unit == '—' else f' {unit}'
+        return (f'先核对 {subject}，{location}。读数 {display(worst)}{suffix}，'
+                f'要求 {limit}{suffix}。')
+    if pending:
+        reason, _, vin, action = pending[0]
+        return f'先处理“{reason}”（{vin}）。{action}。'
+    return ''
+
+
+def _subjects(names):
+    """Only combine identical metric descriptions, preserving every designator."""
+    by_label = defaultdict(list)
+    for name in names:
+        match = re.fullmatch(r'([A-Z][A-Z0-9_]*\d[A-Z0-9_]*)\s+(.+)', name)
+        if match:
+            by_label[True,match[2]].append(match[1])
+        else:
+            by_label.setdefault((False,name), [])
+    return '\n'.join('、'.join(refs)+' '+label if refs else label
+                     for (_,label),refs in by_label.items())
+
+
 def summary_tables(snapshot, labels):
     keys = endpoint_ids(labels)
     failed, pending, endpoint_failures = [], defaultdict(list), 0
@@ -129,8 +173,12 @@ def summary_tables(snapshot, labels):
             values = (subject, unit or '—', _threshold(item, cell), cell[source]*scale, excess,
                       f'{vin} · {SOURCE_NAMES[source]} · {_condition(item,cell,source)}')
             failed.append((item['id'], values))
-    pending_rows = [(reason, '、'.join(names), vin, action) for (reason,vin,action),names in pending.items()]
-    line = f"{len(snapshot.get('rows', []))} 项独立指标，{len(failed)} 项超限"
+    pending_rows = [(reason, _subjects(names), vin, action) for (reason,vin,action),names in pending.items()]
+    totals = review_overview(snapshot, labels)
+    line = f"{sum(totals.values())} 项独立指标，{totals['review']} 项超限"
+    for state in ORDER[1:]:
+        if totals[state]:
+            line += f'，{totals[state]} 项{STATUS_NAMES[state]}'
     if len(keys) > 1:
         line += f'。按输入端点合计 {endpoint_failures} 项次超限'
     return line, failed, pending_rows
@@ -220,6 +268,9 @@ def word_summary(doc, snapshot, labels):
     from docx.oxml.ns import qn
     line, failed, pending = summary_tables(snapshot, labels)
     paragraph(doc, line)
+    if action := next_action(failed, pending):
+        from docx_layout import _font
+        _font(doc.add_paragraph().add_run(action), 10.5, True, '942E25' if failed else '80530C')
     if failed:
         grid = word_table(doc, (*SUMMARY_HEADERS,'证据页'), [(*row,'') for _,row in failed],
                           (2.05,.55,.9,.9,.9,2.15,.7))

@@ -38,8 +38,8 @@
     {
       "path": "meshing.py",
       "source_sha256": "bf74bcd5bf6af0d123f8325f889cbdc3db09fc5066d96ea851a552b31b4a5675",
-      "bundled_sha256": "bf74bcd5bf6af0d123f8325f889cbdc3db09fc5066d96ea851a552b31b4a5675",
-      "modification": "Unmodified source copy."
+      "bundled_sha256": "aad8ed0a720d93555f4c8047ae1065f8b671e479eec68b73d4a1781ec461c98a",
+      "modification": "Locally refine isolated degenerate tetrahedra on the unchanged CAD and require positive volume and quality before solving."
     },
     {
       "path": "package.py",
@@ -86,8 +86,8 @@
     {
       "path": "sif_writer.py",
       "source_sha256": "a3a90ed5aaabd546f1be53d2d06170916c5de2ff94c8648ef1bf0c4d9abf6ed3",
-      "bundled_sha256": "a3a90ed5aaabd546f1be53d2d06170916c5de2ff94c8648ef1bf0c4d9abf6ed3",
-      "modification": "Unmodified source copy."
+      "bundled_sha256": "142999ade8ea09929d6b00a03b1f5a3e7c5e69e5eeb68f5bd295063f2b433ea0",
+      "modification": "Use the bundled solver's MUMPS direct method for the Jfix current-density projection as well as the primary Whitney solve."
     },
     {
       "path": "solving.py",

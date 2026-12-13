@@ -8,7 +8,7 @@ import math
 DATASHEET = 'https://www.monolithicpower.com/en/documentview/productdocument/index/version/2/document_type/Datasheet/lang/en/sku/MP6005GK/'
 DEFAULTS = dict(psr_Na=0.,psr_aux_target=9.,psr_RfbH=47e3,psr_RfbL=0.,
                 psr_Rreg=6.8e3,psr_Rcomp=10e3,psr_Ccomp=10e-9,
-                psr_Cpole=220e-12,psr_Vcc=8.5)
+                psr_Cpole=220e-12,psr_Vcc=8.5,psr_sample_fraction=0.)
 
 
 def design_psr(p,op,transformer=None):
@@ -22,6 +22,7 @@ def design_psr(p,op,transformer=None):
     for k in ('psr_aux_target','psr_RfbH','psr_Rcomp','psr_Ccomp','psr_Cpole','psr_Vcc'):
         if v[k]<=0: raise ValueError(f'{k} 必须大于 0')
     if int(v['psr_Na'])!=v['psr_Na']: raise ValueError('psr_Na 必须为整数匝数，0 表示自动')
+    if v['psr_sample_fraction']>=1: raise ValueError('PSR 采样位置须小于一个周期，0 表示自动')
     tr = transformer or {}
     np_ = int(tr.get('Np',q.get('Np',0)) or 1)
     ns = int(tr.get('Ns',q.get('Ns',0)) or max(1,round(np_/op['N'])))
@@ -62,7 +63,7 @@ def design_psr(p,op,transformer=None):
                 Rcomp=r,Ccomp=cc,Cpole=cp,fz=1/(2*math.pi*r*cc),
                 fp=(cc+cp)/(2*math.pi*r*cc*cp),KP=.00059/(cc+cp),gm=.00059,Vcc=v['psr_Vcc'],
                 P_controller=q['V_in']*.0008+feedback_loss,P_feedback=feedback_loss,
-                note='MODE 悬空；PSR PWM 为平均模型，含 gEA、辅助分压与半周期延迟近似；内部斜坡、采样细节与动态补偿未建精确模型。PFM 不给出 SSR Bode 裕度。')
+                note='MODE 悬空。固定 PWM 环路在副边导通期间读取辅助绕组，使用实际 COMP 阻容与典型跨导。采样时刻及内部斜坡按工程假设，PFM 单独核算。')
 
 
 def compensation_parts(tuning):

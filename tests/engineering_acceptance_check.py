@@ -68,7 +68,7 @@ class AcceptanceChecks(unittest.TestCase):
         rows = {r['id']: r for r in snap['rows']}
         self.assertEqual([group['id'] for group in snap['groups']], ['components', 'performance'])
         self.assertEqual({key for key, row in rows.items() if row['group']=='performance'},
-                         {'eta', 'phase_margin', 'out1_ripple', 'out1_transient', 'out1_voltage_low', 'out1_voltage_high'})
+                         {'phase_margin', 'out1_ripple', 'out1_transient', 'out1_voltage_low', 'out1_voltage_high'})
         self.assertEqual(rows['bom_C_O1_ripple']['cases']['Vinmax']['calculation'], .91)
         self.assertEqual(rows['bom_R_S1_power']['cases']['Vinmin']['calculation'], .13)
         self.assertEqual(rows['bom_D1_voltage']['cases']['Vinmin']['calculation'], 58.)
@@ -122,6 +122,22 @@ class AcceptanceChecks(unittest.TestCase):
                 case = row['cases']['Vinmin']
                 self.assertEqual((case['calculation'], case['limit'], case['status']), (margin, 45., expected))
 
+    def test_psr_estimate_waits_for_sampling_evidence(self):
+        p, bundle = fixture()
+        loop = bundle['cases'][0]['result']['loop']
+        loop['model'] = dict(margin_review_reason='断续导通的采样待复核')
+        def endpoint(spec):
+            row = next(r for r in report_snapshot(spec, bundle)['rows'] if r['id']=='phase_margin')
+            return row['cases']['Vinmin']
+        cell = endpoint(p)
+        self.assertEqual((cell['calculation'],cell['status'],cell['pending_reason']), (None,'undefined','采样待复核'))
+        self.assertIn('断续导通',cell['reason'])
+        p['engineering_acceptance'] = dict(measurements=[
+            manual_measurement(p,'phase_margin','Vinmin',60.,source='样机 FRA',conditions='低线、同负载、稳定退磁')])
+        cell = endpoint(p)
+        self.assertEqual((cell['states']['calculation'],cell['states']['measurement'],cell['status']),
+                         ('undefined','pass','pass'))
+
     def test_pending_reason_distinguishes_absent_limits_from_invalid_results(self):
         p, bundle = fixture()
         for check in bundle['cases'][0]['checks']:
@@ -134,7 +150,7 @@ class AcceptanceChecks(unittest.TestCase):
         self.assertEqual(rows['bom_C_O1_ripple']['pending_reason'], '缺限值')
         self.assertEqual(rows['phase_margin']['pending_reason'], '缺结果')
         self.assertEqual(rows['bom_D1_voltage']['pending_reason'], '缺限值和结果')
-        self.assertIsNone(rows['eta']['pending_reason'])
+        self.assertNotIn('eta', rows)
 
     def test_strict_boundary_and_endpoint_specific_limits(self):
         p, bundle = fixture()

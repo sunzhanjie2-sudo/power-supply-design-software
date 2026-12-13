@@ -113,7 +113,7 @@ def _steady_calculation(p, result):
     return detailed, {'wf': make_waveforms(detailed)}, model
 
 
-def compare_design(bundle, destination, *, executable, cancelled, progress, parallel=True):
+def compare_design(bundle, destination, *, executable, cancelled, progress, parallel=True, report_progress=None):
     from calculation_scheduler import CalculationCancelled
     from llc_report import export_comparison
     from llc_comparison_xlsx import write_llc_comparison_xlsx
@@ -262,6 +262,8 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
         attach_simulation_verdicts(evidence, bundle['base_spec'])
         evidence['accuracy'] = build_accuracy(evidence)
         pending_zip,pending_word,pending_xlsx = (root/'comparison.zip',root/'comparison.docx',root/'comparison.xlsx')
+        if report_progress:
+            report_progress('归档 LLC 开关仿真的波形证据与电路文件。', evidence)
         with zipfile.ZipFile(pending_zip,'w',zipfile.ZIP_DEFLATED) as output:
             output.writestr('comparison.json',_json(evidence))
             for case in _cases(bundle):
@@ -269,7 +271,11 @@ def compare_design(bundle, destination, *, executable, cancelled, progress, para
                     if file.is_file() and file.suffix.lower() not in ('.raw','.op.raw'):
                         output.write(file,file.relative_to(root).as_posix())
         try:
+            if report_progress:
+                report_progress('生成 LLC Word 对比报告。')
             export_comparison(pending_word,results,accuracy=evidence['accuracy'])
+            if report_progress:
+                report_progress('生成 LLC Excel 对照表。')
             write_llc_comparison_xlsx(pending_xlsx,evidence)
         except Exception as error:
             recovery=destination.with_name(f'{destination.stem}-evidence-{time.time_ns()}.zip')

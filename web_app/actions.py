@@ -268,6 +268,8 @@ def _tune(p, result, opts, path):
     stable = bool(np.all(np.real(ct.poles(ct.feedback(models[2], 1))) < 0))
     achieved['closed_loop_stable'] = stable
     feasible = stable and loop['fc'] is not None and loop['min_pm'] is not None and loop['min_pm'] >= pm-1
+    if (loop.get('model') or {}).get('margin_review_reason'):
+        notes.append(loop['model']['margin_review_reason'])
     if not feasible:
         notes.append('候选未通过闭环极点或全部穿越裕度校验，未提出写回参数。')
     _draw_tuning_candidate(path, loop, fc)
@@ -469,4 +471,4 @@ def _loop_response(result, opts, path):
     return dict(frequency=loop['f'][indices], outputs=rows, feedback_output=data['feedback_output'],
         load_output=selected+1, dc_load=data['dc_load'], model=loop.get('model'),
         notes=['只闭合主反馈路，各路共用同一闭环分母；负载扰动为局部小信号，不等同于大信号交叉调整率。']+
-        (['理想匝比近似没有独立负载动态，未生成负载扰动曲线。'] if data['load'] is None else []))
+        (['本环路模型未求解各端口的独立负载扰动。'] if data['load'] is None else []))

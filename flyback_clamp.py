@@ -49,7 +49,15 @@ def attach_clamp(op, p):
         time = np.asarray(solution['t'], dtype=float)
         off = np.mod(time, float(op['Ts'])) >= float(op['D'])*float(op['Ts'])
         quiet = off & (voltage > vin) & (current <= max(float(np.max(current))*1e-6, 1e-12))
-        if np.any(quiet):
+        # The source grid is denser near commutations. A median by sample
+        # count would let a few ns outweigh the rest of the flyback plateau.
+        intervals = quiet[1:] & quiet[:-1]
+        if np.any(intervals):
+            mid = ((voltage[1:]+voltage[:-1])/2)[intervals]
+            order = np.argsort(mid)
+            duration = np.cumsum(np.diff(time)[intervals][order])
+            plateau = float(mid[order[np.searchsorted(duration, duration[-1]/2)]])
+        elif np.any(quiet):
             plateau = float(np.median(voltage[quiet]))
         peak = float(np.max(voltage)) if voltage.size else plateau
         diagnostics = solution.get('diagnostics', op.get('coupled_model', {}).get('diagnostics', {}))
@@ -177,6 +185,77 @@ def clamp_current(t, op):
         active = (elapsed >= 0.) & (elapsed < c['t_decay'])
         current[active] = c['I_clamp_start']*(1.-elapsed[active]/max(c['t_decay'], 1e-30))
     return current
+
+
+def _clamp_fft_current(t, op):
+    """Average the matrix current in bins centred on the uniform FFT grid.
+
+    Integrate the piecewise-linear source including transitions inside each
+    bin. Point sampling a short clamp pulse can lose charge at its first edge.
+    The pointwise clamp_current() remains available for instantaneous probes.
+    """
+    solution = op.get('coupled_solution')
+    if solution is None or 'i_clamp' not in solution:
+        return clamp_current(t, op)
+    st = np.asarray(solution['t'], dtype=float)
+    si = np.asarray(solution['i_clamp'], dtype=float)
+    period = float(op['Ts'])
+    if st.size < 2 or st[0] != 0.:
+        return clamp_current(t, op)
+    if st[-1] < period:
+        st, si = np.r_[st, period], np.r_[si, si[0]]
+    charge = np.r_[0., np.cumsum(np.diff(st)*(si[1:]+si[:-1])/2)]
+    dt = float(t[1]-t[0])
+    edges = np.r_[t-dt/2, t[-1]+dt/2]
+    cycles, phase = np.divmod(edges, period)
+    left = np.searchsorted(st, phase, side='right')-1
+    partial = (phase-st[left])*(si[left]+np.interp(phase, st, si))/2
+    return np.diff(cycles*charge[-1]+charge[left]+partial)/dt
+
+
+def rcd_capacitor_voltage(t, op, rcd):
+    """Periodic RC ripple about the solved clamp voltage, on a uniform grid."""
+    t = np.asarray(t, dtype=float)
+    voltage = np.full_like(t, rcd['V_clamp'])
+    if rcd['C_snub'] > 0 and np.isfinite(rcd['R_snub']):
+        current = _clamp_fft_current(t, op)
+        freq = np.fft.rfftfreq(len(t), float(t[1]-t[0]))
+        impedance = rcd['R_snub']/(1+2j*np.pi*freq*rcd['R_snub']*rcd['C_snub'])
+        impedance[0] = 0.
+        voltage += np.fft.irfft(np.fft.rfft(current)*impedance, len(t))
+    return voltage
+
+
+def capacitor_ripple_bound(op):
+    """RMS of the AC part of diode current bounds that of C in a passive R||C.
+
+    Integrate the piecewise-linear pulse on its native grid. A uniform display
+    grid may entirely miss a short interval of conduction.
+    """
+    c = op.get('clamp') or {}
+    solution = op.get('coupled_solution') or {}
+    period = op['Ts']
+    if solution.get('i_clamp') is not None:
+        t = np.asarray(solution['t'], float)
+        i = np.asarray(solution['i_clamp'], float)
+        if len(t) < 2 or len(t) != len(i) or t[0] != 0 or np.any(np.diff(t) < 0):
+            return None
+        if t[-1] < period:
+            t, i = np.r_[t, period], np.r_[i, i[0]]
+        if not np.isclose(t[-1], period, atol=1.e-15):
+            return None
+        dt = np.diff(t) / period
+        a, b = i[:-1], i[1:]
+        mean = np.dot(dt, (a+b)/2)
+        square = np.dot(dt, (a*a + a*b + b*b)/3)
+    elif c.get('model') == 'nominal_leakage_envelope' and c.get('shape') == 'clamped':
+        if c['t_pulse'] >= (1-op['D'])*period:
+            return None
+        ratio, peak = c['t_decay']/period, c['I_clamp_start']
+        mean, square = peak*ratio/2, peak**2*ratio/3
+    else:
+        return None
+    return math.sqrt(max(square-mean**2, 0.)) if math.isfinite(square+mean) else None
 
 
 def rcd_components(op, p):

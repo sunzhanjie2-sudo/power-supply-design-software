@@ -35,8 +35,18 @@ def validate_inputs(p):
 
 def target_inductance(p):
     """Return the topology's primary magnetising inductance in henries."""
+    if p['topology'] == 'LLC' and p.get('llc_magnetic_config', {}).get('mode') == 'integrated':
+        from llc_magnetic_model import magnetic_model
+        return magnetic_model(p)['core_L']
     key = {'ACF-FORWARD': 'Lm_forward', 'LLC': 'llc_lm'}.get(p['topology'], 'L')
     return float(p[key])
+
+
+def inductance_from_gap(core, turns, mu_r, gap_m):
+    """Inductance for the same uniform, finite-permeability magnetic path used by estimate()."""
+    ae = core['Ae']
+    le = core['Ve'] / ae
+    return MU0 * ae * turns**2 / (gap_m + le/mu_r)
 
 
 def estimate(p, core, turns):

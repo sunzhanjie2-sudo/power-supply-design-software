@@ -255,19 +255,21 @@
       "Q1": {
         "manufacturer": "Texas Instruments",
         "model": "CSD17577Q3A",
-        "conditions": "每相高侧。SLPS515A §5.1：25°C，Rds 5.3mΩ@4.5V/10A；Qg 13nC、Coss 208pF@15V；采用电气表值。",
-        "voltage_V": 30.0
+        "conditions": "示例设计预算 · 单颗 RMS 12 A，需按实板散热和结温复核。每相高侧。SLPS515A §5.1：25°C，Rds 5.3mΩ@4.5V/10A；Qg 13nC、Coss 208pF@15V；采用电气表值。",
+        "voltage_V": 30.0,
+        "current_rms_A": 12.0
       },
       "Q2": {
         "manufacturer": "Texas Instruments",
         "model": "CSD17576Q5B",
-        "conditions": "每相低侧。SLPS497A §5.1：25°C，Rds 2.4mΩ@4.5V/25A；Qg25nC、Coss389pF@15V；Qrr14.7nC@15V25A300A/µs。",
-        "voltage_V": 30.0
+        "conditions": "示例设计预算 · 单颗 RMS 25 A，需按实板散热和结温复核。每相低侧。SLPS497A §5.1：25°C，Rds 2.4mΩ@4.5V/25A；Qg25nC、Coss389pF@15V；Qrr14.7nC@15V25A300A/µs。",
+        "voltage_V": 30.0,
+        "current_rms_A": 25.0
       },
       "L1": {
         "manufacturer": "Coilcraft",
         "model": "XAL7030-301MEC",
-        "conditions": "每相。Document863-1：0.30µH±20%，DCR典型1.75mΩ/最大1.92mΩ；Isat41A对应L下降30%；Irms27.6A对应40K温升。"
+        "conditions": "每相。Document863-1：0.30µH±20%，DCR典型1.75mΩ/最大1.92mΩ；Isat41A对应L下降30%；Irms27.6A对应40K温升。 40 K / ((27.6 A)² × 1.75 mΩ) ≈ 30 K/W。 由厂家直流温升点折算等效热阻，需按实板散热复核。"
       },
       "C_IN1": {
         "manufacturer": "Nichicon",
@@ -452,5 +454,15 @@
     "input_cap": "https://www.nichicon.co.jp/products/electronics/aec/solid2/gwc/",
     "output_cap": "https://util01.industrial.panasonic.com/ww/utilities/ds/chr-vw/2R5TPE330M9",
     "assumptions": "每颗ESL2nH、电感附加损耗0.15W、源R/L、采样误差、死区及所有控制增益/保护/验收阈值为工程配置；Coss按15V单点，未拟合非线性曲线。"
-  }
+  },
+  "external_limits": {
+    "outputs": {
+      "1": {
+        "voltage_min": 1.08,
+        "voltage_max": 1.32,
+        "transient_pp": 0.18
+      }
+    }
+  },
+  "inductor_thermal_resistance": 30.0
 }

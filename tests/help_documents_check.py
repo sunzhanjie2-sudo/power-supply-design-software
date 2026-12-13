@@ -1,5 +1,4 @@
-"""Help menu order, document opening and bundle data without creating a GUI."""
-import ast
+"""Help menu actions, original Word documents and portable bundle data."""
 from pathlib import Path
 import sys
 import unittest
@@ -21,23 +20,82 @@ class HelpDocuments(unittest.TestCase):
         self.app = object.__new__(PowerSupplyAnalyzer)
 
     def test_help_document_order(self):
-        tree = ast.parse((ROOT/'main.py').read_text(encoding='utf-8-sig'))
-        entries = []
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-                continue
-            if not isinstance(node.func.value, ast.Name) or node.func.value.id != 'helpmenu':
-                continue
-            for arg in node.keywords:
-                if arg.arg == 'label' and isinstance(arg.value, ast.Constant):
-                    entries.append((node.lineno, arg.value.value))
-        labels = [label for _, label in sorted(entries)]
-        self.assertEqual(labels, [REFERENCE[:-5], DERIVATIONS[:-5], TUTORIAL[:-5], BASIS[:-5], '关于'])
+        import tkinter as tk
+        from help_library import MANUALS, add_help_menu
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        menu = add_help_menu(tk.Menu(root), root, lambda: None)
+        expected = [REFERENCE[:-5], DERIVATIONS[:-5], TUTORIAL[:-5], BASIS[:-5]]
+        self.assertEqual([menu.entrycget(i, 'label') for i in range(4)], expected)
+        with patch('help_library.open_reader') as open_page:
+            for i, book in enumerate(MANUALS):
+                menu.invoke(i)
+                open_page.assert_called_with(root, book.slug)
+            menu.invoke('打开 HTML 帮助中心')
+            open_page.assert_called_with(root)
+            menu.invoke('版本与更新记录')
+            open_page.assert_called_with(root, 'changes')
+        originals = root.nametowidget(menu.entrycget('Word 原稿', 'menu'))
+        self.assertEqual([originals.entrycget(i, 'label') for i in range(4)], expected)
+        self.assertEqual(menu.type('关于'), 'command')
 
     def test_derivations_open_exact_shipped_document(self):
         with patch('main.os.startfile') as launch:
             self.app.open_switching_power_supply_guide()
             self.assertEqual(Path(launch.call_args.args[0]).resolve(), resource_path(DERIVATIONS).resolve())
+
+    def test_unit_simulation_center_opens_controller_handbook(self):
+        import tkinter as tk
+        from tkinter import ttk
+        from help_library import CONTROLLER_MANUAL
+        from system_workspace_ui import SystemWorkspace
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        shell = SystemWorkspace(root, recovery=False)
+        shell.initialize()
+        shell.open_unit(shell.project['units'][0]['id'])
+        with patch('help_library.open_reader') as open_page:
+            window = shell.calculator._open_simulation_center('tools')
+            root.update()
+            children = list(window.winfo_children())
+            while children:
+                widget = children.pop()
+                if isinstance(widget, ttk.Button) and widget.cget('text') == '控制器参数手册':
+                    self.assertTrue(widget.winfo_ismapped())
+                    widget.invoke()
+                    break
+                children.extend(widget.winfo_children())
+            open_page.assert_called_once_with(window, CONTROLLER_MANUAL.slug)
+            shell.calculator._simulation_center.close()
+        shell.back_to_architecture()
+
+    def test_tree_unit_and_ldo_keep_the_same_help_button(self):
+        import tkinter as tk
+        from system_workspace_ui import SystemWorkspace
+        root = tk.Tk()
+        self.addCleanup(root.destroy)
+        shell = SystemWorkspace(root, recovery=False)
+        shell.initialize()
+        root.geometry('1100x720')
+        with patch('system_workspace_ui.open_reader') as launch:
+            button = shell._help_button
+            for mode in ('tree', 'switcher', 'ldo'):
+                if mode == 'switcher':
+                    shell.open_unit(shell.project['units'][0]['id'])
+                elif mode == 'ldo':
+                    shell.back_to_architecture()
+                    shell.add_ldo()
+                    shell.open_unit(shell.project['units'][-1]['id'])
+                root.update()
+                self.assertTrue(button.winfo_ismapped())
+                self.assertLessEqual(button.winfo_rootx() + button.winfo_width(), root.winfo_rootx() + root.winfo_width())
+                menu = root.nametowidget(root.cget('menu'))
+                help_menu = root.nametowidget(menu.entrycget('帮助', 'menu'))
+                self.assertEqual(help_menu.type('开关电源设计软件操作教程'), 'command')
+                button.invoke()
+                launch.assert_called_with(root)
+                self.assertTrue(root.bind('<F1>'))
 
     def test_design_basis_opens_exact_shipped_document(self):
         with patch('main.os.startfile') as launch:

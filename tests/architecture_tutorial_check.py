@@ -45,9 +45,9 @@ class ArchitectureTutorialCheck(unittest.TestCase):
                 for link in links:
                     self.assertTrue((directory/link).is_file(), link)
                     self.assertNotIn(link, {f'screens/{shot}.jpg' for shot in LOCAL_SCREENSHOTS})
-                with patch('software_architecture_help.os.startfile') as launch:
+                with patch('software_architecture_help.open_reader') as launch:
                     open_architecture_tutorial(topic, None)
-                launch.assert_called_once_with(str(page))
+                launch.assert_called_once_with(None, 'operations', None if topic == 'index' else topic)
                 if topic in TEXT_GUIDES:
                     self.assertIn('操作步骤', content)
                     self.assertIn('输入字段', content)

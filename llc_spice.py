@@ -10,7 +10,7 @@ from capacitor_banks import bank
 
 MODEL_VERSION = 'GenericLLCSwitched-1.1'
 MODEL_SCOPE = (
-    '全桥整流、隔离理想匝比和独立励磁支路。每个半周期由两颗整流二极管导通。',
+    '副边全桥整流。外置 Lr 采用理想变压器与独立励磁支路；T1 磁集成使用原副边耦合电感，短路漏感承担谐振。',
     '桥臂采用平滑受控电阻、等效栅极充放电、体二极管和等效 Coss。整流 Cj 可选。开通尖峰用于比较趋势，器件反向恢复、非线性电荷及布局寄生应结合器件模型复核。',
     '混合滞环按谐振电容折叠电压与定时斜坡触发交替半周期，外电压环修正阈值。开关环路试验从防反前电容端的电压取样点注入。',
     '输入纹波按有源阻抗试验夹具观察，源与母线之间设置 25 mΩ、1 µH。',
@@ -129,17 +129,19 @@ def _time_schedule(p, tstop, load_step, fra_hz):
             'injection_start_s':start if fra_hz else None,'stop_s':stop}
 
 
-def _asc(bridge, control):
+def _asc(bridge, control, integrated=False):
+    excitation = 'V(im)' if integrated else 'I(LM)'
     lines = [
         'Version 4', 'SHEET 1 1256 680',
         f'TEXT 40 32 Left 3 ;LLC RESONANT CONVERTER - {bridge.upper()} BRIDGE',
         f'TEXT 40 92 Left 2 ;{control.upper()} | SWITCHED CIRCUIT',
-        'TEXT 40 450 Left 2 ;Probe V(out), V(vcr), I(LR), I(LM), I(VRECT) and V(gatep), V(gaten).',
+        f'TEXT 40 450 Left 2 ;Probe V(out), V(vcr), I(LR), {excitation}, I(VRECT) and V(gatep), V(gaten).',
         'TEXT 40 502 Left 2 !.include llc_stage.inc',
         'TEXT 40 556 Left 2 ;The included circuit implements the signal path above. Keep both files together.',
     ]
     blocks = [('DC link','Vbus and input caps'),('Primary bridge','GATEP / GATEN'),
-              ('Resonant tank','Cr / Lr / Lm'),('Isolation and rectifier','Np/Ns / D1-D4'),
+              ('Resonant tank','Cr / T1 leakage' if integrated else 'Cr / Lr / Lm'),
+              ('Isolation and rectifier','T1 coupled / D1-D4' if integrated else 'Np/Ns / D1-D4'),
               ('Output port','Cout / resistive load')]
     origins = [40,277,514,751,988]
     for index,(x,(title,detail)) in enumerate(zip(origins,blocks)):
@@ -172,14 +174,18 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
     from llc_model import configuration, controller_gains
     from voltage_nodes import input_drop, output_drop
 
+    llc = op.get('llc', op)
+    p = dict(p,**llc.get('resolved_turns',{}))
     p = p | configuration(p)
+    from llc_magnetic_model import magnetic_model
+    magnetic = magnetic_model(p)
+    integrated = magnetic['integrated']
     bridge = p['llc_bridge']
     control = p['control_mode']
     if fra_hz is not None and (load_step or not (0 < fra_hz <= p['llc_fmin']/5) or
                               not 0 < fra_amplitude <= p['V_out']*.1):
         raise ValueError('LLC FRA 注入频率或幅度超出弱扰动范围，且不能与阶跃合并')
     schedule = _time_schedule(p,tstop,load_step,fra_hz)
-    llc = op.get('llc', op)
     freq = llc.get('frequency_Hz',op.get('f_sw',p['f_sw']))
     seed = float(llc.get('hhc_threshold_V') or max(p['llc_hhc_ramp']/(2*freq), .01))
     kp,ki = controller_gains(p,llc)
@@ -199,7 +205,7 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
     vbias = (p['V_in']-din)*.5 if bridge == 'half' else 0.
     params = dict(
         VIN=p['V_in'], VSET=p['V_out']+dout, RLOAD=p['V_out']**2/p['P_out'],
-        NTR=p['N'], LRVAL=p['llc_lr'], CRVAL=p['llc_cr'], LMVAL=p['llc_lm'],
+        NTR=magnetic['n'], CRVAL=p['llc_cr'],
         RTANK=max(p['llc_tank_r'], 1e-6), RSW=max(p['Rds_on'], 1e-6),
         VF=p['Vf_diode'], RRECT=max(p['llc_rect_r'], 1e-6), CJ=p.get('llc_diode_cj',0.),
         FMIN=flo, FMAX=fhi, FBIAS=min(max(freq,flo),fhi),
@@ -211,7 +217,20 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
         TEN=schedule['enable_s'], TSS=schedule['soft_start_s'], TSTOP=schedule['stop_s'],
         RSRC=bus_r, LSRC=bus_l, TMAX=min(1/fhi/72, max(p['llc_dead_time']/4,2e-8)),
     )
-    lines = ['* Independently switched LLC bridge, isolated ideal transformer and real rectifier timing.']
+    if integrated:
+        params.update(LPVAL=magnetic['lp_H'], LSVAL=magnetic['ls_H'], KT1=magnetic['k'])
+        transformer = [
+            '* T1 integrated magnetics: LR is the primary winding current probe.',
+            'RT1 crn p {RTANK}', 'LR p swb {LPVAL} Rser=0', 'LST1 secp secn {LSVAL} Rser=0',
+            'KT1W LR LST1 {KT1}', 'BIM im 0 V=I(LR)+I(LST1)/NTR',
+            'BVPRI vp 0 V=NTR*V(secp,secn)', 'BVTERM t1p 0 V=V(p,swb)']
+    else:
+        params.update(LRVAL=magnetic['lr'], LMVAL=magnetic['lm'])
+        transformer = ['LR crn p {LRVAL} Rser={RTANK}', 'LM p swb {LMVAL} Rser=0',
+                       'ESEC secp secn p swb {1/NTR}', 'FPRI p swb ESEC {-1/NTR}',
+                       'BVPRI vp 0 V=V(p,swb)']
+    im_probe = 'v(im)' if integrated else 'i(lm)'
+    lines = ['* Independently switched LLC bridge, transformer and real rectifier timing.']
     for key,value in params.items():
         lines.append(f'.param {key}={_num(value)}')
     lines += [
@@ -223,10 +242,7 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
         'LSRC lin rin {LSRC} Rser={RSRC}',
         'VBUS rinb bus 0',
         'CR swa crn {CRVAL}',
-        'LR crn p {LRVAL} Rser={RTANK}',
-        'LM p swb {LMVAL} Rser=0',
-        'ESEC secp secn p swb {1/NTR}',
-        'FPRI p swb ESEC {-1/NTR}',
+        *transformer,
         'RISO secn sgnd 100Meg',
         'VSGND sgnd 0 0',
         'DR1 secp rec DR',
@@ -235,7 +251,6 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
         'DR4 sgnd secn DR',
         'VRECT rec cap 0',
         'BVCR vcr 0 V=V(swa,crn)',
-        'BVPRI vp 0 V=V(p,swb)',
         'BVDIFF vdrive 0 V=V(swa,swb)',
         'BVDR1 vr1 0 V=V(rec,secp)',
         'BVDR2 vr2 0 V=V(secp,sgnd)',
@@ -283,7 +298,9 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
     lines.extend(('RGP cmdp gatep 1','CGP gatep 0 {GTAU}',
                   'RGN cmdn gaten 1','CGN gaten 0 {GTAU}'))
     probes=['v(out)','v(cap)','v(bus)','v(src)','i(vinput)','i(vbus)','v(vcr)','v(vp)','v(vdrive)',
-            'i(lr)','i(lm)','i(vrect)','v(gatep)','v(gaten)','v(fault)','v(ctrl)','v(load_profile)','v(inj)']
+            'i(lr)',im_probe,'i(vrect)','v(gatep)','v(gaten)','v(fault)','v(ctrl)','v(load_profile)','v(inj)']
+    if integrated:
+        probes.extend(('v(t1p)', 'i(lst1)'))
     probes += [probe for pair in switches for probe in pair[:2]]
     probes += [f'v(vr{i})' for i in range(1,5)] + [f'i(dr{i})' for i in range(1,5)]
     probes += cap_probes['input']+cap_probes['output']
@@ -300,7 +317,7 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
                 drive_center_V=vbias,simulation_threads=threads,solver_method=method,gate_tau_s=gate_tau,
                 switch_references=['Q1','Q2'] if bridge=='half' else ['Q1','Q2','Q3','Q4'],
                 diode_references=['D1','D2','D3','D4'],
-                cap_probes=cap_probes,switch_probes=switches,load_step=bool(load_step),
+                magnetic=magnetic, im_probe=im_probe, cap_probes=cap_probes,switch_probes=switches,load_step=bool(load_step),
                 fra_hz=fra_hz,fra_amplitude_V=fra_amplitude if fra_hz else None, probes=probes,
                 llc_kp=kp,llc_ki=ki,V_in=p['V_in'], V_out=p['V_out'], P_out=p['P_out'])
     netlist = 'LLC switching verification\n.include llc_stage.inc\n.end\n'
@@ -308,7 +325,7 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
     from spice_schematic_analysis import expose_analysis
     return expose_analysis({
         'Flyback.cir': netlist.encode('ascii'),
-        'LLC.asc': _asc(bridge,control).encode('ascii'),
+        'LLC.asc': _asc(bridge,control,integrated).encode('ascii'),
         'llc_stage.inc': ('\n'.join(lines)+'\n').encode('ascii'),
         'manifest.json': (json.dumps(meta,ensure_ascii=False,indent=2)+'\n').encode('utf-8'),
         'README.md': guide.encode('utf-8'),
@@ -325,7 +342,7 @@ def write_project(directory, p, op, **options):
                 manifest=json.loads(files['manifest.json']))
 
 
-def _modeled_gate_waveforms(model):
+def _modeled_gate_waveforms(model, im_probe='i(lm)'):
     """Use the modeled positive gate turn-on as the phase origin, as in RAW."""
     import numpy as np
 
@@ -341,7 +358,7 @@ def _modeled_gate_waveforms(model):
     sample = phase + time[gate_on[0]]
     return [(label,phase,np.interp(sample,time,model[key],period=period),probe,None)
             for label,key,probe in (
-                ('谐振电感电流','i_res_A','i(lr)'), ('励磁电流','i_mag_A','i(lm)'),
+                ('谐振电感电流','i_res_A','i(lr)'), ('等效励磁电流','i_mag_A',im_probe),
                 ('谐振电容电压','v_cr_V','v(vcr)'), ('整流汇流电流','i_rect_A','i(vrect)'),
                 ('输出端口纹波','v_out_V','v(out)'))]
 
@@ -360,6 +377,7 @@ def measure_raw(raw_path, p, op, *, load_step=False, fra_hz=None):
            for key in ('V_in','V_out','P_out')):
         raise ValueError('LLC RAW 所对应的输入、输出或功率与当前工况不一致')
     schedule = meta['schedule']
+    im_probe = meta.get('im_probe', 'i(lm)')
     raw = TransientRaw(raw_path)
     try:
         t = raw.time
@@ -381,7 +399,7 @@ def measure_raw(raw_path, p, op, *, load_step=False, fra_hz=None):
         rises=np.flatnonzero((gp[:-1]<=.5)&(gp[1:]>.5))+1
         nrises=np.flatnonzero((gn[:-1]<=.5)&(gn[1:]>.5))+1
         startup_end=float(t[rises[-25]]) if len(rises)>=25 else t_end
-        result = _startup(raw,meta['switch_probes'],schedule,p['V_out'],startup_end)
+        result = _startup(raw,meta['switch_probes'],schedule,p['V_out'],startup_end,im_probe)
         if len(rises)<25:
             return dict(result,ready=False,settled=False,V_out_V=None,
                         fault=bool(np.max(raw.trace('v(fault)'))>.5),
@@ -439,7 +457,7 @@ def measure_raw(raw_path, p, op, *, load_step=False, fra_hz=None):
         result.update(frequency_Hz=f, V_out_V=out_mean,ripple_Vpp=out_pp,
                     output_min_V=float(np.min(v)), output_max_V=float(np.max(v)),
                     I_res_rms_A=rms('i(lr)'),I_res_peak_A=peak('i(lr)'),
-                    V_cr_peak_V=peak('v(vcr)'), I_mag_rms_A=rms('i(lm)'),
+                    V_cr_peak_V=peak('v(vcr)'), I_mag_rms_A=rms(im_probe),
                     I_rect_rms_A=rms('i(vrect)'),I_rect_peak_A=peak('i(vrect)'),
                     I_rect_mean_A=average(read('i(vrect)')),
                     switch_Vds_peak_V=peak_vds,
@@ -465,6 +483,7 @@ def measure_raw(raw_path, p, op, *, load_step=False, fra_hz=None):
             'v(out)','v(vcr)','v(vp)','v(vdrive)','i(lr)','i(lm)','i(vrect)',
             'v(gatep)','v(gaten)','v(ctrl)')}
         evidence_start=float(t[rises[-5]])
+        signal_map['i(lm)'] = (im_probe,None)
         evidence_end=float(ts[-1])
         result['steady']=raw.plot_samples(signal_map,evidence_start,evidence_end,bins=240)
         if result['ready'] and result['no_gate_overlap']:
@@ -472,7 +491,7 @@ def measure_raw(raw_path, p, op, *, load_step=False, fra_hz=None):
             edges = rises[-6:]
             gate_time = t[edges-1]+(.5-gp[edges-1])*(t[edges]-t[edges-1])/(gp[edges]-gp[edges-1])
             model = op.get('llc',op)
-            channels = _modeled_gate_waveforms(model)
+            channels = _modeled_gate_waveforms(model, im_probe)
             result['waveform_trends'] = cycle_trends(raw,list(zip(gate_time[:-1],gate_time[1:])),
                                                        channels,1/model['frequency_Hz'])
         stress_probes = ([probe for pair in switch_probes for probe in pair[:2]] +
@@ -486,7 +505,7 @@ def measure_raw(raw_path, p, op, *, load_step=False, fra_hz=None):
         raw.close()
 
 
-def _startup(raw,switch_probes,schedule,setpoint,end):
+def _startup(raw,switch_probes,schedule,setpoint,end,im_probe='i(lm)'):
     import numpy as np
 
     t=raw.time
@@ -506,7 +525,7 @@ def _startup(raw,switch_probes,schedule,setpoint,end):
     summary=dict(
         target_95_s=float(t[crossing[0]]-schedule['enable_s']) if len(crossing) else None,
         V_out_peak_V=float(np.max(output)), I_res_peak_A=float(np.max(tank)), I_rect_peak_A=peak('i(vrect)'),
-        I_mag_peak_A=peak('i(lm)'), V_cr_peak_V=peak('v(vcr)'), I_input_peak_A=peak('i(vinput)'),
+        I_mag_peak_A=peak(im_probe), V_cr_peak_V=peak('v(vcr)'), I_input_peak_A=peak('i(vinput)'),
         switch_Vds_peak_V=[max_probe(probe) for probe,_,_ in switch_probes],
         switch_I_peak_A=[peak(probe) for _,probe,_ in switch_probes],
         switch_I_transfer_peak_A=transfer_peaks,
@@ -514,6 +533,7 @@ def _startup(raw,switch_probes,schedule,setpoint,end):
         diode_I_peak_A=[peak(f'i(dr{i})') for i in range(1,5)],
         fault=bool(max_probe('v(fault)')>.5))
     signals={key:(key,None) for key in ('v(out)','v(fault)','i(lr)','i(lm)','i(vrect)','v(vcr)','i(vinput)')}
+    signals['i(lm)'] = (im_probe,None)
     signals.update({probe:(probe,None) for pair in switch_probes for probe in pair[:2]})
     signals.update({probe:(probe,None) for i in range(1,5) for probe in (f'v(vr{i})',f'i(dr{i})')})
     waveform=raw.plot_samples(signals,float(t[0]),end,bins=320)

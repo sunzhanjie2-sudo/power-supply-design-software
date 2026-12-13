@@ -68,6 +68,8 @@ Solver 1
   Procedure = "MagnetoDynamics" "WhitneyAVSolver"
   Variable = A
   Fix Input Current Density = True
+  Jfix: Linear System Solver = Direct
+  Jfix: Linear System Direct Method = MUMPS
   Use Tree Gauge = True
   Linear System Solver = Direct
   Linear System Direct Method = MUMPS

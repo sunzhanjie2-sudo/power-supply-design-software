@@ -3,13 +3,12 @@
    node_modules; never overwrites a release directory. Run from any directory. #>
 [CmdletBinding()]
 param([ValidateSet('web','desktop','all')][string]$Target='all',
-      [string]$ReleaseId='20261023', [string]$Python='', [switch]$SkipFrontend,
+      [ValidatePattern('^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$')][string]$ReleaseId,
+      [string]$Python='', [switch]$SkipFrontend,
       [switch]$IncludePersonalQr)
 $ErrorActionPreference='Stop'
 $projectRoot=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-if ($ReleaseId -notmatch '^[a-zA-Z0-9_-]+$') { throw 'ReleaseId must contain only letters, numbers, underscores or hyphens.' }
 if (-not $Python) { $Python=Join-Path $projectRoot '.venv-web/Scripts/python.exe' }
-$releaseRoot=Join-Path $projectRoot ('releases/Windows-x64/'+$ReleaseId)
 $personalQr=Join-Path $projectRoot 'examples/90W_QR_L6565_252_442V.json'
 if ($IncludePersonalQr -and -not (Test-Path -LiteralPath $personalQr -PathType Leaf)) {
     throw 'Personal QR example is missing from the local project.'
@@ -20,6 +19,16 @@ function Run-Checked([string]$program,[string[]]$arguments) {
 }
 Push-Location $projectRoot
 try {
+    $projectVersion = & $Python (Join-Path $projectRoot 'app_release.py')
+    if ($LASTEXITCODE -ne 0) { throw 'Correct the version entry in CHANGELOG.md before building.' }
+    if (-not $ReleaseId) { $ReleaseId=$projectVersion }
+    $releaseRoot=Join-Path $projectRoot ('releases/Windows-x64/'+$ReleaseId)
+    $targets=if($Target -eq 'all'){@('desktop','web')}else{@($Target)}
+    foreach ($part in $targets) {
+        $folderName=if($part -eq 'desktop'){'PowerDesignDesktop'}else{'PowerDesignWeb'}
+        $folder=Join-Path $releaseRoot $folderName
+        if (Test-Path -LiteralPath $folder) { throw "Release exists; choose a new ReleaseId: $folder" }
+    }
     Run-Checked $Python @('-c','import PyInstaller; import sys; assert sys.maxsize>2**32')
     if ($Target -ne 'desktop' -and -not $SkipFrontend) {
         Push-Location (Join-Path $projectRoot 'web_app/frontend')
@@ -28,7 +37,6 @@ try {
             if (Test-Path -LiteralPath 'vite.pcs.config.ts') {Run-Checked 'npx.cmd' @('--no-install','vite','build','--config','vite.pcs.config.ts')}
         } finally { Pop-Location }
     }
-    $targets=if($Target -eq 'all'){@('desktop','web')}else{@($Target)}
     foreach ($part in $targets) {
         $folderName=if($part -eq 'desktop'){'PowerDesignDesktop'}else{'PowerDesignWeb'}
         $folder=Join-Path $releaseRoot $folderName
@@ -45,8 +53,14 @@ try {
             $localExamples=Join-Path $folder 'user_data/examples'
             New-Item -ItemType Directory -Path $localExamples -Force | Out-Null
             Copy-Item -LiteralPath $personalQr -Destination $localExamples
+            $biasSummary=Join-Path $projectRoot 'user_data/qr_startup_personal.json'
+            if (Test-Path -LiteralPath $biasSummary -PathType Leaf) {
+                $biasFolder=Join-Path $folder '_internal/user_data'
+                New-Item -ItemType Directory -Path $biasFolder -Force | Out-Null
+                Copy-Item -LiteralPath $biasSummary -Destination $biasFolder
+            }
         }
-        & (Join-Path $PSScriptRoot 'release_manifest.ps1') -Folder $folder -Write -Target $part -ReleaseId $ReleaseId
+        & (Join-Path $PSScriptRoot 'release_manifest.ps1') -Folder $folder -Write -Target $part -ReleaseId $ReleaseId -Version $projectVersion
         Write-Output "Built complete portable folder: $folder"
     }
     $deliveryReadme=Join-Path $releaseRoot 'README.md'

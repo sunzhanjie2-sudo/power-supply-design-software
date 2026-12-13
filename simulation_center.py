@@ -11,6 +11,12 @@ from simulation_environment_ui import EnvironmentPanel
 ISOLATED = ('FLYBACK', 'QR-FLYBACK', 'ACF-FORWARD')
 
 
+def _field_supported(config):
+    from llc_magnetic_model import integrated
+    topology = _topology(config)
+    return topology in ISOLATED or (topology == 'LLC' and integrated(config))
+
+
 class SimulationCenter:
     def __init__(self, owner, *, system=False):
         self.owner = owner
@@ -41,6 +47,10 @@ class SimulationCenter:
         header = ttk.Frame(outer)
         header.pack(fill='x', pady=(0, 8))
         ttk.Label(header, text='仿真配置中心', font=('Microsoft YaHei UI', -18, 'bold')).pack(side='left')
+        if not system:
+            from help_library import CONTROLLER_MANUAL, open_reader
+            ttk.Button(header, text='控制器参数手册',
+                       command=lambda: open_reader(win, CONTROLLER_MANUAL.slug)).pack(side='left', padx=14)
         if getattr(owner, '_workspace_tasks', None):
             ttk.Button(header, text='返回画布 · 仿真在后台继续', command=owner.on_close).pack(side='right')
         self.note = ttk.Label(outer, style='ResultConclusion.TLabel', wraplength=900, justify='left')
@@ -59,7 +69,7 @@ class SimulationCenter:
         utilities = ScrollableResults(self._add_tab('tools', '设备与模型'))
         utilities.pack(fill='both', expand=True)
         self.environment = EnvironmentPanel(utilities.content, config,
-            field_enabled=not system and _topology(config) in ISOLATED)
+            field_enabled=not system and _field_supported(config))
         self.environment.pack(fill='x', expand=True)
 
     def _add_tab(self, key, label):
@@ -119,7 +129,7 @@ class SimulationCenter:
             self._clear_unit_panels()
             self.loaded_design = revision
         topology = _topology(config)
-        field_enabled = topology in ISOLATED
+        field_enabled = _field_supported(config)
         if self.environment.field_enabled != field_enabled:
             if self.running():
                 self._show_note('运行中 · 任务结束后可按新拓扑配置。')
@@ -138,12 +148,13 @@ class SimulationCenter:
             return None
         existing = self.panels.get(key)
         from spice_ui import supports_design
-        if not field_enabled or (key == 'joint' and not supports_design(self._parameters())):
+        if not field_enabled or (key == 'joint' and (topology not in ISOLATED or not supports_design(self._parameters()))):
             if existing and existing.job is not None:
                 return existing
             self.panels.pop(key, None)
             if topology == 'LLC':
-                reason = '暂未接入 · LLC 当前支持电路仿真。'
+                reason = ('请在磁件页选择「T1 磁集成」后提取变压器矩阵。' if key == 'field' else
+                          'LLC 可先运行变压器电磁仿真并采用矩阵，再运行电路仿真。')
             elif not field_enabled:
                 reason = '不适用 · 当前拓扑没有可提取的变压器。'
             else:

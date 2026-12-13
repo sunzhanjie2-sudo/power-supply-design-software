@@ -66,7 +66,47 @@ def personal_qr_with_margin(config):
             updated['parasitic_config']['coss'] = params['Coss']
         updated.get('__real_parts', {}).get('selections', {}).get('Q1', {}).update(key=part['model'])
     _replace_input_bank(updated, ('B32774D4106K000',) * 2, ('B32774P6106K000',) * 2)
+    qr_design_limits(updated)
     return updated
+
+
+def qr_design_limits(config):
+    """Add the nominal design brief to the two 60 V QR teaching circuits."""
+    items = config['component_management']['items']
+    if items.get('Q1', {}).get('model') != 'STP15N95K5':
+        return
+    config.setdefault('external_limits', {'outputs': {'1': dict(
+        voltage_min=57., voltage_max=63., transient_pp=6.)}})
+    if items.get('D_IN', {}).get('model') == 'STTH3R06S':
+        items['D_IN'].setdefault('reverse_test_V', 450.)
+    if items.get('D_B1', {}).get('model') == 'SS3H10-E3/57T':
+        items['D_B1'].setdefault('reverse_test_V', 66.)
+    if items.get('C_SN1', {}).get('model') == 'B32652A1332J000' and not items['C_SN1'].get('ripple_A'):
+        part = _catalog('passive')['B32652A1332J000']
+        items['C_SN1']['ripple_A'] = part['ripple_A']
+        items['C_SN1']['conditions'] = part['conditions'] + '。本例仅作候选件初筛，派生电容值和实际频温另核。'
+    for ref in ('Q1', 'D_IN', 'D_O1', 'D_O2', 'D_B1', 'D_SN1'):
+        if ref in items:
+            apply_current_budget(items[ref])
+
+
+def apply_current_budget(item):
+    """Per-part application budgets, not absolute maximum or surge ratings."""
+    mos = {'STP15N95K5': 3., 'BSC500N20NS3GATMA1': 5., 'IRF9640PbF': 2.,
+           'IPP65R190CFD7': 4., 'DMP6023LE-13': 3., 'CSD17577Q3A': 12., 'CSD17576Q5B': 25.}
+    diode = {'STTH3R06S': 1.5, 'STTH8L06D': 4., 'SS3H10-E3/57T': 2.4,
+             'ES3D-M3/57T': 2., 'US3M': 1., 'STPS5H100B-TR': 3., 'STPST10H100': 6.}
+    model = item.get('model')
+    if model in mos:
+        key, label, budget = 'current_rms_A', '单颗 RMS', mos[model]
+    elif model in diode:
+        key, label, budget = 'current_avg_A', '单颗正向平均', diode[model]
+    else:
+        return
+    if item.get(key) is None:
+        item[key] = budget
+        item['conditions'] = (f'示例设计预算 · {label} {budget:g} A，需按实板散热和结温复核。'
+                              + item.get('conditions', ''))
 
 
 def isolated_low_voltage_with_margin(config):

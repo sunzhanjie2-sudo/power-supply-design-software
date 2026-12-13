@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from power_stage import DEFAULT_PARAMS,compute_operating_point
-from coupled_flyback import solve_coupled_flyback
+from coupled_flyback import _Circuit, solve_coupled_flyback
 
 
 def parameters(outputs=None):
@@ -46,6 +46,27 @@ class CoupledFlybackChecks(unittest.TestCase):
                     meta['P_input_blocking']+sum(meta['P_output_blocking']))
             self.assertAlmostEqual(meta['P_in'],meta['P_out']+losses,delta=1e-4)
 
+    def test_fast_auxiliary_decay_keeps_charge_and_squared_current(self):
+        from coupled_flyback import _Segment, _sample_solution, _segment_integrals
+        # One isolated decay, i(t) = I0 exp(-t/tau). The 10 ns regular grid
+        # and even 65 points over the active interval miss the 5 ns transient.
+        tau, peak, dt = 5e-9, .32, 2.5e-6
+        circuit = _Circuit(np.diag([1e-3, 20*tau]), [.1, 0.], 252., [0.],
+                           [20.], .1, .2, 250., 24e-6)
+        vo = np.zeros(1)
+        active, _, _, flow = circuit._parameters((1,), False, vo)
+        decay = _Segment(0., dt, active, np.array([peak]), vo, flow, False)
+        idle = _Segment(dt, circuit.period-dt, (), vo, vo, None, False)
+        charge = peak*tau*(-np.expm1(-dt/tau))
+        squared = peak**2*tau/2*(-np.expm1(-2*dt/tau))
+        for subdivision in (0, 65):
+            trace = _sample_solution(circuit, [decay, idle], vo, 0., subdivide=subdivision)
+            t, i = trace['t'], trace['i_winding'][1]
+            self.assertTrue(np.all(np.diff(t) > 0))
+            self.assertAlmostEqual(np.trapezoid(i, t)/charge, 1., delta=2e-4)
+            self.assertAlmostEqual(np.trapezoid(i*i, t)/squared, 1., delta=5e-4)
+        self.assertAlmostEqual(_segment_integrals([decay, idle], 2)[1][1]/squared, 1., delta=1e-8)
+
     def test_true_branch_pulse_not_power_proportion(self):
         op=self.multi
         self.assertEqual(op['mode'],'CCM')
@@ -60,6 +81,31 @@ class CoupledFlybackChecks(unittest.TestCase):
         self.assertGreater(light['I_d_pk']/light['I_d_avg'],
                            5*main['I_d_pk']/main['I_d_avg'])
         self.assertNotAlmostEqual(light['V_out'],12.,places=2)
+
+    def test_zero_current_diode_pulse_ends_between_event_samples(self):
+        from scipy.linalg import expm
+        from scipy.optimize import brentq
+
+        matrix = np.array([[100., 48.], [48., 25.]]) * 1e-6
+        circuit = _Circuit(matrix, [1., .1], 48., [.6], [10.], .2, .1, 30., 20e-6)
+        start = np.array([1., 0.])
+        output = np.array([14.26])
+        # Independent affine RL solution while both branches conduct. The
+        # secondary starts at zero, carries positive charge, then blocks.
+        system = np.zeros((3, 3))
+        system[:2, :2] = np.linalg.solve(matrix, -np.diag([1., 10.1]))
+        system[:2, 2] = np.linalg.solve(matrix, [-30., -14.86])
+        def secondary(t):
+            return (expm(t * system) @ np.r_[start, 1.])[1]
+        self.assertGreater(secondary(10e-9), 0.)
+        extinction = brentq(secondary, 10e-9, 1e-6, xtol=1e-17)
+        for horizon in (24e-6, 48e-6):
+            end, segments = circuit._phase(start, False, horizon, output, 0.)
+            self.assertEqual([s.active for s in segments], [(0, 1), (0,), ()])
+            self.assertAlmostEqual(segments[0].dt, extinction, delta=1e-15)
+            _, charge = segments[0].flow.values(start, segments[0].voltage, extinction)
+            self.assertGreater(charge[1], 0.)
+            np.testing.assert_array_equal(end, [0., 0.])
 
     def test_clamp_is_finite_and_connected_back_to_input(self):
         op=self.multi; wf=op['coupled_solution']; meta=op['coupled_model']
@@ -116,6 +162,9 @@ class CoupledFlybackChecks(unittest.TestCase):
         for child in result['output_ops']+[result['aggregate_op']]:
             self.assertEqual(child['clamp']['L_leak'],0)
             self.assertEqual(child['clamp']['V_peak'],child['clamp']['V_plateau'])
+        # The analytic ratio below assumes a 0.7 V rectifier and a 0.7 V
+        # blocking diode on each rail; the catalogue defaults can differ.
+        p.update(Vf_diode=.7, Vf_dout=.7, d_out_enable=True)
         p['outputs'][1]['Ns']=4
         changed = solve(p)
         # Unregulated voltages now follow actual turns, rather than being

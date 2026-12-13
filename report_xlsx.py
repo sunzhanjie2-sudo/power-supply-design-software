@@ -271,9 +271,11 @@ def write_acceptance_details(sheet, row, snapshot, labels, rows, *, bom_in_desig
 
 
 def write_review_summary(sheet,row,snapshot,labels):
-    from report_acceptance_tables import summary_tables, SUMMARY_HEADERS, PENDING_HEADERS
+    from report_acceptance_tables import summary_tables, SUMMARY_HEADERS, PENDING_HEADERS, next_action
     line, failed, pending = summary_tables(snapshot,labels)
     row = layout.note(sheet,row,line)
+    if action := next_action(failed, pending):
+        row = layout.note(sheet,row,action)
     if failed:
         row = layout.band(sheet,row,'验收超限项')
         sheet.review_index.update({key:row+i for i,(key,_) in enumerate(failed,1)})
@@ -300,7 +302,7 @@ def append_transformer_figure(sheet, row, range_result):
 
 def _design_conclusion_sheet(range_result, cases, acceptance, common, navigation, name,
                              acceptance_target):
-    from input_range_report import _metrics, METRICS, _finite, _worse
+    from input_range_report import _metrics, METRICS, _finite, _worse, _metric_label
 
     evidence_labels, evidence_rows = acceptance_columns(acceptance, range_result)
     width = 8 if len(evidence_labels) == 1 else 17
@@ -341,7 +343,7 @@ def _design_conclusion_sheet(range_result, cases, acceptance, common, navigation
         cells = [v*scale if _finite(v) else None for v in values]
         if len(cases) == 2:
             cells.append(_worse(*values,direction))
-        rows.append((label,unit,*cells))
+        rows.append((_metric_label(key,label,cases),unit,*cells))
     headers = ['计算指标','单位', *[case_heading(case,len(cases)) for case in cases]]
     if len(cases) == 2:
         headers.append('较不利端点')
@@ -364,7 +366,7 @@ def _design_conclusion_sheet(range_result, cases, acceptance, common, navigation
 def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
                                   mos_real_time=False, comparison=None, corners=None,
                                   tolerance_result=None, sheet_prefix='', acceptance=None,
-                                  acceptance_target=None):
+                                  acceptance_target=None, progress=None):
     """Project a frozen design calculation to reusable workbook sheets."""
     cases = report_cases(range_result)
     endpoints = range_result['cases']
@@ -372,13 +374,15 @@ def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
     column_count = 8 if single else 17
     from docx import Document
     from report_docx import export_design_docx
-    from input_range_report import _metrics, METRICS, _worse
+    from input_range_report import _metrics, METRICS, _worse, _metric_label
     content, details = [], []
     overlay = combined_bode(cases)
     for case in cases:
         if case.get('error') or not case.get('result'):
             content.append({key:OrderedDict() for key in MODULES}); continue
         res = case['result']; doc = Document()
+        if progress:
+            progress(f"{case['id']} · 生成工作表所需的图表和器件数据。")
         details.append(export_design_docx('',case['p'],res['op'],res['wf'],res,
             models=case.get('models'),loop_error=case.get('loop_error'),
             corners=case.get('corners') or (corners if case['id']=='Vinmin' else None),
@@ -429,7 +433,7 @@ def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
                 sheet.heights[row] = 30
                 for side, value in enumerate(vals):
                     offset = side*9
-                    sheet.span(row,offset,4,label,6 if index%2 else 0)
+                    sheet.span(row,offset,4,_metric_label(key,label,[cases[side]]),6 if index%2 else 0)
                     valid = value is not None and math.isfinite(float(value))
                     numeric = value if valid else '未定义'
                     fmt = number_format(value,unit) if valid else None
@@ -498,13 +502,15 @@ def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
 
 def export_input_range_xlsx(path, range_result, *, compensation_state=None,
                             mos_real_time=False, comparison=None, corners=None,
-                            tolerance_result=None):
+                            tolerance_result=None, progress=None):
     """Save the standalone workbook without changing the design or its evidence."""
     if range_result['base_spec']['topology'] == 'LLC':
         from llc_report import export_xlsx
         return export_xlsx(path,range_result)
     sheets, metadata = build_input_range_xlsx_sheets(
         range_result, compensation_state=compensation_state, mos_real_time=mos_real_time,
-        comparison=comparison, corners=corners, tolerance_result=tolerance_result)
+        comparison=comparison, corners=corners, tolerance_result=tolerance_result, progress=progress)
+    if progress:
+        progress(f'写入 {len(sheets)} 个工作表与检查索引。')
     save_workbook(path,sheets)
     return dict(path=str(path),**metadata)

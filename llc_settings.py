@@ -45,6 +45,9 @@ DEFAULTS = {
 def effective(p):
     """Overlay only missing values. The transformer ratio follows integer turns when set."""
     result = dict(DEFAULTS, **p)
+    fixed = result.get('_fixed_transformer') or {}
+    if fixed and (result.get('llc_magnetic_config') or {}).get('mode') == 'integrated':
+        result.update({key:fixed[key] for key in ('Np','Ns') if fixed.get(key)})
     np, ns = result.get('Np', 0), result.get('Ns', 0)
     if np and ns:
         result['N'] = np / ns
@@ -68,16 +71,18 @@ def validate(p):
     for key in positive:
         if not isinstance(q[key], (int, float)) or not math.isfinite(q[key]) or q[key] <= 0:
             raise ValueError(f'{key} 应为大于零的有限数值')
+    from llc_magnetic_model import magnetic_model
+    has_external = not magnetic_model(q)['integrated']
     for key in DEFAULTS.keys() - {'llc_bridge', *positive}:
+        if not has_external and key.startswith('llc_lr_'):
+            continue
         if isinstance(q[key], bool) or not isinstance(q[key], (int, float)) or not math.isfinite(q[key]) or q[key] < 0:
             raise ValueError(f'{key} 应为非负有限数值')
     for key, minimum, maximum in (('llc_lr_turns', 0, 1000), ('llc_lr_strands', 1, 5000)):
-        if int(q[key]) != q[key] or not minimum <= q[key] <= maximum:
+        if has_external and (int(q[key]) != q[key] or not minimum <= q[key] <= maximum):
             raise ValueError(f'{key} 应为 {minimum} 至 {maximum} 的整数')
-    if bool(q['llc_lr_window_width']) != bool(q['llc_lr_window_height']):
+    if has_external and bool(q['llc_lr_window_width']) != bool(q['llc_lr_window_height']):
         raise ValueError('Lr 净绕线窗口轴宽与径深须同时填写，均为零时采用磁芯目录估计')
-    if q['llc_lr_leakage_H'] >= q['llc_lr']:
-        raise ValueError('计入 Lr 的原边折算漏感必须小于总谐振电感 Lr')
     if q['llc_fmin'] >= q['llc_fmax']:
         raise ValueError('LLC 最低开关频率须小于最高频率')
     if q['llc_dead_time'] >= 0.25 / q['llc_fmax']:

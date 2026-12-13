@@ -40,29 +40,65 @@ def _wire(occ, contour, z):
     return occ.addWire([occ.addLine(start, end) for start, end in zip(tags, tags[1:] + tags[:1])], checkClosed=True)
 
 
+def _simplify_path(path):
+    a, b = path[0], path[-1]
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length_sq = dx*dx + dy*dy
+    if len(path) < 3 or not length_sq:
+        return path
+    def distance(point):
+        amount = min(1., max(0., ((point[0]-a[0])*dx + (point[1]-a[1])*dy) / length_sq))
+        return math.dist(point, (a[0]+amount*dx, a[1]+amount*dy))
+    far = max(range(1, len(path)-1), key=lambda index: distance(path[index]))
+    if distance(path[far]) <= OUTLINE_TOLERANCE_MM:
+        return [a, b]
+    return _simplify_path(path[:far+1])[:-1] + _simplify_path(path[far:])
+
+
 def _outline(contour):
     """Bound chord deviation from the reference contour without moving its vertices."""
     points = [tuple(point) for point in contour]
     if points[0] == points[-1]:
         points.pop()
     second = max(range(1, len(points)), key=lambda index: math.dist(points[0], points[index]))
-
-    def simplify(path):
-        a, b = path[0], path[-1]
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        length_sq = dx*dx + dy*dy
-        if len(path) < 3 or not length_sq:
-            return path
-        def distance(point):
-            amount = min(1., max(0., ((point[0]-a[0])*dx + (point[1]-a[1])*dy) / length_sq))
-            return math.dist(point, (a[0]+amount*dx, a[1]+amount*dy))
-        far = max(range(1, len(path)-1), key=lambda index: distance(path[index]))
-        if distance(path[far]) <= OUTLINE_TOLERANCE_MM:
-            return [a, b]
-        return simplify(path[:far+1])[:-1] + simplify(path[far:])
-
-    result = simplify(points[:second+1])[:-1] + simplify(points[second:] + [points[0]])[:-1]
+    result = _simplify_path(points[:second+1])[:-1] + _simplify_path(points[second:] + [points[0]])[:-1]
     return result if len(result) >= 3 else points
+
+
+def _mating_outlines(contours):
+    """Keep the yoke and return legs on the same chords along coincident CAD edges."""
+    rings = []
+    owners = {}
+    for index,contour in enumerate(contours):
+        ring = [tuple(p) for p in contour]
+        if ring[-1]==ring[0]:
+            ring.pop()
+        rings.append(ring)
+        for a,b in zip(ring,ring[1:]+ring[:1]):
+            owners.setdefault(tuple(sorted((a,b))),set()).add(index)
+    outlines=[]
+    for ring in rings:
+        groups=[owners[tuple(sorted((a,b)))] for a,b in zip(ring,ring[1:]+ring[:1])]
+        joins=[i for i,group in enumerate(groups) if group!=groups[i-1]]
+        if not joins:
+            if len(groups[0])==1:
+                outlines.append(_outline(ring))
+            else:
+                start=ring.index(min(ring))
+                points=ring[start:]+ring[:start]
+                forward=points[1]<points[-1]
+                canonical=points if forward else points[:1]+points[:0:-1]
+                reduced=_outline(canonical)
+                outlines.append(reduced if forward else reduced[:1]+reduced[:0:-1])
+            continue
+        reduced=[]
+        for a,b in zip(joins,joins[1:]+joins[:1]):
+            segment=ring[a:b+1] if a<b else ring[a:]+ring[:b+1]
+            path=(_simplify_path(segment) if segment[0]<segment[-1]
+                  else _simplify_path(segment[::-1])[::-1])
+            reduced.extend(path[:-1])
+        outlines.append(reduced if len(reduced)>=3 else ring)
+    return outlines
 
 
 def _extrusion(occ, contour, holes, z, height):
@@ -89,13 +125,13 @@ def write_catalog_core(name, destination, *, gap_mm, spacer=False):
         occ = gmsh.model.occ
         shift = gap_mm / 2 if spacer else 0.
         yoke_holes = [_outline(points) for points in profile.get('yoke_holes_xy_mm') or []]
-        yoke_outline = _outline(profile['yoke_xy_mm'])
+        yoke_outline,*return_outlines = _mating_outlines([profile['yoke_xy_mm'],*profile['returns_xy_mm']])
         yokes = [_extrusion(occ, yoke_outline, yoke_holes, z, height-window)
                  for z in (-height-shift, window+shift)]
         leg_holes = profile.get('returns_holes_xy_mm') or [[] for _ in profile['returns_xy_mm']]
         leg_z_height = [(-window-shift, window), (shift, window)] if shift else [(-window, 2*window)]
-        legs = [_extrusion(occ, _outline(contour), [_outline(points) for points in holes or []], z, length)
-                for contour, holes in zip(profile['returns_xy_mm'], leg_holes, strict=True)
+        legs = [_extrusion(occ, contour, [_outline(points) for points in holes or []], z, length)
+                for contour, holes in zip(return_outlines, leg_holes, strict=True)
                 for z, length in leg_z_height]
         center_length = window if spacer else window-gap_mm/2
         center = []

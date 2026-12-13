@@ -60,6 +60,19 @@ def build():
     for name in list(items):
         if name.startswith(('C_IN', 'C_O')):
             items.pop(name)
+    selections = example.get('__real_parts', {}).get('selections', {})
+    for ref in list(selections):
+        if ref.startswith(('C_IN', 'C_O')):
+            selections.pop(ref)
+    for bank,prefix,voltage in (('input_capacitors','C_IN',50.), ('output_capacitors','C_O',25.)):
+        for index,cap in enumerate(example[bank],1):
+            ref = f'{prefix}{index}'
+            film = cap['C'] < 20e-6
+            items[ref] = dict(manufacturer='教学合成数据',model=f"RLC {cap['C']*1e6:g} µF · {ref}",
+                              package='等效模型',capacitor_type='film' if film else 'electrolytic',
+                              voltage_V=voltage,ripple_A=1. if film else 2.,
+                              conditions='教学假设，额定电压和稳态纹波能力仅用于分流教学。',
+                              note='合成阻抗曲线，无对应商品型号或实测记录。')
     example['__example_note'] = '并联电容扫频和热阻为合成教学数据。固定 ESR 取同一模型在 100 kHz 的实部。'
     (EXAMPLES / '24W_BUCK_CAP_IMPEDANCE.json').write_text(
         json.dumps(example, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

@@ -81,17 +81,35 @@ def export_report(result,destination):
     status=[f"需复核 {len(reviews)} 项（{'、'.join(reviews)}）"] if reviews else []
     if missing:status.append(f"{missing} 项待补数据")
     verdict='，'.join(status) or STATE['pass']
+    focus = [(c['name'], STATE[c['state']], c.get('note','')) for c in result['checks']
+             if c['state'] in ('review','undefined')]
+    focus_header = ['需关注的指标','判定','核对依据']
+    tight = min(corners, key=lambda c:c['dropout_margin'])
+    hot = max((c for c in corners if c['T_j'] is not None), key=lambda c:c['T_j'], default=None)
+    boundary = f"最小压差裕量为 {tight['dropout_margin']:.4g} V（输入 {tight['V_in']:g} V）。"
+    boundary += (f"稳压工况中，输入 {hot['V_in']:g} V、输出 {hot['I_out']:g} A 时估算结温最高。"
+                 if hot else "所有工况均压差不足，暂无稳压状态下的结温估算。")
+    accuracy = f"标称输出 {p['V_out']:g} V，设定精度 ±{p['accuracy_pct']:g}%。"
+    if hot:
+        accuracy += f"稳压时输出范围 {fmt(hot['V_out_min'])}～{fmt(hot['V_out_max'])} V。"
     if suffix=='.json':path.write_text(json.dumps(result,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
     elif suffix=='.docx':
         from docx_layout import new_document,paragraph,table,figure,equation,finalize_book_report
         doc=new_document('LDO 线性稳压器设计报告',(p.get('__web_project_title','')+'  '+input_label).strip(),'LDO 静态设计与器件检查')
         doc.add_heading('关键结论',1)
-        paragraph(doc,verdict+'。').runs[0].bold=True
+        from report_architecture import conclusion_line
+        conclusion_line(doc,verdict+'。','review' if reviews else 'undefined' if missing else 'pass')
+        paragraph(doc,boundary)
+        paragraph(doc,accuracy)
         table(doc,['最高估算结温 / °C','最大芯片损耗 / W'],[[fmt(result['worst']['T_j']),fmt(result['worst']['P_chip'])]])
-        figure(doc,circuit_png(p),'LDO 参考连接与器件位号；实际引脚、EN/PG与接线按所选芯片规格书')
+        if focus:
+            table(doc,focus_header,focus,[2,1.15,3.8])
+        doc.add_heading('参考电路与计算方法',1)
+        figure(doc,circuit_png(p),'LDO 参考连接与器件位号。EN、PG 及引脚接法见所选器件资料。')
         for formula in ['Iin = Iout + Idiv + Iq','Pchip = (Vin - Vout)·(Iout + Idiv) + Vin·Iq','Tj = Ta + Pchip·θja','η = Pout/Pin']:
             equation(doc,formula)
-        paragraph(doc,'Iq 为接地电流；Idiv 为外部分压电流，固定输出时取零。θja 为实际板级条件下的有效结至环境热阻。上述损耗、效率及结温采用标称输出电压。',True)
+        paragraph(doc,'Vin 和 Vout 为输入、输出电压（V）。Iin、Iout、Idiv、Iq 分别是输入、负载、分压和接地电流（A）。固定输出时 Idiv 取零。',True)
+        paragraph(doc,'Pchip、Pin、Pout 分别为芯片损耗、输入功率和输出功率（W）。θja 为板级结至环境热阻（K/W）。Ta 是环境温度，Tj 是估算结温（°C）。效率 η 为输出与输入功率之比。计算采用标称输出电压。',True)
         for title,rows in modules(result):doc.add_heading(title,1);table(doc,['参数 / 位号','值 / 资料','单位 / 判定'],[(a,fmt(b),fmt(c))for a,b,c in rows],[2.7,1.9,2.5])
         for title,headers,rows in stress_tables(result):
             doc.add_heading(title,1)
@@ -111,6 +129,14 @@ def export_report(result,destination):
         summary=book.create_sheet('关键结论')
         summary.append(['输入','检查结论','最高结温 / °C','最大芯片损耗 / W'])
         summary.append([input_label,verdict,result['worst']['T_j'],result['worst']['P_chip']])
+        summary.append([boundary])
+        summary.merge_cells('A3:D3')
+        summary.append([accuracy])
+        summary.merge_cells('A4:D4')
+        if focus:
+            summary.append(focus_header)
+            for item in focus:
+                summary.append(item)
         for title,rows in modules(result):
             sheet=book.create_sheet(title);sheet.append(['参数 / 位号','值 / 资料','单位 / 判定'])
             for row in rows:sheet.append(list(row))
@@ -131,7 +157,11 @@ def export_report(result,destination):
         sheet=book.create_sheet('功率与输出范围');sheet.append(['工况','Iin / A','Pin / W','Pout / W','Vout,min / V','Vout,max / V'])
         for c in corners:sheet.append([c['id'],c['I_in'],c['P_in'],c['P_out'],c['V_out_min'],c['V_out_max']])
         for sheet in book:
-            sheet.freeze_panes='A3';sheet.auto_filter.ref=sheet.dimensions
+            sheet.freeze_panes='A3' if sheet.title==corner_sheet else 'A2'
+            if sheet.title not in (corner_sheet,'模型边界','关键结论'):
+                sheet.auto_filter.ref=sheet.dimensions
+            sheet.sheet_view.showGridLines=False
+            sheet.print_title_rows='1:2' if sheet.title==corner_sheet else '1:1'
             for c in sheet[1]:c.font=Font(color='FFFFFF',bold=True);c.fill=PatternFill('solid',fgColor='173B64')
             for col in sheet.columns:
                 sheet.column_dimensions[col[0].column_letter].width=18 if sheet.title in (corner_sheet,'功率与输出范围','电容耐压与纹波电流','电阻功耗') else 48
@@ -145,6 +175,11 @@ def export_report(result,destination):
                 for row in (3,4):
                     for col,label,rows in groups:sheet.cell(row,col+4).number_format='0.0%'
             if sheet.title=='模型边界':sheet.column_dimensions['A'].width=110
+        summary['B2'].font=Font(bold=True,color='A12D24' if reviews else '84520F' if missing else '14624D')
+        if focus:
+            for cell in summary[5]:
+                cell.font=Font(bold=True,color='173B64')
+                cell.fill=PatternFill('solid',fgColor='E1EEFA')
         book.save(path)
     else:raise ValueError('LDO 报告只支持 Word、Excel 或 JSON')
     return dict(path=str(path),media_type={'.json':'application/json','.xlsx':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','.docx':'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}[suffix])

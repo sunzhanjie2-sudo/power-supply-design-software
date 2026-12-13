@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+from . import schematic_plates as plates
 from matplotlib.patches import Circle, Rectangle
 
 from docs.derivations.illustrations import BLUE, INK, MUTED, ORANGE, TEAL, figure, panel_label
@@ -78,39 +79,7 @@ def buck_capacitor():
 
 
 def boost_paths():
-    fig, axes = _stack(('(a)  开通　输入给电感充磁，电容给负载供电',
-                        '(b)  关断　输入和电感串接，经 D 补充输出电荷'), height=4.35)
-    for ax,on in zip(axes,(True,False)):
-        _diagram(ax,(0,9),(0,2.75))
-        y, ground, x = 2.0,.36,3.75
-        source_color = BLUE
-        output_color = MUTED if on else ORANGE
-        _wire(ax,(.75,y),(1.45,y),color=source_color)
-        _coil(ax,1.45,2.8,y,source_color)
-        _wire(ax,(2.8,y),(x,y),(4.75,y),color=source_color if on else ORANGE)
-        _wire(ax,(5.72,y),(7.95,y),(7.95,1.54),color=output_color)
-        if on:
-            _wire(ax,(x,ground),(.75,ground),color=BLUE)
-            _wire(ax,(x,ground),(6.42,ground),color=MUTED)
-            _wire(ax,(7.95,.86),(7.95,ground),(6.42,ground),color=TEAL)
-        else:
-            _wire(ax,(7.95,.86),(7.95,ground),(.75,ground),color=ORANGE)
-        for xx,label,ink in [(.75,'$V_g$',BLUE),(x,'S',BLUE if on else MUTED),
-                             (6.42,'C',TEAL),(7.95,'R',TEAL if on else ORANGE)]:
-            _wire(ax,(xx,y),(xx,1.54),color=ink)
-            _cell(ax,xx,1.20,label,color=ink,width=.58)
-            _wire(ax,(xx,.86),(xx,ground),color=ink)
-        _cell(ax,5.24,y,'D  →',color=output_color,width=.98)
-        _node(ax,x,y,'开关节点')
-        _node(ax,6.42,y,'输出端')
-        _flow(ax,(.88,y),(1.27,y),BLUE)
-        _flow(ax,(6.69,y),(7.38,y),TEAL if on else ORANGE)
-        if on:
-            _flow(ax,(x,.85),(x,.47),BLUE)
-        else:
-            _flow(ax,(4.02,y),(4.58,y),ORANGE)
-        ax.text(2.13,2.52,'电感 L',ha='center',color=BLUE)
-    return fig
+    return plates.boost()
 
 
 def boost_charge():
@@ -167,32 +136,7 @@ def buck_period_map():
 
 
 def flyback_path():
-    fig, (left,right) = _pair(('(a)  主开关导通　原边储能','(b)  主开关关断　副边传能'))
-    for ax,on in ((left,True),(right,False)):
-        _diagram(ax,(0,5.15),(.1,5.1))
-        p,s = (BLUE,MUTED) if on else (MUTED,ORANGE)
-        _wire(ax,(.60,1),(.60,4.05),(1.64,4.05),(1.64,3.65),color=p)
-        _wire(ax,(1.64,1.65),(1.64,1),(.60,1),color=p)
-        _cell(ax,.60,2.5,'$V_g$',color=p,width=.6)
-        _cell(ax,1.64,1.33,'S',color=p,width=.52,height=.39)
-        _wire(ax,(3.06,3.65),(3.06,4.05),(4.62,4.05),(4.62,1),(3.06,1),(3.06,1.65),color=s)
-        _cell(ax,3.89,4.05,'D  →',color=s,width=.82,height=.56)
-        _cell(ax,4.62,2.5,'C ∥ R',color=s,width=.8)
-        for x,col,side in ((1.64,p,1),(3.06,s,-1)):
-            for yy in np.arange(1.65,3.65,.5):
-                q=np.linspace(0,np.pi,24)
-                ax.plot(x+side*.24*np.sin(q),yy+.25*(1-np.cos(q)),color=col,lw=1.65)
-        for x in [2.25,2.45]:
-            _wire(ax,(x,1.65),(x,3.65),color=MUTED)
-        _node(ax,1.64,3.87,color=p)
-        _node(ax,3.06,1.31,color=s)
-        if on:
-            _flow(ax,(.94,4.05),(1.41,4.05),p)
-            ax.text(2.38,.46,'副边整流管反偏',ha='center',color=MUTED)
-        else:
-            _flow(ax,(4.62,3.64),(4.62,3.02),s)
-            ax.text(2.38,.46,'电流从副边非同名端流出',ha='center',color=s,fontsize=8.5)
-    return fig
+    return plates.flyback()
 
 
 def flyback_current_ref():
@@ -271,21 +215,7 @@ def rcd_transition():
 
 
 def cross_nodes():
-    fig=figure(height=3.52)
-    ax=fig.subplots()
-    _diagram(ax,(0,9.7),(0,5.2))
-    for y,route,ref in [(4.15,'OUT1','30.000 V'),(2.65,'OUT2','11.508 V'),(1.15,'OUT3','3.583 V')]:
-        _coil(ax,1.20,2.22,y,BLUE)
-        _wire(ax,(2.22,y),(8.89,y),color=BLUE)
-        for x,label in [(3.08,'整流管'),(6.20,'防反管')]:
-            _cell(ax,x,y,label,color=ORANGE,width=1.16,height=.55)
-        _node(ax,4.76,y,'电容端',color=TEAL,offset=(0,.38))
-        _node(ax,8.37,y,ref,color=BLUE,offset=(0,.38))
-        ax.text(.45,y,route,ha='left',va='center',color=BLUE)
-        ax.text(8.37,y-.49,'负载端参考',ha='center',fontsize=8.5)
-    _flow(ax,(4.76,4.15),(4.76,3.67),TEAL)
-    ax.text(4.76,3.49,'SSR 取样点',ha='center',va='center',color=TEAL,fontsize=8.7)
-    return fig
+    return plates.secondaries(3)
 
 
 def cross_matrix():
@@ -377,26 +307,7 @@ def cross_corner_span():
 
 
 def forward_paths():
-    fig,axes=_stack(('(a)  导通　次级直接向输出电感传能',
-                     '(b)  复位　原边钳位与输出续流独立'),height=4.38)
-    for ax,on in zip(axes,(True,False)):
-        _diagram(ax,(0,9),(0,2.55))
-        col=BLUE if on else ORANGE
-        _cell(ax,1.23,1.42,'主开关\n输入供电' if on else '辅助开关\n钳位复位',color=col,width=1.75,height=.91)
-        _cell(ax,3.36,1.42,'变压器',color=col,width=1.30,height=.75)
-        _cell(ax,5.21,1.42,'正向管' if on else '续流管',color=col,width=1.12)
-        _coil(ax,6.05,7.27,1.42,TEAL)
-        _cell(ax,8.14,1.42,'输出',color=TEAL,width=1.07)
-        _flow(ax,(2.16,1.42),(2.69,1.42),col)
-        if on:
-            _flow(ax,(4.10,1.42),(4.58,1.42),col)
-        else:
-            _wire(ax,(4.15,.57),(5.21,.57),color=TEAL)
-            _flow(ax,(5.21,.57),(5.21,1.03),TEAL)
-        _wire(ax,(5.8,1.42),(6.05,1.42),color=TEAL)
-        _flow(ax,(7.3,1.42),(7.6,1.42),TEAL)
-        ax.text(6.59,1.86,'$L_o$',ha='center',color=TEAL)
-    return fig
+    return plates.forward()
 
 
 def forward_clamp_cap():
@@ -609,23 +520,7 @@ def llc_state_loop():
 
 
 def llc_bridge_capacitors():
-    fig,(left,right)=_pair(('(a)  半桥　两只管共用一个变动节点',
-                            '(b)  全桥　两个节点等幅反向移动'),height=4.23)
-    for ax in (left,right):
-        _diagram(ax,(0,5),(0,5.5))
-        for y,label in [(4.63,'+ 母线'),(.83,'− 母线')]:
-            _wire(ax,(.55,y),(4.5,y),color=INK)
-            ax.text(.6,y+.19,label,fontsize=9)
-    for ax,xs in [(left,[2.5]),(right,[1.6,3.7])]:
-        for i,x in enumerate(xs):
-            color=BLUE if i==0 else ORANGE
-            _wire(ax,(x,.83),(x,4.63),color=color)
-            _cell(ax,x,3.75,'$C_{oss}$',color=color,width=1.04,height=.54)
-            _cell(ax,x,1.7,'$C_{oss}$',color=color,width=1.04,height=.54)
-            _node(ax,x,2.7,'$v_a$' if i==0 else '$v_b$',color=color,offset=(-.34,0))
-            _flow(ax,(x+.32,2.5 if i==0 else 3.0),(x+.32,3.0 if i==0 else 2.5),color)
-        ax.text(2.55,.34,'量单节点' if ax==left else '量 $v_a-v_b$',ha='center',color=TEAL)
-    return fig
+    return plates.bridge_caps()
 
 
 def llc_hhc_threshold():

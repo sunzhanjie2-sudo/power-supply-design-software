@@ -8,6 +8,8 @@ from xlsx_report_writer import Sheet, WIDTHS, fitted_height, number_format
 
 DEFAULT_WIDTHS = (20, 16, 16, 15, 15, 15, 15, 17)
 _STATE_STYLE = {
+    '满足': 11, '待补规格或结果': 8, '证据已失效': 8, 'stale': 8,
+    '超出限值': 10, '不满足': 10,
     'pass': 11, '通过': 11, '完成': 11, '模型内满足': 11, '符合': 11,
     'fail': 10, '失败': 10, '未通过': 10, '超限': 10, '不通过': 10,
     'review': 8, '待复核': 8, '需复核': 8, '超差': 8, '部分完成': 8, '待补充': 8,
@@ -82,7 +84,7 @@ def table(sheet, row, headers, rows, *, spans=None, state_col=None):
         height = 24
         for j,(value,(col,count,width)) in enumerate(zip(values,columns)):
             style, fmt = (6 if i%2==0 else 0), None
-            if j == state_col:
+            if j == state_col or (state_col is None and headers[j] in ('结论','判定','状态') and value in _STATE_STYLE):
                 style = _STATE_STYLE.get(str(value), style)
                 value = _STATE_LABEL.get(str(value), value)
             if isinstance(value,Real) and not isinstance(value,bool):

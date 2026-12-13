@@ -112,6 +112,32 @@ class ClampChecks(unittest.TestCase):
         self.assertEqual(explicit['L_leak'],3e-6)
         self.assertAlmostEqual(explicit['P_res'],3.*legacy['P_res'])
 
+    def test_matrix_rcd_recovers_charge_between_fft_samples(self):
+        from flyback_clamp import _clamp_fft_current, rcd_capacitor_voltage
+        # A triangular 2 A pulse sits entirely between two sample instants.
+        period = 10e-6
+        op = dict(Ts=period, coupled_solution=dict(
+            t=period*np.array([0., .241, .242, .243, 1.]),
+            i_clamp=np.array([0., 0., 2., 0., 0.])))
+        rcd = dict(V_clamp=100., R_snub=50e3, C_snub=1e-8)
+        t = np.arange(300)*period/100
+        self.assertEqual(np.max(clamp_current(t, op)), 0.)
+        current = _clamp_fft_current(t, op).reshape(3, 100)
+        np.testing.assert_allclose(current.sum(axis=1)*t[1], .002*period, rtol=1e-11)
+        v = rcd_capacitor_voltage(t, op, rcd).reshape(3, 100)
+        np.testing.assert_allclose(v.mean(axis=1), 100., atol=1e-10)
+        self.assertGreater(np.ptp(v), 0.)
+        np.testing.assert_allclose(v[0], v[-1], atol=1e-10)
+
+    def test_matrix_plateau_is_not_biased_by_local_sample_density(self):
+        p, op = setup()
+        for count in (2, 501):
+            t = np.r_[0., np.linspace(.7, .71, count), .72, .85, .99, 1.]
+            v = np.where((t >= .72) & (t < 1.), 50., np.where(t >= .7, 54., 0.))
+            op['coupled_solution'] = dict(t=t*op['Ts'], v_sw=v, i_clamp=np.zeros_like(v))
+            attach_clamp(op,p)
+            self.assertEqual(op['clamp']['V_plateau'], 50.)
+
     def test_matrix_nonuniform_grid_and_clamp_metadata(self):
         p,op=setup()
         period=op['Ts']

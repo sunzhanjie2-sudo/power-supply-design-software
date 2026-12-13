@@ -82,17 +82,24 @@ def _build_loop_models(p, op):
         return (gvc,gc,gvc*gc),SimpleNamespace(model_note=note,qr_linearization=detail,
             loop_metadata=getattr(gvc,'_loop_metadata',None),mode='BCM')
     source, solved = p, op
+    psr = source.get('feedback_mode') == 'PSR-MP6005'
+    if psr:
+        if solved.get('regulation_region') != 'PWM':
+            raise ValueError('MP6005 轻载 PFM：不提供 PWM Bode 裕度')
+        from mp6005 import design_psr
+        detail = solved.get('psr')
+        if detail is None:
+            from loss_model import magnetics_design
+            from isolated_outputs import multi_magnetics
+            md = multi_magnetics(solved,source) if solved.get('outputs') else magnetics_design(solved,p)
+            detail = design_psr(source,solved,md.get('transformer'))
+        if p['K'] < 1 and p['Kc'] > 1 and all(r['P_out'] > 0 for r in solved.get('outputs', [])):
+            from psr_loop import build_sampled_loop
+            return build_sampled_loop(source, solved, detail)
+        if source.get('psr_sample_fraction', 0):
+            raise ValueError('指定采样位置需要有限漏感、有效钳位和各路正负载')
     if op.get('aggregate_op'):
         p, op = dict(op['aggregate_params']), op['aggregate_op']
-        if solved.get('outputs'):
-            # Secondary voltages are constrained by the nominal turns ratios.
-            # Refer all stored capacitor energy to the selected feedback rail.
-            from capacitor_banks import total
-            p['C_out'] = sum(total(r)
-                             *(r['V_out']/op['V_out'])**2 for r in solved['outputs'])
-    psr = source.get('feedback_mode') == 'PSR-MP6005'
-    if psr and solved.get('regulation_region') != 'PWM':
-        raise ValueError('MP6005 轻载 PFM：不提供 PWM/SSR Bode 裕度；需时域仿真与实测')
     topo = p['topology']
     if uses_dcm_peak_energy(source,solved):
         # Each fully demagnetised cycle delivers eta*L*Ipk²/2. Linearising
@@ -116,7 +123,17 @@ def _build_loop_models(p, op):
     # Freeze the design efficiency at this operating point. The ideal core
     # sees U=Vo/eta, R_eq=R/eta; map its output gain back to the real Vo.
     # This is an engineering approximation, NOT a dynamic loss model.
-    if p.get('output_capacitors') is not None:
+    if solved.get('outputs'):
+        # Yref = sum((Ns_i/Ns_ref)^2 Y_i). Match the first two terms of its
+        # low-frequency expansion, including legacy and explicit RC banks.
+        from output_capacitors import branches
+        p = dict(p)
+        terms = [(p['N']/child['N'], c, r)
+                 for rail,child in zip(solved['outputs'], solved['output_ops'])
+                 for c,r in branches(rail)]
+        p['C_out'] = sum(a*a*c for a,c,r in terms)
+        p['Rc'] = sum((a*c)**2*r for a,c,r in terms)/p['C_out']**2
+    elif p.get('output_capacitors') is not None:
         from capacitor_banks import total,bank
         p=dict(p);p['C_out']=total(p)
         p['Rc']=sum(c['ESR']*c['C']**2 for c in bank(p))/p['C_out']**2
@@ -135,17 +152,11 @@ def _build_loop_models(p, op):
            else plant.get_voltage_mode_transfer_function())
     gvc *= op['eta_guess']
     if psr:
-        from mp6005 import design_psr
-        from loss_model import magnetics_design
-        from isolated_outputs import multi_magnetics
-        detail = solved.get('psr')
-        if detail is None:
-            md = multi_magnetics(solved,source) if solved.get('outputs') else magnetics_design(solved,p)
-            detail = design_psr(source,solved,md.get('transformer'))
         s = ct.tf('s')
         gvc *= detail['Hfb']*(1-s*op['Ts']/4)/(1+s*op['Ts']/4)
         gc = Compensator2P2Z(detail['KP'],detail['fz'],detail['fp']).get_transfer_function()
-        plant.model_note = detail['note']
+        plant.model_note = ('当前为理想耦合、缺少有效钳位或含空载支路，采用刚性匝比与半周期延迟的标称估算。'
+                            '此估算未解析辅助绕组采样动态。')
         gvc._load_response_unavailable = 'PSR 补偿环路使用辅助绕组反推值，当前模型缺少实际输出端口的负载动态。'
     else:
         gc = make_compensator(p).get_transfer_function()
@@ -159,6 +170,14 @@ def _build_loop_models(p, op):
     if solved.get('outputs'):
         from multi_output_loop import attach_nominal_context
         attach_nominal_context(gvc, source, solved)
+    if psr:
+        metadata = getattr(gvc, '_loop_metadata', None)
+        if metadata is None:
+            metadata = dict(experimental=False, feedback_output=1,
+                            outputs=[dict(id=1, name='OUT1', voltage=solved['V_out'])])
+            gvc._loop_metadata = metadata
+        metadata.update(kind='mp6005-ideal-ratio', assumptions=plant.model_note,
+                        margin_review_reason='标称匝比模型只供补偿初选，辅助绕组的采样动态待复核。')
     return (gvc, gc, gvc * gc), plant
 
 

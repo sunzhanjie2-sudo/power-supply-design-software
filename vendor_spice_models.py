@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 
 _REF = re.compile(r'Q1|D_O[1-6]')
+_BANK_REF = re.compile(r'Q[1-4]|D[1-4]|D_IN|D_OUT|D_SN1|D_[OBF][1-6]')
 _SYMBOL = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.+-]*')
 _DIODE_CARD = re.compile(r'\.model\s+(\S+)\s+D(?=\s|\(|$)', re.IGNORECASE)
 _FIELDS = {'path', 'subcircuit', 'pins', 'manufacturer', 'part_number', 'source_url', 'sha256'}
@@ -23,7 +24,7 @@ def _text(value, label):
     return value.strip()
 
 
-def normalize_models(raw=None):
+def normalize_models(raw=None, *, bank=False):
     """Normalize project data without reading local files."""
     if raw is None:
         return {}
@@ -31,7 +32,7 @@ def normalize_models(raw=None):
         raise ValueError('原厂 SPICE 模型必须按 Q1、D_O1…D_O6 保存')
     models = {}
     for ref, item in raw.items():
-        if not isinstance(ref, str) or not _REF.fullmatch(ref) or not isinstance(item, dict):
+        if not isinstance(ref, str) or not (_BANK_REF if bank else _REF).fullmatch(ref) or not isinstance(item, dict):
             raise ValueError('无效的原厂 SPICE 器件位号')
         if set(item)-_FIELDS:
             raise ValueError(ref+' 存在未知原厂 SPICE 模型参数')
@@ -44,12 +45,12 @@ def normalize_models(raw=None):
         if source.scheme != 'https' or not source.hostname or source.username or source.password or any(c.isspace() for c in entry['source_url']):
             raise ValueError(ref+' 请填写厂家 HTTPS 模型来源链接')
         pins = item.get('pins')
-        required_pins = set('DGS' if ref=='Q1' else 'AK')
+        required_pins = set('DGS' if ref.startswith('Q') else 'AK')
         if not isinstance(pins, (list, tuple)) or not all(isinstance(pin,str) for pin in pins):
             raise ValueError(ref+' 的模型端子必须按 .SUBCKT 声明顺序填写')
         pins = [pin.strip().upper() for pin in pins]
         if len(pins)!=len(required_pins) or set(pins)!=required_pins:
-            raise ValueError(ref+' 只支持 '+('D/G/S 三端模型' if ref=='Q1' else 'A/K 两端模型'))
+            raise ValueError(ref+' 只支持 '+('D/G/S 三端模型' if ref.startswith('Q') else 'A/K 两端模型'))
         entry['pins'] = pins
         if item.get('sha256'):
             digest = _text(item['sha256'], ref+' 模型 SHA-256').lower()
@@ -197,19 +198,19 @@ def library_sha256(path):
     return sha256(Path(path).expanduser().read_bytes()).hexdigest()
 
 
-def prepare_models(raw, count, *, component_items=None):
+def prepare_models(raw, count, *, component_items=None, bank=False):
     """Freeze matching library bytes and build stable D/G/S or A/K wrappers."""
-    models = normalize_models(raw)
+    models = normalize_models(raw, bank=bank)
     evidence = {}
     libraries = {}
     known_hashes = {}
     declared = {}
     wrappers = ['* Vendor subcircuits; stable power-device wrapper pin order.']
     for ref, item in sorted(models.items()):
-        mos = ref=='Q1'
-        if not mos and int(ref[3:])>count:
+        mos = ref.startswith('Q')
+        if not bank and not mos and int(ref[3:])>count:
             raise ValueError(ref+' 原厂模型位号不在当前输出范围')
-        bom_ref = 'D1' if count==1 and ref=='D_O1' else ref
+        bom_ref = 'D1' if not bank and count==1 and ref=='D_O1' else ref
         frozen_part = ((component_items or {}).get(bom_ref) or {}).get('model')
         if frozen_part and frozen_part.strip().casefold()!=item['part_number'].casefold():
             raise ValueError(ref+' 原厂模型料号与器件 BOM 不一致：'+str(frozen_part)+' / '+item['part_number'])
@@ -233,7 +234,7 @@ def prepare_models(raw, count, *, component_items=None):
         if digest not in known_hashes:
             for name in definitions:
                 key = name.casefold()
-                if key in declared or key.startswith('qr_vendor_') or key.startswith(('gpwr_','gqr_','gfly_')):
+                if key in declared or key.startswith(('qr_vendor_', 'bank_vendor_', 'gpwr_','gqr_','gfly_')):
                     raise ValueError(ref+' 模型库子电路重名或占用工具内部名称：'+name)
                 declared[key] = ref
             # Use a flat, safe ASCII filename, independent of the source path.
@@ -243,7 +244,7 @@ def prepare_models(raw, count, *, component_items=None):
         ports = 'D G S' if mos else 'A K'
         positive = ports[0]
         pins = ' '.join(positive+'_INTERNAL' if pin==positive else pin for pin in item['pins'])
-        wrapper = 'QR_VENDOR_'+ref
+        wrapper = ('BANK_VENDOR_' if bank else 'QR_VENDOR_')+ref
         element = 'DVENDOR' if source_kind=='vendor_diode_card' else 'XVENDOR'
         wrappers.extend((f'.subckt {wrapper} {ports}', f'VPROBE {positive} {positive}_INTERNAL 0',
                          f'{element} {pins} {selected}', f'.ends {wrapper}'))

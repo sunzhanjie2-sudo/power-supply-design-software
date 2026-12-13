@@ -37,9 +37,9 @@ LIMITS = [
 
 
 def _short(matrix, primary):
+    from winding_coupling import shorted_port_response
     other = [i for i in range(len(matrix)) if i != primary]
-    return float(matrix[primary, primary] - matrix[primary, other] @
-                 np.linalg.solve(matrix[np.ix_(other, other)], matrix[other, primary]))
+    return shorted_port_response(matrix, primary, other)[0]
 
 
 def apply_leakage_margin(values, factor=1.2):
@@ -183,7 +183,7 @@ def _write(path, value):
 def run_joint_simulation(config, *, tool_root='builtin', project_file=None, output_directory,
                          leakage_factor=1.2, executable=None, prepare_reference_inputs=True,
                          auto_circuit_plan=True, resume_field=None, cancelled=None,
-                         progress=None, environment=None):
+                         progress=None, environment=None, preview_progress=False):
     """Run all stages serially in an isolated, uniquely named export directory.
 
     ``resume_field`` is an optional {package,result_directory} bundle, checked
@@ -209,9 +209,9 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
     active = None
     started = time.monotonic()
 
-    def publish(name, message, status='running'):
+    def publish(name, message, status='running', **details):
         if progress:
-            progress(dict(stage=name, message=message, status=status))
+            progress(dict(stage=name, message=message, status=status, **details))
 
     def begin(name, message):
         nonlocal active
@@ -222,10 +222,10 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
         _write(manifest, record)
         publish(name, message)
 
-    def finish(status='complete', **data):
+    def finish(status='complete', *, display=None, **data):
         active.update(status=status, elapsed_s=time.monotonic()-active.pop('started'), **data)
         _write(manifest, record)
-        publish(active['name'], active.get('error') or active['label'] + '已完成', status)
+        publish(active['name'], active.get('error') or active['label'] + '已完成', status, **(display or {}))
 
     try:
         begin('prepare', '检查支持范围、冻结同一套磁芯绕组并准备本次任务')
@@ -317,18 +317,23 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
                 progress=lambda message: publish('field', message))
         record['field'] = copy.deepcopy(field_run['record'])
         record['transformer'] = dict(record=record['field'])
-        if not field_run.get('proposed_config'):
-            raise ValueError('场解已完成，但同硬件回填预检失败：'+record['field'].get('adoption_error', '未知原因'))
-        finish()
+        field_display = None
+        if preview_progress:
+            from report_demo_data import field_readout
+            field_display = dict(trace=field_readout(record['field']))
+        finish(display=field_display)
 
         begin('margin', '保持自感，按原边全短路漏感倍数求取可实现的裕量矩阵')
+        if not field_run.get('proposed_config'):
+            raise ValueError('场解已完成，但同硬件回填预检失败：'+record['field'].get('adoption_error', '未知原因'))
         margin = apply_leakage_margin(record['field']['field'], leakage_factor)
         proposed, notes = _adopt(candidate, record['field'], margin)
         record['margin'] = margin
         record['limits'].extend(notes)
         record['adopted_config'] = copy.deepcopy(proposed)
         _write(directory / '02-已采用裕量矩阵.json', proposed)
-        finish()
+        finish(display={'metrics': (('回填原边短路电感', f"{margin['adopted_primary_short_H']*1e6:.4g} µH"),)}
+               if preview_progress else None)
 
         begin('calculation', '在同一硬件及新矩阵上计算Vinmin/Vinmax、损耗、波形与环路')
         design_run = calculate(proposed, analysis='endpoints', include_loop=True,
@@ -371,13 +376,23 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
                                           for c in bundle['cases'] if c.get('loop_error')])
         if record['calculation']['loop_errors']:
             record['limits'].append('部分端点的解析环路未完成，报告并列呈现失败原因，不补造波特图。')
-        finish()
+        display = None
+        if preview_progress:
+            from report_demo_data import design_readout
+            readout, trace = design_readout(bundle)
+            display = dict(metrics=readout, trace=trace)
+        finish(display=display)
 
         begin('spice', '使用同一矩阵运行已配置的电路试验')
         from spice_runtime import compare_design
+        def show_comparison_report(message, evidence=None):
+            from report_demo_data import spice_readout
+            trace = spice_readout(evidence) if evidence is not None else None
+            publish('spice', message, trace=trace)
+        options = {'report_progress': show_comparison_report} if preview_progress else {}
         spice_result = compare_design(design_run, directory / '电路仿真与设计对比.docx',
             cancelled=cancel, executable=executable,
-            progress=lambda done, total, message: publish('spice', message))
+            progress=lambda done, total, message: publish('spice', message, count=(done, total)), **options)
         evidence_path = directory / '电路仿真证据.json'
         with ZipFile(spice_result['path']) as archive:
             evidence = strict_json(archive.read('comparison.json'))
@@ -413,8 +428,10 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
         failures = {}
         exports = (('report_path',report_path,write_joint_report),('xlsx_path',xlsx_path,write_joint_xlsx),
                    ('html_path',html_path,write_joint_html))
-        for path_key, target, writer in exports:
+        for index, (path_key, target, writer) in enumerate(exports):
             try:
+                if preview_progress:
+                    publish('report', f'写入 {target.suffix[1:].upper()} 联合报告。', count=(index, len(exports)))
                 writer(target, rendered, design_run=design_run, spice_result=spice_result)
                 record[path_key] = str(target)
             except Exception as exc:

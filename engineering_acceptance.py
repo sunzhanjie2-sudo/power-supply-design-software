@@ -12,7 +12,7 @@ import hashlib
 import json
 import math
 
-from loop_acceptance import MIN_PHASE_MARGIN_DEG
+from loop_acceptance import MIN_PHASE_MARGIN_DEG, phase_margin_for_acceptance, phase_margin_review_reason
 
 SCHEMA = 'power-design.engineering-acceptance.v1'
 VERSION = 1
@@ -183,9 +183,18 @@ def _canonical_inputs(parameters, *, legacy=False, electrical_only=False):
     # Retaining the historical desktop default preserves its existing hashes.
     if not legacy:
         p['MLT'] = DEFAULT_PARAMS['MLT']
+        p['target_eta'] = DEFAULT_PARAMS['target_eta']
+    if not p.get('inductor_thermal_resistance'):
+        p.pop('inductor_thermal_resistance', None)
     for key in ('tr', 'tf', 'le_core'):
         p.pop(key, None)  # legacy edge times / le have no active formula owner
     p.pop('engineering_acceptance', None)
+    catalog = p.get('component_management') or {}
+    entries = catalog.get('items') or {}
+    if any('model_evidence' in item for item in entries.values()):
+        # Provenance is not an electrical change. Preserve the caller's records.
+        p['component_management'] = dict(catalog, items={
+            ref: {k:v for k,v in item.items() if k != 'model_evidence'} for ref,item in entries.items()})
     p.pop('external_limits', None)  # Regrade the same physical evidence after a limit changes.
     simulation = p.get('spice_config')
     if simulation:
@@ -230,8 +239,8 @@ def _canonical_inputs(parameters, *, legacy=False, electrical_only=False):
         from winding_layout import DEFAULT_WIRE_OVERRIDE, DEFAULT_WINDING_CONFIG
         winding = normalized['winding_config']
         default_wire = canonical(DEFAULT_WIRE_OVERRIDE)
-        winding['overrides'] = {key: row for key, row in winding['overrides'].items()
-                                if row != default_wire}
+        overrides = {key: {**default_wire, **row} for key, row in winding['overrides'].items()}
+        winding['overrides'] = {key: row for key, row in overrides.items() if row != default_wire}
         if winding == canonical(DEFAULT_WINDING_CONFIG):
             normalized.pop('winding_config')
     return normalized
@@ -292,7 +301,8 @@ def _magnetic_rows(p):
     if topo == 'ACF-FORWARD' and count:
         devices.extend((f'L_O{i} 输出电感', {key: f'OUT{i}_L_{key}' for key in common})
                        for i in range(1, count+1))
-    elif topo not in ('FLYBACK', 'QR-FLYBACK'):
+    elif topo not in ('FLYBACK', 'QR-FLYBACK') and not (
+            topo == 'LLC' and (p.get('llc_magnetic_config') or {}).get('mode') == 'integrated'):
         if topo in ('BUCK','BOOST','BUCK-BOOST') and not p.get('inductor_design_enabled',True):
             phases = ([(f'cot_phase_{i}_', f'L{i}') for i in range(1,int(p['buck_phases'])+1)]
                       if active(p) else [('inductor_', 'L1')])
@@ -305,7 +315,7 @@ def _magnetic_rows(p):
                             p.get('inductor_saturation_current') or None,'限值为厂家规定饱和电流。'),
                 ))
             rows.append(_metric('inductor_thermal','成品电感最高温升','K','<=',
-                                p['temp_rise_limit'],'需厂家温升曲线或同工况实测。'))
+                                p['temp_rise_limit'],'各相取最高值。按单颗总损耗乘热阻估算，缺参数时待补。'))
             return rows
         if active(p):
             devices.extend((f'PH{i} 电感', {key: f'cot_phase_{i}_{key}' for key in common})
@@ -337,6 +347,10 @@ def _acceptance_metrics(p, calculation_checks):
         check = published.get(key, item)
         name = check.get('name', item['name'])
         note = '限值来自器件 BOM 与规格。'
+        if item['metric']=='voltage' and item['ref'].startswith(('D_B','D_IN','D_OUT')):
+            note += '外部回灌工况按 BOM 指定的最大反压核对。'
+        if key=='bom_C_SN1_ripple':
+            note += '取 RCD 二极管电流交流分量有效值作为电容纹波上界。'
         if item['metric'] == 'peak':
             name = f"{item['ref']} MOS 模型峰值 Vds"
             note += '使用模型峰值适用的降额限值。'
@@ -358,12 +372,8 @@ def _acceptance_metrics(p, calculation_checks):
             _metric('qr_vcc_clamp','U_CTRL · VCC 钳位电流峰值','A','<=',.025,
                     'L6565 数据手册的 VCC 钳位电流上限。'),
         ))
-    rows.extend((
-        _metric('phase_margin', '最小相位裕度', 'deg', '>', MIN_PHASE_MARGIN_DEG,
-                '取所有有效 0 dB 穿越中的最小相位裕度。', group='performance'),
-        _metric('eta', '效率', '', '>=', p['target_eta'],
-                '使用需求中的效率目标。录入 0.93 表示 93%。', group='performance'),
-    ))
+    rows.append(_metric('phase_margin', '最小相位裕度', 'deg', '>', MIN_PHASE_MARGIN_DEG,
+                '取所有有效 0 dB 穿越中的最小相位裕度。', group='performance'))
     return rows
 
 
@@ -373,11 +383,10 @@ def _calculated_item(criterion, case, checks):
         return None, criterion['limit']
     res = case.get('result') or case.get('res') or {}
     if key == 'phase_margin':
-        return _number((res.get('loop') or {}).get('min_pm')), criterion['limit']
-    if key == 'eta':
-        return _number(res.get('eta')), criterion['limit']
-    if key=='qr_vcc_clamp':
-        return _number((res.get('op',{}).get('qr_bias') or {}).get('clamp_A')), criterion['limit']
+        return _number(phase_margin_for_acceptance(res.get('loop'))), criterion['limit']
+    if key.startswith('qr_vcc_'):
+        # A steady bias current cannot establish a startup peak or UVLO history.
+        return None, criterion['limit']
     if criterion['group'] == 'performance':
         return None, criterion['limit']  # Voltage readings come from the endpoint window projection.
     check = checks.get(key)
@@ -573,6 +582,12 @@ def _case_evidence(criterion, case, vin, checks, simulated, measurement, fingerp
                      measurement=measurement.get('value') if measurement else None)
     usable = {source for source, reading in available.items() if reading is not None}
     states, margins, reasons = {}, {}, []
+    pm_review = ''
+    if criterion['id'] == 'phase_margin' and case and not stale_calculation:
+        loop = (case.get('result') or case.get('res') or {}).get('loop')
+        pm_review = phase_margin_review_reason(loop)
+        if pm_review:
+            reasons.append(pm_review)
     for source in SOURCES:
         states[source], margins[source] = _judge(available[source], target)
     for source, observation in (('calculation', port_calculation), ('simulation', port_simulation)):
@@ -602,7 +617,12 @@ def _case_evidence(criterion, case, vin, checks, simulated, measurement, fingerp
         if limit is None:
             reasons.append('到器件 BOM 与规格补充额定值或适用降额限值' if criterion['id'].startswith('bom_')
                            else '到对应设计页补充目标或限值')
-        if not usable:
+        if pm_review and not usable and limit is not None:
+            pending_reason = '采样待复核'
+        elif criterion['id'].startswith('qr_vcc_') and not usable:
+            pending_reason = '待验证启动'
+            reasons.append('需要当前硬件的 VCC 冷启动仿真或实测。稳态计算不判定接管和钳位峰值。')
+        elif not usable:
             reasons.append('当前工况缺少可比较的计算、仿真或实测结果')
     elif status == 'stale' and stale_calculation:
         reasons.append('需更新旧计算结果')
@@ -672,6 +692,12 @@ def report_snapshot(p, range_result=None, joint_record=None, spice_evidence=None
     calculation_checks = {case_id: _check_index(case) for case_id, case in calculation_cases.items()}
     criteria = _acceptance_metrics(parameters, calculation_checks)
     spice, bound, origin = _spice_binding(p, fingerprint, joint_record, spice_evidence, notes)
+    startup = None
+    if matched and not (spice_evidence or joint_record or bound) and parameters.get('topology') == 'QR-FLYBACK':
+        from qr_example_evidence import matching
+        startup = matching(p)
+        if startup:
+            notes.append('示例 ' + startup[1] + ' 行为模型 · 仅引用相同电气配置的 VCC 冷启动，未代替本工程全电路仿真。')
     simulated = _endpoint_simulations(parameters, spice)
     from acceptance_ports import calculation_values, simulation_values
     calculated_ports = {key: calculation_values(case, parameters) for key, case in calculation_cases.items()}
@@ -688,15 +714,18 @@ def report_snapshot(p, range_result=None, joint_record=None, spice_evidence=None
     device_waves={}
     for case_id in CASE_IDS:
         observation=simulated.get(case_id, {})
-        if observation.get('complete'):
-            bias=observation.get('qr_bias_supply') or {}
+        if observation.get('complete') or startup:
+            bias = startup[0][case_id] if startup else observation.get('qr_bias_supply') or {}
             if bias.get('available') and bias.get('complete'):
                 minimum=(bias.get('vcc_min_running') or {}).get('value')
                 device_values[case_id].update(qr_vcc_min=minimum,
                     qr_vcc_takeover=float(bias['maintained']),qr_vcc_clamp=bias['clamp_peak']['value'])
                 for key in ('qr_vcc_min','qr_vcc_takeover','qr_vcc_clamp'):
                     device_conditions[case_id][key]='冷启动至阶跃前 · OUT2 偏置供电'
-                    device_waves[case_id,key]='qr-bias'
+                    if startup:
+                        device_conditions[case_id][key] += f" · 0–{bias['end_s']*1000:g} ms"
+                    if bias.get('waveform'):
+                        device_waves[case_id,key]='qr-bias'
             for key, condition in device_conditions[case_id].items():
                 if condition.startswith('启动') and startup_voltage_wave(observation,key,multi):
                     device_waves[case_id,key]='device-startup'
@@ -709,7 +738,9 @@ def report_snapshot(p, range_result=None, joint_record=None, spice_evidence=None
             row['cases'][case_id] = _case_evidence(
                 criterion, case, vin, calculation_checks.get(case_id, {}),
                 device_values[case_id].get(criterion['id']), measurements.get((criterion['id'], case_id)),
-                fingerprint, origin=origin, stale_calculation=range_result is not None and not matched,
+                fingerprint, origin=('示例 ' + startup[1] + ' · 仅 VCC 冷启动'
+                                     if startup and criterion['id'].startswith('qr_vcc_') else origin),
+                stale_calculation=range_result is not None and not matched,
                 port_calculation=calculated_ports.get(case_id, {}).get(criterion['id']),
                 port_simulation=simulated_ports[case_id].get(criterion['id']), legacy_fingerprint=legacy_fingerprint,
                 simulation_condition=device_conditions[case_id].get(criterion['id']),
@@ -725,11 +756,16 @@ def report_snapshot(p, range_result=None, joint_record=None, spice_evidence=None
     groups = [dict(id=key, title=title, summary=_summary([row for row in rows if row['group'] == key]))
               for key, title in GROUPS]
     summary = _summary(rows)
+    verification = [r for r in rows if r['id'].startswith('qr_vcc_')]
+    if verification:
+        summary['design'] = _summary([r for r in rows if not r['id'].startswith('qr_vcc_')])
+        summary['startup'] = _summary(verification)
+        notes.append(f"设计指标{summary['design']['label']} · VCC 冷启动验证{summary['startup']['label']}。冷启动结果参与总判定。")
     summary.update(unresolved_issues=sum(issue['effective_status'] != 'closed' for issue in issues),
                    scope='判定覆盖器件规格和电源外特性，依据所列工况的有效证据。')
     return dict(schema=SCHEMA, version=VERSION, input_fingerprint=fingerprint,
         rows=rows, groups=groups, criteria=copy.deepcopy(criteria), issues=issues, evidence_notes=notes,
-        calculation_matched=matched, simulation_matched=bound,
+        calculation_matched=matched, simulation_matched=bound, startup_reference_matched=bool(startup),
         summary=summary,
         config=config)
 

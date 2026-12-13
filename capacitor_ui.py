@@ -210,6 +210,23 @@ class CapacitorModelPicker(ttk.LabelFrame):
         note = ttk.Label(self, textvariable=self.status, style='Muted.TLabel', wraplength=300)
         note.grid(row=3, column=0, columnspan=2, sticky='ew', pady=(3, 0))
         note.bind('<Configure>', lambda e: note.configure(wraplength=max(140, e.width - 8)))
+        ttk.Button(self, text='查看或导入阻抗曲线…', command=self.open_selected_curve).grid(
+            row=4, column=0, columnspan=2, sticky='ew', pady=(5, 0))
+
+    def select_reference(self, ref):
+        for port, editor in self.banks().items():
+            if any(editor.reference(i) == ref for i in range(len(editor.values))):
+                self.port.set(port)
+                self.refresh()
+                self.device.set(ref)
+                self.refresh()
+                return True
+        return False
+
+    def open_selected_curve(self):
+        self.refresh()
+        if self._editor and self._editor.select_index(self.device.current()):
+            return self._editor.open_curve_data()
 
     def refresh(self):
         banks = self.banks()
@@ -219,21 +236,26 @@ class CapacitorModelPicker(ttk.LabelFrame):
         if self.port.cget('values') != ports:
             self.port.configure(values=ports)
         if self.port.get() not in banks:
-            self.port.current(0)
+            self.port.set(ports[0])
         port = self.port.get()
         self._editor = banks[port]
-        keys = (port, len(self._editor.values))
+        refs = tuple(self._editor.reference(i) for i in range(len(self._editor.values)))
+        if not refs:
+            return
+        keys = (port, refs)
         if keys != self._device_keys:
-            refs = tuple(self._editor.reference(i) for i in range(keys[1]))
             previous = self.device.get()
             self.device.configure(values=refs)
             self.device.set(previous if previous in refs else refs[0])
             self._device_keys = keys
+        elif self.device.get() not in refs:
+            self.device.set(refs[0])
         row = self._editor.values[self.device.current()]
         curve = row.get(CURVE_FIELD)
         self.model.configure(values=('固定参数 RLC', '阻抗曲线') if curve else ('固定参数 RLC',))
         self.model.current(1 if active_curve(row) else 0)
-        text = '曲线数据已就绪' if curve else '在对应电容组导入数据后可选择阻抗曲线。'
+        text = '已启用阻抗曲线' if active_curve(row) else (
+            '已有曲线 · 当前使用固定参数' if curve else '导入数据后可选择阻抗曲线。')
         if text != self.status.get():
             self.status.set(text)
 

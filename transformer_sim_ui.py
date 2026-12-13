@@ -322,6 +322,9 @@ class _SimulationDialog:
         except OSError as exc:
             self.write('本次可以运行，本机路径设置保存失败：' + str(exc))
         self.job = cancel = threading.Event()
+        from report_demo_ui import begin_demo
+        self.demo = demo = None if prepare else begin_demo(self.app.root, 'field',
+            f'{self.core} · 变压器电磁仿真', origin=self.win, cancel=self.cancel)
         tasks = getattr(self.app, '_workspace_tasks', None)
         self.task = tasks.start(self.app, 'field', '准备磁件参考输入' if prepare else '变压器电磁仿真',
                                 config, self.cancel, self.status.get, 'prepare' if prepare else 'run') if tasks else None
@@ -344,7 +347,8 @@ class _SimulationDialog:
                     mailbox.put(('reference', (prepared, config)))
                     return
                 from transformer_simulation import run_transformer_simulation
-                result = run_transformer_simulation(config, **run_inputs, cancelled=cancel.is_set,
+                from solver_presentation import with_presentation
+                result = with_presentation(demo, run_transformer_simulation, config, **run_inputs, cancelled=cancel.is_set,
                     progress=lambda message:mailbox.put(('progress', message)))
                 mailbox.put(('done', result))
             except Exception as exc:
@@ -364,6 +368,8 @@ class _SimulationDialog:
             if kind == 'progress':
                 self.status.set('运行中 · ' + str(data))
                 self.write(data)
+                if getattr(self, 'demo', None):
+                    self.demo.post('field', str(data))
                 continue
             cancelled = self.job is not None and self.job.is_set()
             self.job = None
@@ -401,6 +407,17 @@ class _SimulationDialog:
                 self.write(self.status.get())
             if self.directory:
                 self.write('运行文件位置：' + str(self.directory))
+            if demo := getattr(self, 'demo', None):
+                if kind == 'done':
+                    from report_demo_data import field_readout
+                    demo.post('field', self.status.get(), state='complete', trace=field_readout(data.get('record') or {}))
+                    demo.post('report', '磁场图、耦合矩阵与比较报告已写入本次目录。', state='complete')
+                    demo.finish('complete', self.status.get(), data.get('report_path'), data.get('comparison_path'))
+                else:
+                    state = 'cancelled' if cancelled else 'failed'
+                    demo.post('field', self.status.get(), state=state)
+                    demo.finish(state, self.status.get())
+                self.demo = None
             if getattr(self, 'task', None):
                 state = ('已取消' if cancelled and kind in ('error','reference') else '失败' if kind == 'error' else '已完成')
                 produced = (self.result.get('report_path') or self.directory) if kind == 'done' else (

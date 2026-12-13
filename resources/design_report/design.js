@@ -17,14 +17,16 @@
   function filter() {
     const [search, category, rail, endpoint, state] = filters.map((el) => el.value);
     const searchKey = search.trim().toLocaleLowerCase();
+    const overall = state.startsWith("metric-") ? state.slice(7) : "";
     let count = 0;
     for (const { node, name, cases, chips } of metrics) {
       for (const [index, row] of cases.entries()) {
         row.hidden = (endpoint && row.dataset.case !== endpoint)
-          || (state && row.dataset.state !== state);
+          || (state && !overall && row.dataset.state !== state);
         chips[index].hidden = row.hidden;
       }
       node.hidden = !name.includes(searchKey)
+        || (overall && node.dataset.verdict !== overall)
         || (category && node.dataset.category !== category)
         || (rail && node.dataset.rail !== rail)
         || cases.every((row) => row.hidden);
@@ -58,6 +60,18 @@
   if (hasFilters) {
     for (const el of filters) el.addEventListener("input", filter);
     byId("reset-filters").addEventListener("click", clearFilters);
+    for (const link of document.querySelectorAll("[data-verdict-link]")) {
+      link.addEventListener("click", () => {
+        for (const el of filters) el.value = "";
+        byId("filter-state").value = "metric-" + link.dataset.verdictLink;
+        filter();
+      });
+    }
+    for (const action of ["open", "close"]) {
+      byId(action + "-visible").onclick = () => {
+        for (const { node } of metrics) if (!node.hidden) node.open = action === "open";
+      };
+    }
     filter();
   }
   document.addEventListener("click", (event) => {
@@ -69,6 +83,63 @@
   if (location.hash) reveal(location.hash.slice(1));
   else document.querySelector('nav a[href="#review"]').setAttribute("aria-current", "location");
 
+  const viewer = byId("image-dialog");
+  const enlarged = byId("enlarged"), size = byId("actual-size");
+  function fit(full) {
+    enlarged.classList.toggle("full-size", full);
+    size.textContent = full ? "适应窗口" : "原图大小";
+    enlarged.parentNode.scrollTo(0, 0);
+  }
+  for (const image of document.querySelectorAll(".module-body img")) {
+    image.tabIndex = 0;
+    image.setAttribute("role", "button");
+    image.setAttribute("aria-haspopup", "dialog");
+    image.title = "放大查看";
+    image.onclick = () => {
+      byId("figure-title").textContent = image.alt || "报告插图";
+      enlarged.alt = image.alt;
+      enlarged.src = image.src;
+      fit(false);
+      viewer.showModal();
+    };
+    image.onkeydown = e => {
+      if (["Enter", " "].includes(e.key)) { e.preventDefault(); image.click(); }
+    };
+  }
+  enlarged.onclick = size.onclick = () => fit(!enlarged.classList.contains("full-size"));
+  byId("close-image").onclick = () => viewer.close();
+  viewer.onclick = e => { if (e.target === viewer) viewer.close(); };
+  viewer.onclose = () => enlarged.removeAttribute("src");
+
+  // Browser print menus and Ctrl+P also need the full set of evidence.
+  let saved;
+  function expandForPrint() {
+    if (saved) return;
+    saved = {
+      values: hasFilters ? filters.map(el => el.value) : [],
+      closed: Array.from(document.querySelectorAll("main details:not([open])")),
+      lazy: Array.from(document.querySelectorAll('main img[loading="lazy"]')),
+      y: window.scrollY
+    };
+    if (hasFilters) clearFilters();
+    saved.closed.forEach(node => { node.open = true; });
+    saved.lazy.forEach(img => { img.loading = "eager"; });
+  }
+  window.addEventListener("beforeprint", expandForPrint);
+  window.addEventListener("afterprint", () => {
+    if (!saved) return;
+    saved.closed.forEach(node => { node.open = false; });
+    saved.lazy.forEach(img => { img.loading = "lazy"; });
+    saved.values.forEach((v,i) => { filters[i].value = v; });
+    if (hasFilters) filter();
+    window.scrollTo(0, saved.y);
+    saved = null;
+  });
+  byId("print-report").onclick = async () => {
+    expandForPrint();
+    await Promise.allSettled(saved.lazy.map(img => img.decode()));
+    window.print();
+  };
   const select = byId("chart-choice");
   if (!select) return;
   const { views, labels } = JSON.parse(byId("chart-data").textContent);

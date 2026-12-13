@@ -68,7 +68,7 @@ def architecture(project):
         return png.getvalue(),svg.getvalue()
 
 
-def export_network(project,destination,*,cancelled=lambda:False,progress=lambda *args:None):
+def export_network(project,destination,*,cancelled=lambda:False,progress=lambda *args:None,report_progress=None):
     from ldo_report import fmt
     from system_workspace import normalize_project, checks, all_nodes
     from design_engine.service import calculate,export_report
@@ -84,10 +84,30 @@ def export_network(project,destination,*,cancelled=lambda:False,progress=lambda 
     target=Path(destination);work=target.parent/('network-units-'+target.stem);work.mkdir(exist_ok=True)
     doc=new_document('辅源供电网络与设计总览',p['title']+' 修订 '+p['revision'],'系统架构与各模块计算报告')
     doc.add_heading('关键结论',1)
-    paragraph(doc,f"容量待复核 {len(capacity_issues)} 处，输入接口待复核 {len(interface_issues)} 处。").runs[0].bold=True
-    if capacity_issues:paragraph(doc,'容量待复核端口：'+'、'.join(capacity_issues))
-    if interface_issues:paragraph(doc,'输入待复核节点：'+'、'.join(interface_issues))
-    if not review['coverage_complete']:paragraph(doc,'部分竞争供电组合待检查。').runs[0].bold=True
+    from report_architecture import conclusion_line
+    actions = []
+    for item in review['capacity']:
+        if not item['ok']:
+            actions.append((item['port'], '容量', item['worst_case'],
+                            f"核对 {item['allocated']:.5g} W 负担与 {item['capacity']:.5g} W 容量"))
+    for item in review['interfaces']:
+        if not item['ok']:
+            actions.append((item['unit'], '输入接口', item['note'],
+                            '先查供电连接' if item['source_min'] is None else '核对上游电压范围和支路压降'))
+    for item in review.get('ldo', ()):
+        for key,label,action in (('dropout_ok','压差','检查最低输入和压差要求'),
+                                 ('current_ok','输出电流','核对满载电流与限流值'),
+                                 ('thermal_ok','发热','核对最大功耗和实际散热条件')):
+            if item.get(key) is False:
+                actions.append((item['unit'], 'LDO', label, action))
+    incomplete = not review['coverage_complete']
+    conclusion_line(doc,f"已检查 {len(review['cases'])} 个供电工况，{len(actions)} 项需复核。"
+                    + ('部分竞争供电组合待检查。' if incomplete else ''),
+                    'review' if actions else 'undefined' if incomplete else 'pass')
+    todo_header = ['节点或端口','检查项','观察或工况','建议动作']
+    if actions:
+        table(doc,todo_header,actions,[1.2,1.0,2.1,2.7])
+    paragraph(doc,'先看供电架构和最坏分配，再按节点编号打开单元报告核对器件与外特性。',True)
     png,svg=architecture(p);figure(doc,png,'辅源供电网络  二极管符号表示隔离竞争支路，箭头为供电方向')
     doc.add_heading('节点与负载',1)
     nrows=[]
@@ -95,7 +115,8 @@ def export_network(project,destination,*,cancelled=lambda:False,progress=lambda 
         detail=(f"{n['min']:g}–{n['max']:g} V / {n['capacity']:g} W" if kind=='bus' else
                 f"{n['power']:g} W；允许 {n['min']:g}–{n['max']:g} V，0为不限" if kind=='load' else
                 f"{n['capacity']:g} W OR 母线" if kind=='junction' else n['spec']['topology'])
-        nrows.append((n['id'],n['name'],kind,detail,'启用' if n['enabled'] else '停用'))
+        kind_name = {'bus':'输入源','junction':'OR 汇流','load':'负载','unit':'电源单元'}.get(kind,kind)
+        nrows.append((n['id'],n['name'],kind_name,detail,'启用' if n['enabled'] else '停用'))
     table(doc,['节点','名称','类型','配置','状态'],nrows,[.8,1.5,.9,3.1,.6])
     doc.add_heading('供电连接与二极管参数',1)
     erows=[(e['id'],e['source']['id']+('/OUT'+str(e['source']['output']) if e['source']['kind']=='unit' else ''),e['target'],
@@ -112,8 +133,11 @@ def export_network(project,destination,*,cancelled=lambda:False,progress=lambda 
     table(doc,['节点','名称','可用 / V','设计 / V','供电状态','电压检查'],irows,[.8,1.3,1.1,1.1,1.6,.7])
     doc.add_heading('竞争二极管导通损耗估算',1)
     drows=[(r['connection'],r['source'],r['target'],f"{r['vf']:.5g}",f"{r['loss']:.5g}") for r in review['diode_losses'] if r['vf']]
-    table(doc,['连接','上游','下游','Vf / V','最大损耗 / W'],drows,[1,1.7,1.7,1,1.4])
-    paragraph(doc,'导通损耗按支路电流乘固定 Vf 估算。同压支路分别按独占供电计算。',True)
+    if drows:
+        table(doc,['连接','上游','下游','Vf / V','最大损耗 / W'],drows,[1,1.7,1.7,1,1.4])
+        paragraph(doc,'导通损耗按支路电流乘固定 Vf 估算。同压支路分别按独占供电计算。',True)
+    else:
+        paragraph(doc,'本次没有配置非零正向压降的竞争支路。')
     linear_rows=[(r['unit'],fmt(r['max_loss']),fmt(r['max_Tj']),'满足' if r['dropout_ok'] else '压差不足','满足' if r['thermal_ok'] else '热设计需核对') for r in review.get('ldo',[])]
     if linear_rows:
         doc.add_heading('LDO 静态损耗与热设计',1)
@@ -144,35 +168,61 @@ def export_network(project,destination,*,cancelled=lambda:False,progress=lambda 
         except CalculationCancelled:raise
         except Exception as exc:outcomes.append(dict(id=u['id'],name=u['name'],status='计算或报告失败',error=str(exc)))
         progress(i+1,len(p['units']),u['id']+' '+outcomes[-1]['status'])
+    if report_progress:
+        report_progress('汇总供电预算、输入接口和逐单元结果。')
     doc.add_heading('独立单元交付状态',1)
     table(doc,['模块','名称','状态','说明'],[(r['id'],r['name'],r['status'],r.get('error','详见单元报告')) for r in outcomes],[.8,1.8,1.1,3.3])
     finalize_book_report(doc)
     overview=work/'00_辅源供电网络与设计总览.docx';doc.save(overview);files.insert(0,overview)
     workbook=Workbook();workbook.remove(workbook.active)
-    sheets=[('关键结论',['检查','待复核','涉及节点'],[
+    sheets=[('关键结论',['检查','结果','涉及节点'],[
                 ('容量',len(capacity_issues),'、'.join(capacity_issues)),
                 ('输入接口',len(interface_issues),'、'.join(interface_issues)),
+                ('LDO 待复核',sum(a[1]=='LDO' for a in actions),'、'.join(dict.fromkeys(a[0] for a in actions if a[1]=='LDO'))),
                 ('工况覆盖','完整' if review['coverage_complete'] else '部分组合待检查','')]),
             ('节点与负载',['节点','名称','类型','配置','状态'],nrows),('供电连接',['连接','上游','下游','方式','Vf/V','状态'],erows),
             ('功率预算',['端口','正常W','最坏W','容量W','检查','最坏工况'],brows),('输入与失电',['节点','名称','可用V','设计V','供电状态','检查'],irows),
             ('二极管估算',['连接','上游','下游','Vf/V','最大损耗W'],drows),
-            ('竞争供电工况',['工况','正常','各端口分配W','选中支路','失电节点'],[(c['name'],c['normal'],json.dumps(c['allocated'],ensure_ascii=False),json.dumps(c['routes'],ensure_ascii=False),'、'.join(c['unavailable'])) for c in review['cases']])]
+            ('竞争供电工况',['工况','供电情形','分配端口数','选中支路数','失电节点'],
+             [(c['name'],'正常' if c['normal'] else '替代工况',len(c['allocated']),len(c['routes']),'、'.join(c['unavailable']) or '无') for c in review['cases']]),
+            ('端口分配',['工况','端口','分配功率 / W'],
+             [(c['name'],port,power) for c in review['cases'] for port,power in c['allocated'].items()]),
+            ('供电支路',['工况','受电节点','选中连接'],
+             [(c['name'],node,link) for c in review['cases'] for node,link in c['routes'].items()])]
+    if actions:
+        sheets.insert(1, ('优先复核',todo_header,actions))
     if linear_rows:sheets.append(('LDO损耗与温升',['单元','最大芯片W','估算结温°C','压差','温升'],linear_rows))
     for name,header,rows in sheets:
         sheet=workbook.create_sheet(name);sheet.append(header)
+        sheet.sheet_view.showGridLines=False
+        sheet.print_title_rows='1:1'
+        sheet.sheet_properties.pageSetUpPr.fitToPage=True
+        sheet.page_setup.fitToWidth=1
+        sheet.page_setup.fitToHeight=0
+        sheet.row_dimensions[1].height=24
         for row in rows:sheet.append(row)
         sheet.freeze_panes='A2';sheet.auto_filter.ref=sheet.dimensions
         for cell in sheet[1]:cell.fill=PatternFill('solid',fgColor='173B64');cell.font=Font(color='FFFFFF',bold=True)
         for col in sheet.columns:
-            letter=col[0].column_letter;sheet.column_dimensions[letter].width=min(75,max(18,max(len(str(c.value or '')) for c in col[:50])+3))
+            letter=col[0].column_letter
+            length=max(sum(2 if ord(ch)>127 else 1 for ch in str(c.value or '')) for c in col[:50])
+            sheet.column_dimensions[letter].width=min(64,max(16,length+4))
         for row in sheet.iter_rows(min_row=2):
             for cell in row:
                 cell.alignment=Alignment(vertical='top',wrap_text=True)
+                if cell.row%2==0:
+                    cell.fill=PatternFill('solid',fgColor='F2F7FC')
+                if cell.value in ('待检查','压差不足','热设计需核对','部分组合待检查'):
+                    cell.font=Font(color='9D2E28',bold=True)
+                    cell.fill=PatternFill('solid',fgColor='FEECEB')
                 if isinstance(cell.value,str):cell.data_type='s'
     excel=work/'00_供电网络预算.xlsx';workbook.save(excel);files.append(excel)
     manifest=dict(schema_version='power.system-delivery/2',title=p['title'],revision=p['revision'],units=outcomes,
-                  budget=review['capacity'],interfaces=review['interfaces'],method=review['method'],coverage_complete=review['coverage_complete'])
+                  budget=review['capacity'],interfaces=review['interfaces'],method=review['method'],coverage_complete=review['coverage_complete'],
+                  supply_cases=[{k:c[k] for k in ('name','normal','allocated','routes','unavailable')} for c in review['cases']])
     if cancelled():raise CalculationCancelled()
+    if report_progress:
+        report_progress('正在打包计算工况、单元报告和系统工程。')
     with ZipFile(target,'w',compression=ZIP_DEFLATED) as z:
         for f in files:z.write(f,f.name)
         z.writestr('系统工程.json',json.dumps(p,ensure_ascii=False,indent=2))

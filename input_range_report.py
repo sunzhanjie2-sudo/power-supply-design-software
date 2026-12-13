@@ -10,6 +10,7 @@ from pathlib import Path
 
 from docx_layout import finalize_book_report, new_document, paragraph, table
 from design_report_identity import design_report_title
+from loop_acceptance import phase_margin_review_reason
 from report_docx import TOPOLOGY, export_design_docx, value
 
 
@@ -67,6 +68,16 @@ def _worse(a, b, direction):
     return 'Vinmin' if lower == (direction == 'min') else 'Vinmax'
 
 
+def _metric_label(key, label, cases):
+    if key != 'min_pm':
+        return label
+    estimated = [case for case in cases if phase_margin_review_reason((_result(case) or {}).get('loop'))]
+    if not estimated:
+        return label
+    prefix = '、'.join(case['id'] for case in estimated) + ' ' if len(estimated) < len(cases) else ''
+    return f'{label}（{prefix}初选参考）'
+
+
 # direction describes which numerical extreme warrants greater attention. It
 # does not imply that device voltage/current ratings have been supplied.
 METRICS = (
@@ -104,7 +115,7 @@ def _metric_rows(cases, metric_keys=None):
         cells = [value(n*scale if _finite(n) else None, unit) for n in numbers]
         if len(cases) == 2:
             cells.append(_worse(*numbers, direction))
-        rows.append((label, *cells))
+        rows.append((_metric_label(key, label, cases), *cells))
     return rows
 
 
@@ -141,7 +152,7 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
                             mos_real_time=False, comparison=None, corners=None,
                             document=None, save=True, include_acceptance=True,
                             include_conclusion=True, chapter_start=2, chapter_prefix='',
-                            chapter_level=1, tolerance_result=None):
+                            chapter_level=1, tolerance_result=None, progress=None):
     """Author by engineering module, comparing the same hardware side by side.
 
     The complete single-case author remains the content/OMML authority. Its
@@ -173,6 +184,8 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
         doc=document
     acceptance=acceptance_snapshot(base,range_result) if include_conclusion or include_acceptance else None
     if include_conclusion:
+        if progress:
+            progress('整理评审结论与双端点关键指标。')
         title = f'{chapter_prefix}1 计算评审结论' if chapter_prefix else '1 评审结论'
         module_section(doc, title, level=chapter_level, new_page=False)
         findings, _ = review_findings(cases)
@@ -218,6 +231,8 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
         temp._compact_design_tables=True
         result=_result(case)
         if result is not None:
+            if progress:
+                progress(f"{case['id']} · 绘制功率级、磁件、环路与损耗图表。")
             # Use the portrait chart scale for a single displayed endpoint.
             with comparison_charts() if len(cases)==2 else nullcontext():
                 details.append(export_design_docx('',case['p'],result['op'],result['wf'],result,
@@ -232,11 +247,15 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
             item._p.getparent().remove(item._p)
         contents.append(capture_document(temp))
     from transformer_report_image import transformer_report_image
+    if progress:
+        progress('编排计算章节与变压器结构图。')
     structure=write_paired_modules(doc,contents,cases,chapter_start=chapter_start,
                                   chapter_prefix=chapter_prefix,chapter_level=chapter_level,
                                   transformer_picture=transformer_report_image(range_result))
     doc._has_design_bom = bool(details)
     if include_acceptance:
+        if progress:
+            progress('写入工程验收与证据表。')
         add_acceptance_report(doc,base,range_result,title='工程验收与证据',snapshot=acceptance)
     if tolerance_result is not None:
         from tolerance_report import TITLE, add_word_chapter

@@ -1,7 +1,6 @@
 import NativeWorker from "./worker?worker&inline";
-import { type Spec, reference, normalize, clone } from "./spec";
+import { type Spec, VERSION, reference, normalize, clone } from "./spec";
 import { preview } from "./preview";
-const VERSION = "0.2.0-native-ts";
 import { inspect, applyCurve } from "./curves";
 import { bundle, jsonFile } from "./archive";
 import type { Picture } from "./reports";
