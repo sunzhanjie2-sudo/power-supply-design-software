@@ -237,10 +237,16 @@ def _switching_ports(unit, voltage, allocated, external, fixed, points):
     return {key:value for key,value in zip(port_keys,point) if key in eligible}, {}
 
 
+def rated_switching_input(unit):
+    """Declared port demand referred to a direct supply, excluding internal VCC."""
+    from qr_bias import internal_port
+    return sum(r['P_out'] for i,r in enumerate(unit['rails'],1)
+               if not internal_port(unit['spec'],i))/unit['spec']['eta_guess']
+
+
 def _allocate(order, by_id, voltages, picked):
     """Rate the hardware for the declared capacity along these selected paths."""
     from ldo import is_ldo, input_power
-    from qr_bias import internal_port
 
     demand, port_load, losses, routes = {}, {}, {}, {}
     for identity in reversed(order):
@@ -251,8 +257,7 @@ def _allocate(order, by_id, voltages, picked):
             if is_ldo(n['spec']):
                 watts = input_power(n['spec'],voltages[identity])
             else:
-                watts = sum(r['P_out'] for i,r in enumerate(n['rails'],1)
-                            if not internal_port(n['spec'],i))/n['spec']['eta_guess']
+                watts = rated_switching_input(n)
         elif kind == 'load':
             watts = n['power']
         else:
@@ -451,6 +456,15 @@ def analyze(project):
         r['note'] = ('未启用' if not r['enabled'] else '电压越限' if r['voltage_violations'] else
                      r['reasons'][0] if r['unverified'] else '正常供电缺失' if not r['normal_available'] else
                      '存在掉电/独供工况失电' if r['unavailable'] else '已覆盖已评估工况')
+        if r['kind']=='unit' and r['enabled'] and r['source_min'] is not None and r['unit'] not in linear:
+            from operating_checks import controller_check
+            spec=by_id[r['unit']][1]['spec']
+            for voltage in dict.fromkeys((r['source_min'],r['source_max'])):
+                for problem in controller_check(spec,voltage)['issues']:
+                    r['ok']=False
+                    if r['note']=='已覆盖已评估工况':
+                        r['note']='控制器条件待复核'
+                    r['note']+='。'+problem['detail']+'。'+problem['action']
         if r['unit'] in linear:
             item=linear[r['unit']];spec=by_id[r['unit']][1]['spec']
             item['thermal_ok']=item['max_Tj'] is not None and item['max_Tj']<=spec['junction_limit']

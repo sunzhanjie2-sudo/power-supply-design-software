@@ -271,7 +271,7 @@ class SchedulerChecks(unittest.TestCase):
             root.destroy()
 
 
-class GUIIntegrationChecks(unittest.TestCase):
+class DesktopFixture(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import main
@@ -312,6 +312,8 @@ class GUIIntegrationChecks(unittest.TestCase):
         self.root.update()
         self.assertEqual(self.errors, [])
 
+
+class GUIIntegrationChecks(DesktopFixture):
     def test_async_design_only_publishes_latest_parameters_on_tk_thread(self):
         app = self.app
         started, release = threading.Event(), threading.Event()

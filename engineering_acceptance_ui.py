@@ -57,9 +57,11 @@ def _review_order(row):
 class AcceptancePanel(ttk.Frame):
     def __init__(self, parent, *, get_spec, on_apply, on_refresh=None,
                  get_range_result=None, get_joint_record=None, get_spice_evidence=None,
-                 on_import_evidence=None, on_edit_limits=None, on_view_component=None):
+                 on_import_evidence=None, on_edit_limits=None, on_view_component=None,
+                 get_tolerance=None, on_diagnose=None):
         super().__init__(parent)
         self.get_spec, self.on_apply, self.on_refresh = get_spec, on_apply, on_refresh
+        self.get_tolerance = get_tolerance
         self.get_range_result = get_range_result or (lambda: None)
         self.get_joint_record = get_joint_record or (lambda: None)
         self.get_spice_evidence = get_spice_evidence or (lambda: None)
@@ -97,8 +99,15 @@ class AcceptancePanel(ttk.Frame):
         if on_edit_limits:
             button = ttk.Button(toolbar, text='编辑输出规格…', command=self.edit_output_limits)
             self.toolbar_buttons += (button,)
+        if on_diagnose:
+            self.diagnose_button=ttk.Button(toolbar,text='风险与试算…',command=on_diagnose)
+            self.toolbar_buttons=(self.diagnose_button, *self.toolbar_buttons)
         self.base_toolbar_buttons = self.toolbar_buttons
         self.stress_button = ttk.Button(toolbar, text='开关应力诊断…', command=self.open_switching_stress)
+        self._more=tk.Menu(toolbar,tearoff=False,postcommand=self._more_actions)
+        self._more_button=ttk.Menubutton(toolbar,text='更多',menu=self._more)
+        self._extra_actions=()
+        self._compact=False
         for column, button in enumerate(self.toolbar_buttons):
             button.grid(row=0, column=column, sticky='w', padx=(0, 8), pady=3)
         self.message_label = ttk.Label(host, textvariable=self.message, padding=(8, 3))
@@ -125,6 +134,12 @@ class AcceptancePanel(ttk.Frame):
         self.bind('<Configure>', self._reflow, add='+')
         for tree in self.trees.values():
             tree.bind('<Configure>', self._reflow, add='+')
+
+    def _more_actions(self):
+        self._more.delete(0,'end')
+        for button in self._extra_actions:
+            self._more.add_command(label=button.cget('text'),command=button.invoke,
+                                   state='disabled' if button.instate(['disabled']) else 'normal')
 
     def _notice_changed(self, variable, label):
         if variable.get():
@@ -184,13 +199,36 @@ class AcceptancePanel(ttk.Frame):
             return
         self._last_matrix_layout = marker
 
+        compact=width<1100 and hasattr(self,'diagnose_button')
+        self._compact=compact
+        self._more_button.grid_remove()
+        if compact:
+            self._extra_actions=tuple(b for b in self.toolbar_buttons if b not in
+                                      (self.diagnose_button,self.detail_button))
+            for button in self._extra_actions:
+                button.grid_remove()
+            self.detail_button.configure(text='查证据',width=6)
+            self.diagnose_button.configure(text='风险与试算',width=8)
+            visible=(self.diagnose_button,self.detail_button,self._more_button)
+        else:
+            if hasattr(self,'diagnose_button'):
+                self.detail_button.configure(text='查看所选证据…',width=-1)
+                self.diagnose_button.configure(text='风险与试算…',width=-1)
+            visible=self.toolbar_buttons
+        if compact:
+            pixels=max(14,min(21,width//30))
+            self.summary_label.configure(font=(font.actual('family'),-pixels,'bold'))
+            self.selected_note.configure(font=(font.actual('family'),-pixels))
+        else:
+            self.summary_label.configure(font='')
+            self.selected_note.configure(font='TkDefaultFont')
         available = width
         row, column = 0, 0
-        for button in self.toolbar_buttons:
+        for button in visible:
             requested = button.winfo_reqwidth() + 8
             if column and requested > available:
                 row, column, available = row + 1, 0, width
-            button.grid_configure(row=row, column=column)
+            button.grid(row=row,column=column,sticky='w',padx=(0,8),pady=3)
             column, available = column + 1, available - requested
 
         style = ttk.Style(self)
@@ -255,6 +293,11 @@ class AcceptancePanel(ttk.Frame):
         ttk.Style(self).configure(tree.cget('style'), rowheight=font.metrics('linespace') * lines + 8,
                                   font='TkDefaultFont')
 
+    def show_progress(self):
+        self.summary.set('正在核对两个输入端点 · 使用同一套硬件')
+        self.summary_label.configure(foreground=STATUS_COLORS['undefined'])
+        self.message.set('')
+
     def request_refresh(self):
         if self.on_refresh is None:
             self.message.set('请先完成双端计算。')
@@ -279,7 +322,8 @@ class AcceptancePanel(ttk.Frame):
         try:
             spec = self.get_spec()
             self.snapshot = report_snapshot(spec, self.get_range_result(), self.get_joint_record(),
-                                            self.get_spice_evidence())
+                                            self.get_spice_evidence(),
+                                            tolerance_result=self.get_tolerance() if self.get_tolerance else None)
         except Exception as exc:
             self.snapshot = None
             self.summary.set('待计算 · 当前验收输入未就绪。\n' + str(exc))
@@ -320,16 +364,21 @@ class AcceptancePanel(ttk.Frame):
 
         if self.snapshot:
             summary = self.snapshot['summary']
-            self.summary.set(f"结论 · {summary['label']}   {summary['criteria_count']} 项指标，"
-                             f"{summary['failed_criteria']} 项超限\n按输入端点统计  {_counts_text(summary)}")
+            if summary['blockers']:
+                text=summary['label']+' · '+summary['blockers'][0]+'下列读数仅供试算。'
+            elif summary.get('boundary_issue'):
+                text='硬件容差越界 · '+summary['boundary_issue']+'　标称计算 '+summary['nominal_label']
+            else:
+                text=f"{summary['label']} · {summary['criteria_count']} 项指标　{_counts_text(summary)}"
+            self.summary.set(text+'\n'+summary['evidence_line'])
             self.summary_label.configure(foreground=STATUS_COLORS[summary['state']])
         self.notes.set('\n'.join(self.snapshot['evidence_notes']) if self.snapshot else '')
         same_project = bool(previous and self.snapshot and
                             previous['input_fingerprint'] == self.snapshot['input_fingerprint'] and
                             previous['config'] == self.snapshot['config'])
         selected = self.rows.get(self.selected)
-        first_result = self.snapshot and self.snapshot['calculation_matched'] and not (
-            previous and previous['calculation_matched'])
+        first_result = self.snapshot and self.snapshot.get('calculated_endpoints',0) > (
+            (previous or {}).get('calculated_endpoints',0))
         if selected is None or (first_result and self.evidence_window is None):
             selected = min(self.rows.values(), key=_review_order, default=None)
         if selected:

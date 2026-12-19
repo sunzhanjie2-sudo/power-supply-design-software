@@ -201,6 +201,9 @@ class UIConfigChecks(unittest.TestCase):
         self.app.coupling_enabled.set(True)
         self.app._coupling_vars[0,1].set('.99')
         self.app.params['topology'].set(self.main.TOPO_LABEL['QR-FLYBACK'])
+        self.assertTrue(self.shown((0,1)))
+        self.assertTrue(self.app.get_params()['coupling_config']['enabled'])
+        self.app.params['topology'].set(self.main.TOPO_LABEL['BUCK'])
         self.assertFalse(self.shown((0,1)))
         self.assertFalse(self.app.get_params()['coupling_config']['enabled'])
         self.app.params['topology'].set(self.main.TOPO_LABEL['FLYBACK'])
@@ -237,20 +240,20 @@ class UIConfigChecks(unittest.TestCase):
 
     def test_results_show_solved_voltage_power_and_local_conduction_mode(self):
         rail=dict(id=1,name='主输出',spec=dict(V_out=30,P_out=30),
-                  op=dict(V_out=29.9,P_out=29.8,I_d_rms=1.4,mode='CCM',local_mode='DCM'),
+                  op=dict(V_out=29.9,V_out_cap=30.7,P_out=29.8,I_d_rms=1.4,mode='CCM',local_mode='DCM'),
                   ripple_pp=.02,P_rectifier=.7,P_cap=.05)
         result=dict(op=dict(coupled_model=dict(enabled=True,ideal_fallback=False)),
                     mag={},outputs=[rail])
         self.app._update_isolated_results(dict(topology='FLYBACK',feedback_output=1),result)
         item=self.app.output_tree.item(self.app.output_tree.get_children()[0],'values')
         self.assertEqual(item[1],'30 / 30')
-        self.assertEqual(item[2],'29.9 / 29.8')
+        self.assertEqual(item[2],'29.9 / 30.7 / 29.8')
         self.assertEqual(item[3],'DCM')
         self.assertIn('周期平均电荷平衡',self.app.output_note.get())
         result['op']['coupled_model']['ideal_fallback']=True
         self.app._update_isolated_results(dict(topology='FLYBACK',feedback_output=1),result)
         item=self.app.output_tree.item(self.app.output_tree.get_children()[0],'values')
-        self.assertIn('标称',item[2])
+        self.assertIn('标称',item[3])
         self.assertIn('不唯一',self.app.output_note.get())
 
     def test_single_coupled_output_result_tab_is_available(self):

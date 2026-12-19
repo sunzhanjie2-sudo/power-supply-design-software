@@ -1,0 +1,21 @@
+{
+  "fc_Hz": 3200,
+  "pm_deg": 82,
+  "band_pct": 25,
+  "transient_V": 0.15,
+  "r_pct": 1,
+  "c_pct": 10,
+  "gain_pct": 0,
+  "opto": {
+    "model": "VO617A",
+    "cold_C": 0,
+    "temp_C": 25,
+    "hot_C": 75,
+    "pullup_V": 10,
+    "vce_V": 5,
+    "r_bias_ohm": 1000,
+    "ika_min_A": 0.001,
+    "vka_min_V": 2.5,
+    "vka_max_V": 36
+  }
+}

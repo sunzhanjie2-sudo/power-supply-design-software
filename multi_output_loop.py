@@ -53,30 +53,24 @@ class CoupledPeriodMap:
             float(meta['clamp_voltage']), self.period)
 
     def evaluate(self, state, duty):
-        from coupled_flyback import _segment_integrals
         check_calculation_cancelled()
         count = self.count
         physical = np.asarray(state)*self.scale
         start, vo = physical[:count], physical[count:]
         if np.any(start < 0) or np.any(vo <= 0) or not 0 < duty < 1:
             raise ValueError('多路环路扰动超出合法周期状态')
-        end, segments = self.circuit.cycle(start, vo, duty)
+        end, charge, peak = self.circuit.cycle_summary(start, vo, duty, need_peak=True)
         if end[0] > max(1e-6, float(max(self.scale[:count]))*1e-5):
             raise ValueError('微扰周期的原边未完全复位，不能沿用周期起点原边电流为零的模型')
-        charge = _segment_integrals(segments, count+1, squares=False)[0][1:]
-        next_voltage = vo + (charge-self.period*(vo-self.blocking)/self.load)/self.capacitance
-        on = [s for s in segments if s.on and 0 in s.active]
-        if not on:
+        next_voltage = vo + (charge[1:]-self.period*(vo-self.blocking)/self.load)/self.capacitance
+        if not np.isfinite(peak):
             raise ValueError('没有可线性化的 MOS 导通区间')
-        last = on[-1]
-        current, _ = last.flow.values(last.initial, last.voltage, last.dt)
-        peak = float(current[list(last.active).index(0)])
         threshold = self.sense*(peak+self.ramp*duty*self.period)
-        return np.r_[end[1:], next_voltage]/self.scale, threshold, float(end[0])
+        return np.concatenate((end[1:], next_voltage))/self.scale, threshold, float(end[0])
 
-    def linearize(self, step):
+    def linearize(self, step, *, nominal=None):
         x, d = self.state, self.duty
-        baseline, peak0, _ = self.evaluate(x, d)
+        baseline, peak0, _ = self.evaluate(x, d) if nominal is None else nominal
         a, peak_x = np.empty((len(x), len(x))), np.empty(len(x))
         for j in range(len(x)):
             change = np.zeros_like(x); change[j] = step
@@ -180,8 +174,11 @@ def build_coupled_loop(p, op):
         charge = np.r_[0., np.cumsum((current[:-1]+current[1:])*np.diff(time)/2)]
         if np.ptp(charge)/period_map.capacitance[j]/child['V_out'] > .1:
             raise ValueError(f'OUT{j+1} 电容充放电纹波超过 10%，不输出刚性电容近似 Bode')
-    a, bd, hx, hd = period_map.linearize(2e-5)
-    fine = period_map.linearize(1e-5)
+    # Share just this unperturbed cycle. Each perturbed state must locate
+    # its own transitions, even when it changes the conducting set.
+    nominal = period_map.evaluate(period_map.state, period_map.duty)
+    a, bd, hx, hd = period_map.linearize(2e-5, nominal=nominal)
+    fine = period_map.linearize(1e-5, nominal=nominal)
     error = max(float(np.linalg.norm(v-w)/max(np.linalg.norm(w), 1e-8))
                 for v, w in zip((a, bd, hx, hd), fine))
     if not np.isfinite(error) or error > .03:
@@ -189,7 +186,7 @@ def build_coupled_loop(p, op):
     a, bd, hx, hd = fine
     peak_mode = p['control_mode'] == 'Peak Current Mode'
     if peak_mode:
-        _, threshold, _ = period_map.evaluate(period_map.state, period_map.duty)
+        _, threshold, _ = nominal
         solution = op['coupled_solution']
         on = solution['t'] < period_map.duty*period_map.period
         earlier = period_map.sense*(solution['i_sw'][on]+period_map.ramp*solution['t'][on])

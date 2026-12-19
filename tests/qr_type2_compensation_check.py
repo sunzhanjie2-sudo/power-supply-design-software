@@ -33,7 +33,17 @@ class QRType2Checks(unittest.TestCase):
     def test_unity_sampling_and_k_factor_result(self):
         p=self.p;self.assertEqual(p['A_sense'],1.)
         models,_=build_loop_models(p,self.op);r=kfactor_tune(models[0],1000,60,'type2')
-        self.assertAlmostEqual(r['fz1'],p['fz1'],places=7)
+        # Retain the recorded design. Independently solve the type-II phase
+        # equation at 1 kHz, instead of using a saved component as a solver oracle.
+        self.assertAlmostEqual(p['fz1'],296.33049449605807,places=7)
+        saved=analyze_loop(p,models,self.op)
+        self.assertAlmostEqual(saved['fc'],1004.6735786874929,places=5)
+        self.assertAlmostEqual(saved['pm'],60.30477182991299,places=5)
+        phase=np.angle(models[0](2j*math.pi*1000))
+        lift=math.radians(60)-math.pi/2-phase
+        zero=1000/math.tan(math.pi/4+lift/2)
+        self.assertAlmostEqual(r['fz1'],zero,places=7)
+        self.assertAlmostEqual(r['fp1'],1000**2/zero,places=7)
         self.assertEqual(p['Coss'],p['spice_config']['qr_cds_pf']*1e-12)
         self.assertGreater(r['fp1'],r['fz1'])
         q=dict(p,KP=r['KP'],fz1=r['fz1'],fp1=r['fp1'],controller_type='type2')

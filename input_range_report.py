@@ -159,6 +159,8 @@ def export_input_range_docx(path, range_result, *, compensation_state=None,
     native blocks are captured in memory and aligned by module; no case is
     recalculated, retuned or substituted during report generation.
     """
+    if tolerance_result is not None:
+        range_result=dict(range_result,tolerance_result=tolerance_result)
     if range_result['base_spec']['topology'] == 'LLC':
         from llc_report import export_design
         return export_design(path,range_result,document=document,save=save,chapter_level=chapter_level,

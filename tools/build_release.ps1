@@ -30,6 +30,13 @@ try {
         if (Test-Path -LiteralPath $folder) { throw "Release exists; choose a new ReleaseId: $folder" }
     }
     Run-Checked $Python @('-c','import PyInstaller; import sys; assert sys.maxsize>2**32')
+    if ($env:POWER_DESIGN_KERNEL -ne 'python') {
+        $zig = Join-Path $projectRoot 'artifacts/cxx-toolchain/ziglang/zig.exe'
+        if ($env:CXX -or (Test-Path -LiteralPath $zig) -or (Get-Command cl.exe,g++.exe -ErrorAction SilentlyContinue)) {
+            Run-Checked $Python @((Join-Path $projectRoot 'tools/build_power_kernel.py'))
+        }
+        Run-Checked $Python @('-c','import power_kernel as k; print("Solver:", k.BACKEND, k.FALLBACK_REASON)')
+    }
     if ($Target -ne 'desktop' -and -not $SkipFrontend) {
         Push-Location (Join-Path $projectRoot 'web_app/frontend')
         try {

@@ -4,7 +4,7 @@ Import-safe: configuration/UI startup must not import the scientific or control
 stack merely to resolve Vinmin/Vinmax.  Existing numerical engines still accept
 one scalar ``V_in``; only explicit UI/API/report boundaries resolve the range.
 """
-import copy
+from design_engine.snapshot_copy import snapshot_copy
 import math
 from contextlib import contextmanager
 
@@ -23,7 +23,7 @@ def normalize_input_voltage_spec(spec):
     If either endpoint is explicitly supplied both are required.  This function
     does not decode display units: ``config_io.decode_config`` does that first.
     """
-    result = copy.deepcopy(spec)
+    result = snapshot_copy(spec)
     present = ('V_in_min' in result, 'V_in_max' in result)
     if any(present) and not all(present):
         raise ValueError('输入电压范围必须同时填写 V_in_min 和 V_in_max')
@@ -82,7 +82,8 @@ def _prepare_reference(base):
     """Size automatic magnetic hardware exactly once, always at Vinmin."""
     from loss_model import compute_design
     from analysis_workflows import pin_hardware
-    reference = dict(copy.deepcopy(base), V_in=base['V_in_min'], input_voltage_case='min')
+    reference = snapshot_copy(base)
+    reference.update(V_in=base['V_in_min'], input_voltage_case='min')
     result = compute_design(reference)
     if not result['mag'].get('ok') and base['V_in_min'] == base['V_in_max']:
         # Preserve the legacy partial-design view (electrical waveforms and
@@ -100,12 +101,12 @@ def _prepare_reference(base):
         # Kc selected the reference R/C once. Re-evaluate that same hardware
         # so the first endpoint carries the fixed-RC residual/provenance too.
         result = compute_design(fixed)
-    hardware = {key.removeprefix('_fixed_'): copy.deepcopy(value)
+    hardware = {key.removeprefix('_fixed_'): snapshot_copy(value)
                 for key, value in fixed.items() if key.startswith('_fixed_')}
     return fixed, hardware, result
 
 
-def calculate_input_operating_point(p, *, include_loop=False, cancelled=None):
+def calculate_input_operating_point(p, *, include_loop=False, cancelled=None, _previous=None):
     """One selected endpoint, sharing Vinmin-sized hardware with the report.
 
     ``base_spec`` is the normalized user request (for UI cache identity).
@@ -114,12 +115,25 @@ def calculate_input_operating_point(p, *, include_loop=False, cancelled=None):
     """
     with _cancellation_scope(cancelled):
         base = normalize_input_voltage_spec(p)
-        fixed, hardware, reference = _prepare_reference(base)
-        selected = dict(copy.deepcopy(fixed), V_in=base['V_in'],
+        changes = None
+        if (_previous and _previous.get('fixed_hardware') and not _previous.get('loop_error')
+                and _previous.get('res', {}).get('mag', {}).get('ok')):
+            from design_engine.retuning import changes_for_retune, copy_power
+            changes = changes_for_retune(_previous['base_spec'], base)
+        if changes:
+            fixed = dict(snapshot_copy(_previous['fixed_spec']), **changes)
+            hardware = snapshot_copy(_previous['hardware'])
+            # A selected snapshot can be Vinmax. Never mistake its result
+            # for the Vinmin reference when choosing the displayed case.
+            result = copy_power(_previous['res'], changes)
+        else:
+            fixed, hardware, reference = _prepare_reference(base)
+            from mos_manual import distinct_endpoints
+            same = base['V_in'] == base['V_in_min'] and not (base['input_voltage_case']=='max' and distinct_endpoints(base))
+            result = reference if same else None
+        selected = dict(snapshot_copy(fixed), V_in=base['V_in'],
                         input_voltage_case=base['input_voltage_case'])
-        from mos_manual import distinct_endpoints
-        same = base['V_in'] == base['V_in_min'] and not (base['input_voltage_case']=='max' and distinct_endpoints(base))
-        snap = _snapshot(selected, reference if same else None, include_loop=include_loop)
+        snap = _snapshot(selected, result, include_loop=include_loop)
         snap.update(base_spec=base, fixed_spec=fixed, hardware=hardware,
                     reference_voltage=base['V_in_min'], fixed_hardware=bool(hardware),
                     hardware_note=('Vinmin 磁件选型失败；保留单一工况电气结果，不宣称已固定有效磁件。'
@@ -127,7 +141,8 @@ def calculate_input_operating_point(p, *, include_loop=False, cancelled=None):
         return snap
 
 
-def calculate_input_endpoints(p, *, include_loop=True, include_cross_regulation=True, cancelled=None, progress=None):
+def calculate_input_endpoints(p, *, include_loop=True, include_cross_regulation=True, cancelled=None, progress=None,
+                              _retune_from=None):
     """Full Vinmin/Vinmax snapshots with one physical BOM and compensation.
 
     Numerical errors are recorded per case; cancellation always propagates.
@@ -137,8 +152,20 @@ def calculate_input_endpoints(p, *, include_loop=True, include_cross_regulation=
     from calculation_scheduler import CalculationCancelled, check_calculation_cancelled
     with _cancellation_scope(cancelled):
         base = normalize_input_voltage_spec(p)
+        changes = None
+        if (_retune_from and include_loop and not include_cross_regulation
+                and _retune_from['fixed_hardware'] and not _retune_from.get('cross_regulation')
+                and [c['id'] for c in _retune_from['cases']] == ['Vinmin', 'Vinmax']
+                and all(not c['error'] and not c['loop_error'] and c['models']
+                        and c['result']['mag'].get('ok') for c in _retune_from['cases'])):
+            from design_engine.retuning import changes_for_retune, copy_power
+            changes = changes_for_retune(_retune_from['base_spec'], base)
         try:
-            fixed, hardware, reference = _prepare_reference(base)
+            if changes:
+                fixed = dict(snapshot_copy(_retune_from['fixed_spec']), **changes)
+                hardware = snapshot_copy(_retune_from['hardware'])
+            else:
+                fixed, hardware, reference = _prepare_reference(base)
             reference_error = None
         except CalculationCancelled:
             raise
@@ -149,7 +176,7 @@ def calculate_input_endpoints(p, *, include_loop=True, include_cross_regulation=
         for index, (case_id, selected, voltage) in enumerate((
                 ('Vinmin', 'min', base['V_in_min']), ('Vinmax', 'max', base['V_in_max'])), 1):
             check_calculation_cancelled()
-            case_p = dict(copy.deepcopy(fixed if fixed is not None else base),
+            case_p = dict(snapshot_copy(fixed if fixed is not None else base),
                           V_in=voltage, input_voltage_case=selected)
             case = dict(id=case_id, voltage=voltage, V_in=voltage, p=case_p,
                         result=None, models=None, checks=[], loop_error=None, error=None)
@@ -161,9 +188,15 @@ def calculate_input_endpoints(p, *, include_loop=True, include_cross_regulation=
                     from mos_manual import distinct_endpoints
                     solve_key=(voltage,selected if distinct_endpoints(base) else 'shared')
                     if solve_key not in solved:
-                        solved[solve_key] = _snapshot(case_p,
-                            reference if selected == 'min' else None,
-                            include_loop=include_loop)
+                        if changes:
+                            from design_engine.calculation import build_snapshot
+                            previous = _retune_from['cases'][index-1]
+                            solved[solve_key] = build_snapshot(case_p, copy_power(previous['result'], changes),
+                                include_loop=True, _retune_plant=previous['models'][0])
+                        else:
+                            solved[solve_key] = _snapshot(case_p,
+                                reference if selected == 'min' else None,
+                                include_loop=include_loop)
                         if include_loop:
                             from acceptance_ports import nominal_ports
                             snapshot = solved[solve_key]
@@ -184,6 +217,8 @@ def calculate_input_endpoints(p, *, include_loop=True, include_cross_regulation=
                                    if not hardware else ''),
                     reference_voltage=base['V_in_min'],
                     same_voltage=base['V_in_min'] == base['V_in_max'])
+        if changes:
+            bundle['retuned'] = True
         if include_cross_regulation:
             from cross_regulation import attach_to_endpoints
             attach_to_endpoints(bundle, cancelled=cancelled)

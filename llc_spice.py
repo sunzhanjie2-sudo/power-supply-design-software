@@ -8,8 +8,9 @@ from pathlib import Path
 from capacitor_banks import bank
 
 
-MODEL_VERSION = 'GenericLLCSwitched-1.1'
+MODEL_VERSION = 'GenericLLCSwitched-1.2'
 MODEL_SCOPE = (
+    'Vctrlbias 默认外供 12 V。调频按 10.5 / 9.5 V，混合滞环按外供启动 10.9 V、欠压 8 V 近似。偏置掉电清故障，母线欠压只重置软启动。未模拟高压自启和内部重试时序。',
     '副边全桥整流。外置 Lr 采用理想变压器与独立励磁支路；T1 磁集成使用原副边耦合电感，短路漏感承担谐振。',
     '桥臂采用平滑受控电阻、等效栅极充放电、体二极管和等效 Coss。整流 Cj 可选。开通尖峰用于比较趋势，器件反向恢复、非线性电荷及布局寄生应结合器件模型复核。',
     '混合滞环按谐振电容折叠电压与定时斜坡触发交替半周期，外电压环修正阈值。开关环路试验从防反前电容端的电压取样点注入。',
@@ -60,12 +61,18 @@ def _bridge(bridge, cox):
 
 
 def _controller(control):
+    # Separate the controller bias from bus brownout. The externally powered
+    # HHC case uses the UCC256403 start threshold, not the 404 JFET threshold.
+    on,off = (10.5,9.5) if control=='Voltage Mode' else (10.9,8.)
     common = [
-        'BSS ss 0 V=limit((time-TEN)/TSS,0,1)',
+        'Vctrlbias bias 0 12',
+        f'Abias bias 0 0 0 0 0 biasok 0 SCHMITT Vt={(on+off)/2:g} Vh={(on-off)/2:g} Vhigh=1 Vlow=0 Td=2n',
+        'Bclear clear 0 V=1-V(biasok)',
+        'BSS ss 0 V=limit(idt(1/TSS,0,V(run)<.5),0,1)',
         'BERR err 0 V=VSET*V(ss)-V(cap,sgnd)-V(inj)',
         'BTRIP trip 0 V=if(V(active)>.5 & (((OCP>0)&(abs(I(LR))>=OCP)) | ((OVP>0)&(V(out,sgnd)>=OVP))),1,0)',
-        'BENABLE active 0 V=if((time>TEN)&(V(bus)>UVLO),1,0)',
-        'ARESET trip 0 0 0 0 0 fault 0 SRFLOP Vhigh=1 Vlow=0 Td=2n Trise=2n Tfall=2n',
+        'BENABLE active 0 V=if((time>TEN)&(V(bus)>UVLO)&(V(biasok)>.5),1,0)',
+        'ARESET trip clear 0 0 0 0 fault 0 SRFLOP Vhigh=1 Vlow=0 Td=2n Trise=2n Tfall=2n',
         'BRUN run 0 V=if(V(active)>.5 & V(fault)<.5,1,0)',
     ]
     if control == 'Voltage Mode':
@@ -75,8 +82,9 @@ def _controller(control):
             'BVCI vcint 0 V=idt(if(((V(rawc)>=FMAX)&(V(err)<0))|((V(rawc)<=FMIN)&(V(err)>0)),0,KI*V(err)),0,V(run)<.5)',
             'BFREQ freq 0 V=limit(V(rawc),FMIN,FMAX)',
             'BPHASE phase 0 V=idtmod(if(V(run)>.5,2*V(freq),0),0,2)',
-            'BGP cmdp 0 V=if((V(run)>.5)&(V(phase)<1)&(V(phase)>2*V(freq)*TDEAD),1,0)',
-            'BGN cmdn 0 V=if((V(run)>.5)&(V(phase)>1+2*V(freq)*TDEAD),1,0)',
+            'Bage runage 0 V=idt(1,0,V(run)<.5)',
+            'BGP cmdp 0 V=if((V(run)>.5)&(V(runage)>TDEAD)&(V(phase)<1)&(V(phase)>2*V(freq)*TDEAD),1,0)',
+            'BGN cmdn 0 V=if((V(run)>.5)&(V(runage)>TDEAD)&(V(phase)>1+2*V(freq)*TDEAD),1,0)',
             'BCTRL ctrl 0 V=V(freq)',
         ]
     return common + [
@@ -298,7 +306,7 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
     lines.extend(('RGP cmdp gatep 1','CGP gatep 0 {GTAU}',
                   'RGN cmdn gaten 1','CGN gaten 0 {GTAU}'))
     probes=['v(out)','v(cap)','v(bus)','v(src)','i(vinput)','i(vbus)','v(vcr)','v(vp)','v(vdrive)',
-            'i(lr)',im_probe,'i(vrect)','v(gatep)','v(gaten)','v(fault)','v(ctrl)','v(load_profile)','v(inj)']
+            'i(lr)',im_probe,'i(vrect)','v(gatep)','v(gaten)','v(fault)','v(ctrl)','v(load_profile)','v(inj)','v(bias)','v(biasok)','v(ss)','v(run)']
     if integrated:
         probes.extend(('v(t1p)', 'i(lst1)'))
     probes += [probe for pair in switches for probe in pair[:2]]

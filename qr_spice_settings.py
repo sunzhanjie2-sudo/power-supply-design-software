@@ -23,7 +23,10 @@ QR_SETTINGS = {
     'qr_vcc_clamp_r': (20., .01, 10000., 'VCC 钳位动态电阻', 'Ω'),
     'qr_vcc_drive_drop': (.7, 0., 4., '栅极驱动高电平压降', 'V'),
     'qr_coss_energy_pf': (0., 0., 100000., '开通储能等效电容 Co(er)，0=沿用 Coss 近似', 'pF'),
+    'qr_pin_mode': (0.,0.,2.,'L6565 引脚行为',''),
     'qr_vff_v': (0., 0., 2.9, '线电压前馈 VFF（固定测试值）', 'V'),
+    'qr_vff_top_k': (1000.,1.,100000.,'VFF 母线侧上臂总电阻','kΩ'),
+    'qr_vff_bottom_k': (2.2,.01,1000.,'VFF 下臂电阻','kΩ'),
     'qr_cs_clamp_v': (1.4, .01, 2., 'VFF=0 时逐周期 CS 钳位', 'V'),
     'qr_ocp_v': (2., .1, 5., '异常 CS 故障锁存阈值', 'V'),
     'qr_max_on_us': (100., 1., 1000., '最长导通看门狗（模型安全约束）', 'µs'),
@@ -42,10 +45,22 @@ def applicable_keys(topology):
     if topology=='QR-FLYBACK':return [k for k in ordered_setting_keys() if k in COMMON or k in QR_SETTINGS]
     keys=[k for k in ordered_setting_keys() if k not in QR_SETTINGS and (topology=='ACF-FORWARD' or not k.startswith('acf_')) and (topology in ('BUCK','BOOST') or not k.startswith('niso_'))]
     if topology in ('BUCK','BOOST'):
+        keys=[k for k in keys if not k.startswith('mp_')]
         hidden={'comp_offset_v','feedback_scale','short_output','cross_enabled','cross_mode','cross_hold_ms','cross_timeout_s'}
-        hidden.update({'niso_lm_cs_resistor'} if topology=='BUCK' else {'niso_ramp_ratio','niso_ith_gain'})
+        hidden.update({'niso_lm_cs_resistor','niso_uvlo_top_k','niso_uvlo_bottom_k'} if topology=='BUCK' else {'niso_ramp_ratio','niso_ith_gain'})
         keys=[k for k in keys if k not in hidden]
     return keys
+
+
+def feedforward(settings,bus):
+    if settings.get('qr_pin_mode') != 2:
+        return settings['qr_vff_v']
+    low=settings['qr_vff_bottom_k']
+    return max(0.,bus)*low/(settings['qr_vff_top_k']+low)
+
+
+def cs_ceiling(settings,bus):
+    return settings['qr_cs_clamp_v']*max(0.,1.-feedforward(settings,bus)/3.)
 
 
 def l6565_preset(current=None):
@@ -53,7 +68,7 @@ def l6565_preset(current=None):
     s=dict(current or {})
     keep={'qr_coss_energy_pf',*(key for key in QR_SETTINGS if key.startswith('qr_vcc_'))}
     s.update({k:v[0] for k,v in QR_SETTINGS.items() if k not in keep or k not in s})
-    s.update(soft_start_ms=20.,step_ms=80.,stop_ms=100.,blanking_ns=50.,min_on_ns=100.,
+    s.update(qr_pin_mode=1.,soft_start_ms=20.,step_ms=80.,stop_ms=100.,blanking_ns=50.,min_on_ns=100.,
         delay_ns=200.,driver_resistance=3.,cs_filter_ns=200.,fra_start_hz=100.,fra_stop_hz=4000.,
         fra_cycles=300.,fra_enabled=1.,cross_enabled=0.,short_mode=0.,frequency_hz=0.)
     return normalize_settings(s)

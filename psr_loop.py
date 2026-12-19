@@ -155,15 +155,26 @@ def _sampled_kernel(turns, copper, lp, coupling, vin, vf, blocking, loads, feed,
                 columns.append((plus-signals(state-dx))/(2*dx[i]))
         return np.column_stack(columns)
 
-    jac = derivatives(1e-5)
+    # A coarse perturbation can drive a small, positive end current to
+    # zero. Recheck locally, with two consecutive agreements after a retry.
+    # Changes of the sampled conducting set still fail in signals().
     coarse = derivatives(2e-5)
-    scaled = jac*scales
-    drift = float(np.max(np.linalg.norm((jac-coarse)*scales,axis=1)/
-                         np.maximum(np.linalg.norm(scaled,axis=1),1e-7)))
-    if not np.isfinite(drift) or drift > .03 or not np.all(np.isfinite(jac)):
+    previous_ok = False
+    for refinement in range(6):
+        step = 1e-5 / 2**refinement
+        jac = derivatives(step)
+        drift = float(np.max(np.linalg.norm((jac-coarse)*scales,axis=1)/
+                             np.maximum(np.linalg.norm(jac*scales,axis=1),1e-7)))
+        if not np.isfinite(drift) or not np.all(np.isfinite(jac)):
+            raise ValueError('PSR 周期导数计算出现非有限值，需开关仿真复核')
+        if drift <= .03 and (not refinement or previous_ok):
+            break
+        previous_ok = drift <= .03
+        coarse = jac
+    else:
         raise ValueError('PSR 周期导数在两档微扰下不一致，需开关仿真复核')
     check_calculation_cancelled()
-    return jac, float(duty), float(cycle[4]/period), drift, tuple(z[n:2*n]*vbase), cycle[6]
+    return jac, float(duty), float(cycle[4]/period), drift, tuple(z[n:2*n]*vbase), cycle[6], step
 
 
 def build_sampled_loop(p, op, psr):
@@ -199,7 +210,7 @@ def build_sampled_loop(p, op, psr):
     if not math.isfinite(fraction) or not 0 <= fraction < 1:
         raise ValueError('PSR 采样位置须为 0（自动）或介于 0 和 1 之间的周期比例')
     check_calculation_cancelled()
-    jac,duty,sample,drift,vc,window = _sampled_kernel(
+    jac,duty,sample,drift,vc,window,step = _sampled_kernel(
         turns,copper,float(p['L']),math.sqrt(p['K']),p['V_in']-input_drop(p),
         vf,tuple(block),tuple(loads),tuple(np.diag(filters.D)),p['Rds_on'],p['Rs'],clamp,
         period,11.*p['Rs'],p.get('ma_slope',0.),psr['Na']/geo['Np'],
@@ -262,6 +273,6 @@ def build_sampled_loop(p, op, psr):
                                      demag_end_s=demag_end,period_s=period),
                 margin_review_reason=review_reason,
                 inner_spectral_radius=inner_radius,reference_voltage=2.,
-                derivative_error=drift,capacitor_voltages=list(vc))
+                derivative_error=drift,derivative_step=step,capacitor_voltages=list(vc))
     gvc._loop_metadata = meta
     return (gvc,gc,gvc*gc),SimpleNamespace(model_note=note,loop_metadata=meta)

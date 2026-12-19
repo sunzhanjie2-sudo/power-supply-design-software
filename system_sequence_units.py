@@ -114,11 +114,21 @@ def _check_calls(text, symbols):
 
 def _controller_probes(topology, meta):
     if topology == 'QR-FLYBACK':
-        return dict(run='xu_ctrl:active', filtered_cs='xu_ctrl:filtered',
+        result=dict(run='xu_ctrl:active', filtered_cs='xu_ctrl:filtered',
                     uvlo='xu_ctrl:uv', abnormal_trip='xu_ctrl:trip')
+        if meta['qr'].get('pin_limits'):
+            result.update(vff='xu_ctrl:ff',cycle_limit='xu_ctrl:csmax',drive_current='xu_ctrl:gate_current')
+        return result
     stem = 'xu_ctrl:xmain' if topology == 'ACF-FORWARD' else 'xu_ctrl'
     result = dict(run=stem + ':active', filtered_cs=stem + ':cs_filtered',
                   cycle_limit=stem + ':ilim')
+    settings=meta.get('settings',{})
+    if settings.get('niso_pin_behavior') and topology in ('BUCK','BOOST'):
+        number=meta['niso']['id']
+        if number==2:result.update(ovp='xu_ctrl:xcore:ov',clock_ratio='xu_ctrl:xcore:ratio')
+        if number==3:result.update(input_ready='xu_ctrl:ok',uvlo_pin='xu_ctrl:uv')
+    if settings.get('mp_ssr_behavior') and topology in ('FLYBACK','ACF-FORWARD'):
+        result.update(hot=stem+':hot',ovp=stem+':ov_latch')
     full = topology not in ('BUCK', 'BOOST') or bool(meta['resolved_controller']['SCMODE'])
     if full:
         result.update(ocp=stem + ':xsuper:ocp', scp=stem + ':xsuper:scp',
@@ -156,6 +166,13 @@ def _thresholds(topology, meta):
                       olp_enabled=bool(values['OLPEN']) and bool(short_mode),
                       olp_after_soft_start=True, hiccup_off_s=values['TOFF'],
                       soft_start_mode=int(values['SSMODE']))
+    settings=meta.get('settings',{})
+    if topology=='BOOST' and settings.get('niso_pin_behavior'):
+        from controller_pins import lm5022_uvlo
+        on, off = lm5022_uvlo(settings)
+        result.update(input_uvlo=on,input_uvlo_off_v=off)
+    if qr and settings.get('qr_pin_mode')==2:
+        result.update(cycle_cs_ceiling_v=None,cycle_cs_limits=meta['qr']['pin_limits'])
     return result
 
 
@@ -301,7 +318,7 @@ def compile_unit(spec, namespace, bundle=None):
         '原单元额定电阻负载已全部移除，画布层必须显式生成实际负载。',
         '输入 UVLO 与 EN 时序由画布层提供；控制器 UVLO 参数仅针对 VCC。',
     ]
-    if topology == 'BUCK' and meta.get('niso', {}).get('id') == 1:
+    if topology == 'BUCK' and meta.get('niso', {}).get('id') == 1 and not meta.get('settings',{}).get('niso_pin_behavior'):
         limitations.append('TPS40200 电压模式斜坡按冻结名义 VIN 产生；动态输入跌落未实时改变前馈斜坡。')
     if topology == 'BOOST':
         limitations.append('关闭 EN 不切断 Boost 的输入电感和输出整流通路。')

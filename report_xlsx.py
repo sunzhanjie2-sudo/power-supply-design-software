@@ -254,6 +254,8 @@ def write_acceptance_details(sheet, row, snapshot, labels, rows, *, bom_in_desig
         row = layout.band(sheet, row+1, heading)
         if len(headers) == 2:
             spans = (2,6) if sheet.column_count == 8 else (4,13)
+        elif len(headers)==4:
+            spans = (2,1,3,2) if sheet.column_count==8 else (3,3,6,5)
         else:
             spans = (1,2,1,3,1) if sheet.column_count == 8 else (2,4,3,5,3)
         row = layout.table(sheet, row, headers, data, spans=spans)
@@ -398,7 +400,8 @@ def build_input_range_xlsx_sheets(range_result, *, compensation_state=None,
     if not single and cases[0]['voltage'] == cases[1]['voltage'] and len(details) == 2:
         common += '输入电压相同，各工况结果分别列出。'
     if acceptance is None:
-        acceptance = acceptance_snapshot(range_result['base_spec'],range_result)
+        acceptance = acceptance_snapshot(range_result['base_spec'],
+            dict(range_result,tolerance_result=tolerance_result) if tolerance_result is not None else range_result)
     common += '证据按当前计算快照、匹配仿真与实测记录核对。'
     sheets, navigation = [], []
     if tolerance_result is not None:
@@ -504,6 +507,8 @@ def export_input_range_xlsx(path, range_result, *, compensation_state=None,
                             mos_real_time=False, comparison=None, corners=None,
                             tolerance_result=None, progress=None):
     """Save the standalone workbook without changing the design or its evidence."""
+    if tolerance_result is not None:
+        range_result=dict(range_result,tolerance_result=tolerance_result)
     if range_result['base_spec']['topology'] == 'LLC':
         from llc_report import export_xlsx
         return export_xlsx(path,range_result)

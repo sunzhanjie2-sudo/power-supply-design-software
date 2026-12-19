@@ -12,7 +12,7 @@ import math
 from functools import lru_cache
 
 import numpy as np
-from scipy.optimize import least_squares
+from coupled_flyback import _period_solve
 
 from coupled_flyback import (_Circuit, _Segment, _segment_integrals,
     _sample_solution, CoupledConvergenceError, finish_operating_point)
@@ -150,8 +150,7 @@ def _solution(matrix,dcr,vin,vf,ron,rs,clamp,target,blocking,rated,main,
                 result=np.r_[result,balance/clamp_power_scale]
             return result
         def solve(seed):
-            return least_squares(residual,seed,bounds=(lower,upper),max_nfev=140,
-                xtol=2e-10,ftol=2e-10,gtol=2e-10,diff_step=2e-5)
+            return _period_solve(residual, seed, lower, upper, limit=140)
         solved=solve(x0)
         if other and (not solved.success or np.max(np.abs(solved.fun))>2e-5):
             for factor in (.94,.85,1.03):
@@ -194,16 +193,14 @@ def _solution(matrix,dcr,vin,vf,ron,rs,clamp,target,blocking,rated,main,
     raise CoupledConvergenceError('QR 谷底消隐分支无单周期自洽解；可能跳谷/多周期，需实际电路仿真，不发布角点电压')
 
 
-def solve_coupled_qr(p,nominal_op):
+def solve_coupled_qr(p,nominal_op,*,_resolved_rails=None):
     """Return independently charge-balanced voltages with the current matrix."""
     if p.get('topology')!='QR-FLYBACK' or p.get('feedback_mode','SSR')!='SSR':
         raise ValueError('QR 耦合周期模型需要 QR-FLYBACK + SSR')
-    from isolated_outputs import output_specs,RAIL_KEYS
+    from isolated_outputs import circuit_rails
     from voltage_nodes import input_drop,output_drop
     from spice_export import normalize_settings
-    rails=output_specs(p)
-    if not rails:
-        rails=[dict({key:p.get(key) for key in RAIL_KEYS},name='OUT1',id=1)]
+    rails=circuit_rails(p, _resolved_rails)
     model=resolve_winding_model(p,rails,nominal_op=nominal_op)
     if model['ideal']:
         op=copy.deepcopy(nominal_op)
@@ -242,8 +239,9 @@ def solve_coupled_qr(p,nominal_op):
     effective_c=coss+resolved(p,len(rails))['cw_primary']
     if effective_c<=0: raise ValueError('QR 谷底时序需要正的有效漏极谐振电容')
     ring=math.pi*math.sqrt(float(model['L'][0,0])*effective_c)
+    from qr_spice_settings import cs_ceiling
     timing=(settings['qr_off_min_us']*1e-6,settings['qr_off_light_us']*1e-6,
-        settings['qr_cs_clamp_v'],settings['qr_cs_clamp_v']*(1-settings['qr_vff_v']/3),
+        settings['qr_cs_clamp_v'],cs_ceiling(settings,vin),
         settings['cs_filter_ns']*1e-9,settings['delay_ns']*1e-9,
         max(settings['min_on_ns'],settings['blanking_ns'])*1e-9,settings['qr_max_on_us']*1e-6)
     from calculation_scheduler import check_calculation_cancelled

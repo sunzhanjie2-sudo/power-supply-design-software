@@ -8,16 +8,23 @@ from output_parameter_panel import OutputParameterPanel
 from cross_regulation_ui import CrossRegulationUI
 from winding_coupling import default_coupling_config, resolve_winding_model, validate_coupling_config
 
+def example_copy(filename):
+    import json
+    from power_stage import DEFAULT_PARAMS
+    from example_catalog import example_device_defaults, example_feedback_defaults, example_path
+    from tolerance_defaults import example_tolerance_defaults
+    raw=example_path(filename).read_bytes()
+    cfg=example_device_defaults(filename, json.loads(raw.decode('utf-8-sig')))
+    return example_tolerance_defaults(example_feedback_defaults(dict(DEFAULT_PARAMS, **cfg))),raw
+
+
 class IsolatedUI(CrossRegulationUI,OutputParameterPanel):
     def load_isolated_example(self,filename):
-        import json
-        from power_stage import DEFAULT_PARAMS
-        from example_catalog import example_device_defaults, example_feedback_defaults, example_path
-        from tolerance_defaults import example_tolerance_defaults
         try:
-            raw=example_path(filename).read_bytes()
-            cfg=example_device_defaults(filename, json.loads(raw.decode('utf-8-sig')))
-            self._apply_config(example_tolerance_defaults(example_feedback_defaults(dict(DEFAULT_PARAMS, **cfg))))
+            cfg,raw=example_copy(filename)
+            if hasattr(self,'_remember_design'):
+                self._remember_design()
+            self._apply_config(cfg)
             self._report_source_name = None
             self._geometry_source=(filename,raw)
             self.request_update()

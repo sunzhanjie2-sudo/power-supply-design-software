@@ -192,11 +192,15 @@ class UIChecks(unittest.TestCase):
             self.assertTrue(app.update_all(),app.status_var.get())
             self.assertEqual(app._last['res']['psr']['Np'],20)
         finally:
-            app._closing=True
-            for name in ('update_timer','_font_timer','_initial_update_job','_control_warmup_job','_control_poll_job'):
-                job=getattr(app,name,None)
-                if job is not None: root.after_cancel(job)
-            root.destroy()
+            try:
+                jobs = {getattr(app, name, None) for name in (
+                    '_param_layout_job', '_calculation_poll_job', '_design_ready_job',
+                    '_acceptance_auto_job', 'update_timer')}
+                app.dispose()
+                pending = set(root.tk.splitlist(root.tk.call('after', 'info')))
+                self.assertFalse(jobs & pending, '编辑器退出后仍有未取消的布局或计算任务')
+            finally:
+                root.destroy()
 
 
 if __name__=='__main__': unittest.main(verbosity=2)

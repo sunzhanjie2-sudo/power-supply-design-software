@@ -106,7 +106,7 @@ class EngineeringUI:
     def _build_param_filters(self, parent):
         from parameter_layout import SECTION_TITLES
 
-        self.left_canvas.bind('<Map>', self._schedule_parameter_scrollregion, add='+')
+        self.left_canvas.bind('<Map>', self._map_parameter_canvas, add='+')
         style = ttk.Style(parent)
         style.configure('ParamNav.TButton', padding=(5, 4), width=0, foreground='#1764D9',
                         background='#F1F5FA', bordercolor='#F1F5FA')
@@ -266,6 +266,15 @@ class EngineeringUI:
             if self.param_search.get():
                 self._refresh_parameter_navigation()
 
+    def _map_parameter_canvas(self, _event):
+        """Mount once at the visible width, including after a hidden startup."""
+        canvas = self.left_canvas
+        if not canvas.itemcget(self._param_canvas_window, 'window'):
+            width = max(canvas.winfo_width(), round(337 * self._font_k))
+            self._resize_parameter_fields(width)
+            canvas.itemconfigure(self._param_canvas_window, window=self.left_inner, width=width)
+        self._schedule_parameter_scrollregion()
+
     def _sync_parameter_scrollregion(self):
         self._param_layout_job = None
         if not getattr(self, '_closing', False) and not getattr(self,'_param_scroll_syncing',False):
@@ -391,6 +400,8 @@ class EngineeringUI:
             on_import_evidence=self._acceptance_import_evidence,
             on_edit_limits=self._edit_acceptance_limits,
             on_view_component=self._view_bom_ref,
+            get_tolerance=lambda: self._tolerance_panel.current_result(self._tolerance_spec()),
+            on_diagnose=self._open_diagnosis,
             get_range_result=self._acceptance_get_range_result,
             get_joint_record=self._acceptance_get_joint_record,
             get_spice_evidence=self._acceptance_get_spice_evidence,
@@ -399,6 +410,32 @@ class EngineeringUI:
 
     def _refresh_acceptance(self):
         self.acceptance_panel.refresh()
+        self._schedule_acceptance()
+
+    def _schedule_acceptance(self):
+        if self._closing or self._acceptance_auto_job is not None or not self._snapshot_valid:
+            return
+        if self.nb.select()!=str(self.tab_review) or not self.acceptance_panel.snapshot:
+            return
+        if self._acceptance_range_result and self.acceptance_panel.snapshot['calculation_matched']:
+            from engineering_acceptance import input_fingerprint
+            if (input_fingerprint(self._acceptance_range_result['base_spec']) ==
+                    self.acceptance_panel.snapshot['input_fingerprint']):
+                return
+        self.acceptance_panel.show_progress()
+        def refresh():
+            self._acceptance_auto_job=None
+            if self._closing or not self._snapshot_valid or self.nb.select()!=str(self.tab_review):
+                return
+            if self._calculation_worker.busy or self._export_after_calculation or self._calculation_poll_job:
+                self._acceptance_auto_job=self.root.after(150,refresh)
+                return
+            self._acceptance_refresh_endpoints()
+        self._acceptance_auto_job=self.root.after(180,refresh)
+
+    def _open_diagnosis(self):
+        from design_diagnosis import show
+        return show(self)
 
     def _edit_acceptance_limits(self, index):
         panel = self._tolerance_panel
@@ -487,6 +524,8 @@ class EngineeringUI:
                     error=data if state == 'error' else None,
                     cancelled=cancelled(),
                 )
+                if self.nb.select()==str(self.tab_review):
+                    self._refresh_acceptance()
                 return
             self._work_poll = self.root.after(80, poll)
 

@@ -9,7 +9,8 @@ import math
 
 
 def _seed_operating_point(p, rails, secondary_turns=None):
-    from power_stage import compute_operating_point
+    from power_stage import _compute_operating_point
+    from capacitor_banks import seed_parameters
     main = int(p.get('feedback_output', 1)) - 1
     selected = rails[main]
     q = dict(p, outputs=[], feedback_output=1,
@@ -30,7 +31,10 @@ def _seed_operating_point(p, rails, secondary_turns=None):
     if p['topology'] == 'ACF-FORWARD':
         q['L'] = 1 / sum((row['V_out'] / selected['V_out']) ** 2 / row['L']
                         for row in rails)
-    return compute_operating_point(q), q
+    # Geometry only consumes scalar fields. Project the chosen bank and run
+    # normal topology/PSR validation without copying the entire project just
+    # to attach a public capacitor snapshot to this temporary point.
+    return _compute_operating_point(seed_parameters(q)), q
 
 
 def _primary_geometry(p, op):

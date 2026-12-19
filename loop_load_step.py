@@ -36,6 +36,7 @@ def _closed_loop(plant, compensator):
 def _step_samples(a, b, c, d, frequency):
     """Sample exact constant-input transitions on progressively coarser grids."""
     from scipy.linalg import expm, matrix_balance
+    from power_kernel import load_step_block
 
     scalar = b.ndim == 1
     if scalar:
@@ -60,17 +61,24 @@ def _step_samples(a, b, c, d, frequency):
     # Early samples capture the edge and fast poles. The final segment shows
     # the slow envelope without forcing a uniform sample at the fastest pole.
     segment_ends = np.unique(np.minimum(end, [32*interval, 512*interval, end/8, end]))
-    time, response = [0.0], [d]
+    time, response = [np.array([0.0])], [d[None, ...]]
     state = -steady_state
     for segment_end in segment_ends:
         check_calculation_cancelled()
-        segment = np.linspace(time[-1], segment_end, 257)
+        segment = np.linspace(time[-1][-1], segment_end, 257)
         propagator = expm(a * (segment[1] - segment[0])) if a.size else a
-        for sample in segment[1:]:
-            state = propagator @ state
-            time.append(float(sample))
-            response.append(c @ state + dc)
-    time, response = np.asarray(time), np.asarray(response)
+        block = load_step_block(propagator, c, dc, state)
+        if block is None:
+            samples = []
+            for _ in segment[1:]:
+                state = propagator @ state
+                samples.append(c @ state + dc)
+            values = np.asarray(samples)
+        else:
+            state, values = block
+        time.append(segment[1:])
+        response.append(values)
+    time, response = np.concatenate(time), np.concatenate(response)
     if not np.all(np.isfinite(dc)) or not np.all(np.isfinite(response)):
         raise ValueError('负载响应发生数值溢出。')
     if scalar:

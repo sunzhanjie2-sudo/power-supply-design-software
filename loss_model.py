@@ -111,7 +111,7 @@ def magnetics_design(op, p):
                 reason=ind.get('reason', None))
 
 
-def total_losses(op, p, wf=None):
+def total_losses(op, p, wf=None, *, _resolved=None):
     """Loss breakdown + efficiency at the given operating point.
 
     wf: optional waveform dict (for exact capacitor/sense rms currents);
@@ -124,15 +124,15 @@ def total_losses(op, p, wf=None):
     if op.get('llc'):
         from llc_design import losses
         return losses(op, p, wf)
-    from isolated_outputs import selected_params, multi_magnetics, RAIL_KEYS
+    from isolated_outputs import feedback_view, multi_magnetics, RAIL_KEYS
     source_p = p
-    p = selected_params(p)
+    p = feedback_view(p, *_resolved) if _resolved is not None else feedback_view(p)
     p['outputs'] = []
     from diode_curves import conduction,refs,active_diodes
     bank=p.get('diode_curves',{})
     dev = _device_params(p,int(source_p.get('feedback_output',1)) if source_p.get('outputs') else None)
     semi = semiconductor_losses(op, dev, wf=wf)
-    magd = multi_magnetics(op,source_p) if op.get('outputs') else magnetics_design(op,p)
+    magd = multi_magnetics(op,source_p,_feedback=p) if op.get('outputs') else magnetics_design(op,p)
 
     # One spectral result feeds the loss ledger and every presentation path.
     from capripple import analyze_capacitors
@@ -206,7 +206,8 @@ def total_losses(op, p, wf=None):
     if outputs: P_dout = sum(x['P_dout'] for x in outputs)
 
     from mp6005 import design_psr
-    psr = design_psr(source_p,op,magd.get('transformer'))
+    # p is the selected winding projected to a single port (including Vf).
+    psr = design_psr(dict(p, feedback_output=1), op, magd.get('transformer'))
     P_controller = psr['P_controller'] if psr else 0.
     bias = op.get('qr_bias')
     useful_output = op['P_out']
@@ -298,7 +299,10 @@ def compute_design(p):
     from diode_curves import validate_bank
     p=dict(p,Rd_diode=0.,Rd_din=0.,Rd_dout=0.,diode_curves=validate_bank(p.get('diode_curves',{})))
     validate_design_inputs(p)
-    op = compute_operating_point(p)
+    # normalize() above has validated and projected every bank. Only diode
+    # fields have changed since, so another full project copy is redundant.
+    from power_stage import _projected_operating_point
+    op = _projected_operating_point(p)
     check_calculation_cancelled()
     wf = make_waveforms(op)
     from parasitic_ringing import attach
@@ -308,8 +312,12 @@ def compute_design(p):
         from switching_stress import attach as attach_switching_stress
         attach_switching_stress(p, op, wf)
     check_calculation_cancelled()
-    res = total_losses(op, p, wf)
-    return res
+    # Only the direct solve owns this exact input. A standalone loss
+    # evaluation may supply a different spec or a legacy synthetic rail.
+    resolved = None
+    if p.get('outputs') and op.get('output_turns') and not (op.get('coupled_model') or {}).get('ideal_fallback'):
+        resolved = (op['outputs'], op['output_turns'])
+    return total_losses(op, p, wf, _resolved=resolved)
 
 
 def efficiency_curve(p, load_fracs=None, n_pts=24):

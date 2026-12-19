@@ -25,6 +25,8 @@ def worked_case():
     p = load_spec(json.loads(source.read_text(encoding='utf-8-sig')))
     bundle = calculate_parameters(p, analysis='endpoints', include_loop=True, include_cross_regulation=False).runtime_bundle()
     case = bundle['cases'][0]
+    if case.get('error') or case.get('loop_error'):
+        raise ValueError(f"三路 PSR 教程算例求解失败。{case.get('error') or case['loop_error']}")
     result = case['result']['loop']
     model = result['model']
     if (model.get('kind') != 'mp6005-sampled-winding' or model['state_count'] != 9
@@ -183,7 +185,8 @@ def insert_psr_lesson(doc):
     text('把电容网络端口中随注入电流即时变化的部分分离，余下电压记为 b，下一节从电路求出它。一次周期求解输入 x、b、d，返回 x⁺、J、p、a。保持其他量不变，让每个输入分别增加和减小一个小量。两次结果之差除以两倍步长，便得到雅可比矩阵的一列。')
     eq('δx⁺ = A δx + B δw，　δy = C δx + D δw')
     text('此处 δw 依次堆叠 δb 和 δd，δy 依次堆叠 δJ、δp 和 δa。A、B、C、D 是周期偏导矩阵，D 在此表示直接传递矩阵。三路电源的雅可比有 8 行、7 列。每次扰动都重算开关事件和采样位置，所以占空比对辅助读数的直接影响也进入了 D。')
-    text('程序以各输入自身的尺度乘 10⁻⁵ 和 2×10⁻⁵ 分别求导。电流靠近零、减小步长会进入负值时改用单边差分。若采样时导通的绕组集合改变，或归一化后的两档导数相差超过 3%，则停止使用该线性化结果。')
+    text('程序先用各输入尺度的 10⁻⁵ 和 2×10⁻⁵ 求导。负向微扰会使电流变负时，改用单边差分。若两档导数的归一化偏差超过 3%，步长最多减半五次，连续两组相邻步长都符合 3% 门槛才采用。采样时导通的绕组集合一旦改变，或缩步后仍未收敛，就停止线性化。')
+    text('本章复用原扫频对照电路，三组副边单股等效铜径依次固定为约 0.1982、0.1675、0.1790 mm。它们是原模型的计算值。若改用自动选线，绕组直流电阻和换流时刻都会改变，应重新建立对照。')
     eq('A_i = A − B_d ', ('p_x','p_d'), '，　ρ(A_i) < 1')
     text('先固定电容内部电压和 COMP 电压。比较器约束给出 0 = px δx + pd δd。解出 δd，代回电流递推式，就得到上式。Bd 是 B 的占空比列，px、pd 是比较量对电流和占空比的偏导。ρ 为特征值模的最大值。本例为 0.548，意味着固定外环命令时，周期小扰动会衰减。外环裕度还要另外求。')
     text('电流是逐周期更新的，输出 RC 网络则用连续时间表示。为把二者接起来，令离散移位算子 λ = (1 + sT/2)/(1 − sT/2)，代入 C(λI − A)⁻¹B + D。把分母的一次项提出，再分离与 s 无关的直接项，得到下列逆双线性变换。')

@@ -1,0 +1,9 @@
+{
+  "capacitors": {
+    "C_O1A": ["EEUFR1E101", "EEUFR1H221", "EEUFR1H471", "HHXF500ARA221MJH0G"]
+  },
+  "parameters": {
+    "Rs_on": [4.7, 6.8]
+  },
+  "objective": "ripple_V"
+}

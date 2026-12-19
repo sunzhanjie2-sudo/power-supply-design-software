@@ -35,6 +35,9 @@ function Test-ExecutableStartup([IO.FileInfo]$exe, [string]$part, [string]$versi
                 catch { Start-Sleep -Milliseconds 200 }
             } until ($health -or [DateTime]::UtcNow -ge $deadline)
             if (-not $health.local_only -or $health.release_version -cne $version) { throw 'Local web release check failed.' }
+            if ($env:POWER_DESIGN_KERNEL -eq 'cpp' -and $health.calculation_kernel -ne 'cpp') {
+                throw 'Local web did not load the C++ kernel.'
+            }
             $changes = Invoke-WebRequest "$url/help/changes.html" -UseBasicParsing -TimeoutSec 5
             $page = Invoke-WebRequest "$url/" -UseBasicParsing -TimeoutSec 5
             if ($changes.StatusCode -ne 200 -or -not $changes.Content.Contains($version) -or $page.StatusCode -ne 200) {

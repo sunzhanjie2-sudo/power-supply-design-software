@@ -45,6 +45,17 @@ class SampledPSRChecks(unittest.TestCase):
         self.assertGreater(loop['model']['sample_fraction'], loop['model']['duty'])
         self.assertEqual(len(loop['all_crosses']), 1)
 
+    def test_auto_wire_near_end_of_conduction_refines_derivative(self):
+        spec = copy.deepcopy(self.spec)
+        for rail in spec['outputs']:
+            rail['d_wire_s'] = 0
+        case = self.calculate(load_spec(spec))
+        self.assertFalse(case['error'] or case['loop_error'])
+        model = case['result']['loop']['model']
+        self.assertLess(model['derivative_step'], 1e-5)
+        self.assertLessEqual(model['derivative_error'], .03)
+        self.assertAlmostEqual(case['result']['loop']['fc'], 1084.385, delta=.05)
+
     def test_auxiliary_phase_and_distinct_physical_ports(self):
         plant = self.case['models'][0]
         freq = 2j*np.pi*1000

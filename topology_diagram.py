@@ -25,7 +25,7 @@ def _expand_banks(*banks):
 def topology_components(p, solved=None):
     """Ordered rows: designator, purpose, current values and source keys."""
     if p.get('topology') == 'LLC':
-        from llc_ui import llc_component_rows
+        from llc_symbols import llc_component_rows
         return llc_component_rows(p)
     from cot_settings import active
     cot = active(p)
@@ -493,7 +493,7 @@ def draw_topology(ax, p, solved=None, *, label_operating_values=True, interactiv
     if control_anchors is not None:
         control_anchors.clear()
     if p.get('topology') == 'LLC':
-        from llc_ui import draw_llc
+        from llc_symbols import draw_llc
         draw_llc(ax, p, solved, label_operating_values, interactive, hits,
                  control_ports=control_ports, control_anchors=control_anchors)
         return topology_components(p, solved)

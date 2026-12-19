@@ -92,6 +92,12 @@ for _key, (_default,_lo,_hi,_label,_unit) in QR_SETTINGS.items():
     _node=('power' if _key in ('qr_cds_pf','qr_coss_energy_pf') else 'sense' if _key.startswith(('qr_zcd','qr_aux')) else 'start' if _key.startswith(('qr_vcc','qr_uvlo')) else 'protect' if _key=='qr_ocp_v' else 'clock')
     HELP[_key]=(_node,_label+'用于准谐振事件触发控制。','QR 专用参数；不作用于固定频率 PWM。阈值参考 L6565；检测与寄生仍须实测。')
 HELP.update({
+    'mp_ssr_behavior':('pwm','启用 MP6005 副边反馈扩展行为。','定频反激与有源钳位正激使用，原边反馈不套用此逻辑。'),
+    'mp_skip_mv':('pwm','COMP 命令不足时跳过本次开通。','相对 COMP 偏置的工程估计值。请用轻载实测校正。'),
+    'mp_dither_pct':('clock','设定 1.5 kHz 频率调制深度。','用连续相位调制主驱动、辅助驱动和保护时基。闭环扫频时建议关闭。'),
+    'mp_fb_ovp':('protect','选择 FB 电压的来源。','按目标输出的 125% 折算过压，触发后最短关断 340 ms。'),
+    'mp_ovp_blank_ns':('protect','屏蔽关断换流干扰。','工程估计。仅在启用 FB 过压检测时参与计算。'),
+    'mp_die_c':('protect','给定结温用于热关断试验。','150 °C 停机，冷却到 130 °C 恢复。在网表中可把 Vdie 改为分段线性温度激励。'),
     **{k:('power' if k in ('niso_inductor_dcr','niso_edge_model') else 'pwm',v[3],
             'Buck/Boost 专用配置；三个原型分别定义调制、采样与管脚转换。具体含义见 Buck/Boost 专用框图。')
        for k,v in __import__('nonisolated').SETTINGS.items()},
@@ -102,7 +108,10 @@ HELP.update({
     'qr_aux_ratio':('sense','定义等效检测辅助绕组与原边的匝数比 Naux/Np。','从 OUTn 取信号时再乘 Np/Ns_n，因此更换检测绕组不重复改变电压比例。实际辅助供电绕组的匝比可按实际值填写。'),
     'qr_zcd_delay_ns':('sense','补偿退磁电压过零到漏极谷底之间的时间。','-1 按 π/2√(Lm·Cds) 减去锁存延时估算；RC、Cj、漏感会使谷底偏移，应按波形校核。'),
     'qr_ocp_v':('protect','异常 CS 超过该阈值后关断并锁存。','仅 VCC 欠压复位；理想 VCC 不会自动跌落，不能声称模拟完整供电打嗝。'),
-    'qr_vff_v':('pwm','按输入前馈降低逐周期电流上限。','近似 CS上限=CS0×(1−VFF/3)；固定测试电压，尚未连接输入分压网络。'),
+    'qr_pin_mode':('pwm','选择兼容行为、固定前馈或实际分压。','两种引脚模式均启用驱动源灌限幅、COMP 钳位和 ZCD 关断后释放电流。'),
+    'qr_vff_v':('pwm','按输入前馈降低逐周期电流上限。','固定模式使用此值，母线分压模式改读防反后母线。近似 CS上限=CS0×max(0,1−VFF/3)。'),
+    'qr_vff_top_k':('pwm','连接防反后母线和 VFF 的上臂总阻值。','仅母线分压模式使用。串联电阻取总和，检查最高母线电压下 VFF 仍低于 3 V。'),
+    'qr_vff_bottom_k':('pwm','连接 VFF 和原边地的下臂阻值。','仅母线分压模式使用。下臂占总阻值的比例乘实际母线电压得到 VFF。'),
     'qr_max_on_us':('drive','未触及电流阈值时也限制最长导通时间。','数值模型安全看门狗，并非宣称 L6565 具有该定时器。'),
 })
 
@@ -156,6 +165,9 @@ def nonisolated_definition():
     for k,v in extra.items():
         d['parameters'][k]=dict(node='clock' if k=='niso_ramp_ratio' else 'power' if k=='niso_inductor_dcr' else 'pwm',purpose=v[3],
             meaning={'niso_profile':'TPS40200：输入前馈电压模式；LTC3864：高侧电阻采样峰值电流；LM5022：低侧采样峰值电流。需与拓扑和模式一致。',
+              'niso_pin_behavior':'TPS40200 实时母线前馈，LTC3864 反馈过压与降频，LM5022 外接 UVLO。兼容模式保留旧波形。',
+              'niso_uvlo_top_k':'母线经上臂接 UVLO。开启后内部 20 µA 电流源使关断电压降低约 20 µA × 上臂电阻。',
+              'niso_uvlo_bottom_k':'下臂对地。开启母线电压为 1.25 V × (1 + 上臂 / 下臂)。',
               'niso_ramp_ratio':'TPS40200 典型锯齿幅值为 VIN/10；输入两端各自更新，不使用固定 5V。',
               'niso_ith_gain':'ITH 约 0.8V 对应零电流；默认斜率仅为可配置近似，不用 95mV 限流代替增益。',
               'niso_lm_cs_resistor':'斜坡≈45µA×fs×(2kΩ+外部电阻)，同时进入调制和逐周期限流。',

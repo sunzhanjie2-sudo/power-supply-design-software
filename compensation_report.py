@@ -76,6 +76,15 @@ def compensation_snapshot(p, op, state):
     command_scale = opamp_command_scale(p,key)
     pin_kp = targets['KP']/command_scale
     args = [pin_kp]+[targets[k] for k in ('wz1','wz2','wp1','wp2')]
+    optical = state.get('opto')
+    bias = None
+    if optical is not None:
+        if key not in ('tl431f', 'tl431nf'):
+            raise ValueError('光耦模型需要 TL431 反馈网络')
+        from optocoupler import operating_point, check_bias, summary
+        reference_inputs = inputs
+        point = operating_point(optical, inputs['CTR'], inputs['Rpullup'])
+        inputs = dict(inputs, CTR=point['ctr_ac'])
     if reverse:
         parts = dict(inputs)
     elif exact_type2:
@@ -107,6 +116,14 @@ def compensation_snapshot(p, op, state):
         controller_type='type2'
         exact_type2=True
     notes = [note.replace('④页','⑤页') for note in parts.get('warnings', [])]
+    if optical is not None:
+        # Keep editable CTR at its reference condition. Only the small-signal
+        # transfer uses the differential gain at the solved bias.
+        inputs = reference_inputs
+        parts['CTR'] = inputs['CTR']
+        bias = check_bias(optical, point, key, vout, parts['R_LED'])
+        parts.pop('R_LED_max', None)
+        notes.extend([bias['source'], summary(bias), *bias['issues']])
     if command_scale != 1.:
         notes.append(f"LM5022 实际 COMP 网络 KP 为 {realized['KP']:.5g}。COMP 至 CS 的小信号增益为 1/3，回代至环路页的 KP 按比较器指令计。")
         realized['KP'] *= command_scale
@@ -134,8 +151,11 @@ def compensation_snapshot(p, op, state):
     if key == 'gm3':
         notes.append(f"分压核验 Vref={vout*parts['R2']/(parts['R1']+parts['R2']):.6g} V，须与实际控制器基准核对。")
     if key.startswith('tl431'):
-        notes.append('参考图中的 R_bias 与实际器件型号未自动设计，须另核对偏置电流。')
-        if key=='tl431nf':
+        if bias is None:
+            notes.append('参考图中的 R_bias 与实际器件型号未自动设计，须另核对偏置电流。')
+        else:
+            notes.append('以设定的 VCE 和上拉电压求偏置。环路用增量 CTR，高频极点沿用 C_opto 与上拉电阻。')
+        if key=='tl431nf' and bias is None:
             notes.append('无快车道 LED 接独立偏置；R_LED 偏置上限沿用⑨页按 Vout 的初估，须用实际偏置电压复核。')
         if key == 'tl431f' and not exact_type2:
             notes.append('快车道存在高频增益地板；本表只复用⑨页的近似网络计算，不代表完整器件模型。')
@@ -147,7 +167,8 @@ def compensation_snapshot(p, op, state):
                 exact_type2=exact_type2,legacy_type2=type2,controller_type=controller_type,
                 active_fields=('KP','wz1','wp1') if controller_type=='type2' else ('KP','wz1','wz2','wp1','wp2'),
                 inputs=inputs, parts=parts, targets=targets, realized=realized,
-                buildable=buildable, notes=notes, command_scale=command_scale)
+                buildable=buildable and not (bias and bias['issues']), notes=notes, command_scale=command_scale,
+                **(dict(opto=bias, component_values_valid=buildable) if bias else {}))
 
 
 def snapshot_lines(data):
@@ -158,7 +179,9 @@ def snapshot_lines(data):
     lines=['标准二型：原点极点 + fz1 + fp1' if data['exact_type2'] else '参考网络阻容计算']
     for name,(label,unit) in PARTS.items():
         if name not in parts:continue
-        if data['exact_type2'] and name in omitted[key]:
+        if name == 'CTR' and 'opto' in data:
+            lines.append(f"参考 CTR = {v:.1%}")
+        elif data['exact_type2'] and name in omitted[key]:
             lines.append(name+' 不装（省略该支路）')
         else:lines.append(label+' = '+fmt_eng(parts[name],unit))
     fields=[('KP','KP'),('fz1','wz1'),('fp1','wp1'),('fz2','wz2'),('fp2','wp2')]
@@ -179,6 +202,9 @@ def _equations(doc, data):
     """Native Word math, retaining the existing network equations."""
     from docx_layout import equation, paragraph
     key, parts = data['key'], data['parts']
+    if 'opto' in data:
+        paragraph(doc,'下式中 CTR 取当前偏置点的增量电流比 dIC/dIF。直流电流比 IC/IF 用于求工作点。'
+                  '控制器输入直流电流忽略，LED 正向压降用于直流预算，交流计算沿用理想 LED 近似。')
     equation(doc, 'ω = 2πf')
     if data.get('exact_type2'):
         if key=='opamp3':
@@ -247,8 +273,39 @@ def add_compensation_report(doc, p, op, state, *, psr=False):
         if name=='Vout': source='当前工作点'
         if name=='Vref' and key.startswith('tl431'): source='TL431 模型基准'
         note='不可实现（负电容）' if name=='C2' and v < 0 else '省略 / 不焊' if v == 0 and name.startswith('C') else ''
+        if name == 'CTR' and data.get('opto'):
+            label, note = '参考 CTR', '倍率，1 表示 100%'
         rows.append((label,value(v,unit),source,note))
     table(doc,['电路参数','数值','来源','说明'],rows,[2.5,1.5,1.45,1.65])
+    if data.get('opto'):
+        b = data['opto']
+        paragraph(doc, '光耦偏置 · ' + ('、'.join(b['issues']) or '所设工作点满足阴极电流与电压要求'), True)
+        table(doc, ['工作条件','数值','计算量','数值'], [
+            ('环境温度', f"{b['temp_C']:g} ℃", '直流 CTR', f"{b['ctr_dc']:.2%}"),
+            ('集电极电压', value(b['vce_V'],'V'), '增量 CTR', f"{b['ctr_ac']:.2%}"),
+            ('上拉电源', value(b['pullup_V'],'V'), '集电极电流', value(b['ic_A'],'A')),
+            ('LED 支路电源', value(b['bias_supply_V'],'V'), 'LED 电流', value(b['if_A'],'A')),
+            ('LED 正向压降', value(b['vf_V'],'V'), '阴极电压', value(b['vka_V'],'V')),
+            ('LED 并联电阻', value(b['r_bias_ohm'],'Ω') if b['r_bias_ohm'] else '不装',
+             '阴极电流', value(b['ika_A'],'A')),
+            ('电压余量',value(b['vka_margin_V'],'V'), '电流余量',value(b['ika_margin_A'],'A')),
+        ],[1.9,1.55,1.9,1.55])
+        from optocoupler import settings, operating_point, check_bias
+        cfg, _ = settings(state['opto'])
+        scan = []
+        for temperature in dict.fromkeys((cfg['cold_C'], cfg['temp_C'], cfg['hot_C'])):
+            local = dict(cfg, temp_C=temperature)
+            try:
+                point = operating_point(local, parts['CTR'], parts['Rpullup'])
+                v = check_bias(local, point, key, parts['Vout'], parts['R_LED'])
+                scan.append((f'{temperature:g}', f"{v['if_A']*1e3:.3f}", f"{v['ctr_dc']:.1%}",
+                             f"{v['ctr_ac']:.1%}", f"{v['ika_A']*1e3:.3f}", f"{v['vka_V']:.2f}",
+                             '、'.join(v['issues']) or '满足'))
+            except ValueError as exc:
+                scan.append((f'{temperature:g}', '—', '—', '—', '—', '—', str(exc)))
+        paragraph(doc, '温度对照 · 各行使用同一组标称阻容和集电极电压，结论仅检查所设偏置范围。')
+        table(doc, ['温度 / ℃','IF / mA','直流 CTR','增量 CTR','IKA / mA','VKA / V','偏置'],
+              scan, [.85,.9,1.05,1.05,.95,.95,1.35])
     from app_resources import resource_path
     image_path=resource_path('comp_images')/NETWORKS[key][1]
     if image_path.is_file():

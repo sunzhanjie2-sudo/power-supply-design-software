@@ -127,6 +127,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/setup_web.ps1
 
 ### Python API 与 CLI
 
+AI 比较方案时，先用 `variants` 查询当前工程的可调参数和单位，再带上候选数组做双端初筛。Python 与 MCP 入口均为 `evaluate_variants`。参见[批量试算与结果复核](docs/ENGINE_SERVICE.md#variants)及[三路反激的四组改动](docs/AI_POWER_DESIGN/variants.example.json)。
+
 ```python
 from design_api import run_design
 
@@ -140,6 +142,7 @@ print(report["ok"])
 
 ```powershell
 .\.venv-web\Scripts\python.exe cli.py design --spec examples/40W_CCM_3OUT_FLYBACK.json --out output/design.json
+.\.venv-web\Scripts\python.exe cli.py variants --spec examples/40W_CCM_3OUT_FLYBACK.json --variants docs/AI_POWER_DESIGN/variants.example.json
 .\.venv-web\Scripts\python.exe cli.py review --spec examples/40W_CCM_3OUT_FLYBACK.json --output-dir output/review-01 --report xlsx
 ```
 

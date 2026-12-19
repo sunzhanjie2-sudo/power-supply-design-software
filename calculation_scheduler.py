@@ -201,6 +201,16 @@ class LatestCalculationWorker:
             self._condition.notify_all()
             return generation
 
+    def calculate_design(self, parameters, cancelled=None):
+        """On an exact miss, offer the last private design for safe retuning."""
+        from input_voltage_range import calculate_input_operating_point
+        with self._condition:
+            previous = next((v for (kind, _), v in reversed(self._cache.items())
+                             if kind == 'design' and isinstance(v, dict)), None)
+        # The range engine compares full normalized inputs and copies every
+        # reused value outside the worker lock. No additional retained cache.
+        return calculate_input_operating_point(parameters, cancelled=cancelled, _previous=previous)
+
     def cached(self, kind, parameters):
         key = (kind, parameter_signature(parameters))
         with self._condition:

@@ -39,13 +39,26 @@ class MultiLoopChecks(unittest.TestCase):
     def test_each_output_and_both_capacitors_have_their_own_states(self):
         self.assertEqual(self.plant.full_system.noutputs, 3)
         self.assertEqual(self.plant.full_system.ninputs, 4)
-        self.assertEqual(self.plant.discrete_A.shape, (9, 9))
-        self.assertEqual(self.plant.loop_metadata['capacitor_states'],6)
+        banks = [r['output_capacitors'] for r in self.result['op']['outputs']]
+        states = sum(map(len, banks))
+        self.assertTrue(all(c['ESR']>0 for bank in banks for c in bank))
+        self.assertEqual(self.plant.discrete_A.shape, (3+states, 3+states))
+        self.assertEqual(self.plant.loop_metadata['capacitor_states'],states)
         self.assertTrue(self.plant.loop_metadata['esr_included'])
         self.assertEqual(self.loop['multi_output']['load'].shape, (3, 3, 1200))
-        caps = [r['C_out']+(r['C_out2'] if r['cout2_enable'] else 0) for r in self.result['op']['outputs']]
+        caps = [sum(c['C'] for c in bank) for bank in banks]
         np.testing.assert_array_equal(caps, self.plant.loop_metadata['capacitance'])
         self.assertLess(self.plant.loop_metadata['derivative_error'], .03)
+
+    def test_legacy_two_capacitor_format(self):
+        op = copy.deepcopy(self.result['op'])
+        for rail in op['outputs']:
+            rail.pop('output_capacitors')
+        _,plant = build_loop_models(self.p,op)
+        self.assertEqual(plant.discrete_A.shape, (9, 9))
+        self.assertEqual(plant.loop_metadata['capacitor_states'],6)
+        caps = [r['C_out']+r['C_out2'] for r in op['outputs']]
+        np.testing.assert_array_equal(caps, plant.loop_metadata['capacitance'])
 
     def test_current_mode_linearization_predicts_a_constrained_nonlinear_cycle(self):
         period = self.plant.period_map
@@ -89,9 +102,8 @@ class MultiLoopChecks(unittest.TestCase):
             current_d=np.linalg.solve(z*np.eye(n)-a[:n,:n],bd[:n])
             impedance=[]
             for rail,load in zip(period.rails,period.load):
-                admittance=1/load+s*rail['C_out']/(1+s*rail['Rc']*rail['C_out'])
-                if rail['cout2_enable']:
-                    admittance+=s*rail['C_out2']/(1+s*rail['Rc2']*rail['C_out2'])
+                admittance=1/load+sum(s*b['C']/(1+s*b['ESR']*b['C'])
+                                      for b in rail['output_capacitors'])
                 impedance.append(1/admittance)
             zi=np.diag(impedance)
             matrix=np.zeros((n+1,n+1),complex)
@@ -187,12 +199,17 @@ class MultiLoopChecks(unittest.TestCase):
         op=copy.deepcopy(self.result['op'])
         for rail in op['outputs']:
             rail.update(Rc=1e6,Rc2=1e6)
+            for cap in rail['output_capacitors']:
+                cap['ESR'] = 1e6
         _,plant=build_loop_models(self.p,op)
         self.assertIsNone(plant.loop_metadata['frequency_limit'])
 
     def test_zero_esr_and_disabled_second_branch_have_physical_state_counts(self):
         ideal=copy.deepcopy(self.result['op'])
-        for rail in ideal['outputs']:rail.update(Rc=0.,Rc2=0.)
+        for rail in ideal['outputs']:
+            rail.update(Rc=0.,Rc2=0.)
+            for cap in rail['output_capacitors']:
+                cap['ESR'] = 0.
         zero,plant=build_loop_models(self.p,ideal)
         self.assertEqual(plant.full_system.nstates,6)
         self.assertEqual(plant.loop_metadata['capacitor_states'],3)
@@ -201,7 +218,9 @@ class MultiLoopChecks(unittest.TestCase):
         phase_change=np.degrees(np.angle(self.models[0](2j*np.pi*3000)/zero[0](2j*np.pi*3000)))
         self.assertGreater(phase_change,5.)
         single=copy.deepcopy(self.result['op'])
-        for rail in single['outputs']:rail['cout2_enable']=False
+        for rail in single['outputs']:
+            rail['cout2_enable']=False
+            rail['output_capacitors'] = rail['output_capacitors'][:1]
         _,plant=build_loop_models(self.p,single)
         self.assertEqual(plant.full_system.nstates,6)
 
@@ -210,6 +229,7 @@ class MultiLoopChecks(unittest.TestCase):
         for rail in op['outputs']:
             rail['C_out'],rail['C_out2']=rail['C_out2'],rail['C_out']
             rail['Rc'],rail['Rc2']=rail['Rc2'],rail['Rc']
+            rail['output_capacitors'].reverse()
         swapped,_=build_loop_models(self.p,op)
         for f in (0,30,500,3000):
             np.testing.assert_allclose(swapped[0](2j*np.pi*f),self.models[0](2j*np.pi*f),rtol=1e-7)
@@ -225,6 +245,8 @@ class MultiLoopChecks(unittest.TestCase):
         op=copy.deepcopy(self.result['op'])
         op['outputs'][0]['C_out']*=1e-5
         op['outputs'][0]['C_out2']*=1e-5
+        for cap in op['outputs'][0]['output_capacitors']:
+            cap['C']*=1e-5
         with self.assertRaisesRegex(ValueError,'10%'):
             build_loop_models(self.p,op)
 

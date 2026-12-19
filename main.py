@@ -651,6 +651,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self.update_delay = 450
         self._calculation_worker = LatestCalculationWorker(cache_size=3)
         self._calculation_poll_job = None
+        self._acceptance_auto_job = None
         self._design_ready_job = None
         self._eff_curve_signature = None
         self._eff_curve_result = None
@@ -857,6 +858,12 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         if self._closing:
             return
         self._closing = True
+        self._cancel_pi(close=True)
+        if getattr(self, '_comp_picker', None) is not None:
+            self._comp_picker.close()
+        diagnosis=getattr(self,'_diagnosis_window',None)
+        if diagnosis is not None and diagnosis.winfo_exists():
+            diagnosis.destroy()
         if getattr(self, '_mousewheel_binding', None):
             self.root._root()._unbind(('bind', 'all', '<MouseWheel>'), self._mousewheel_binding)
         self._calculation_worker.close()
@@ -869,7 +876,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             center.close()
         for job in (self.update_timer, self._font_timer, self._feedback_redraw_job,
                     self._initial_update_job, self._control_warmup_job, self._control_poll_job, self._work_poll,
-                    self._param_layout_job, self._calculation_poll_job,
+                    self._param_layout_job, self._calculation_poll_job, self._acceptance_auto_job,
                     getattr(self, '_design_ready_job', None)):
             if job is not None:
                 try:
@@ -1120,7 +1127,10 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         canvas.pack(side='left', fill='both', expand=True)
         self.left_canvas = canvas
         self.left_inner = ttk.Frame(canvas)
-        self._param_canvas_window = canvas.create_window((0, 0), window=self.left_inner, anchor='nw')
+        # Attach the form at its viewport width in _map_parameter_canvas.
+        # Mapping a tall six-output form at its natural width first triggers
+        # thousands of temporary geometry changes, even in a hidden editor.
+        self._param_canvas_window = canvas.create_window((0, 0), anchor='nw')
         canvas.bind('<Configure>', self._schedule_parameter_scrollregion)
         self.left_inner.bind('<Configure>', self._parameter_content_resized)
         self.left_inner.columnconfigure(0, weight=1)
@@ -1220,6 +1230,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         menubar.add_cascade(label='示例', menu=examples)
         automatic = tk.Menu(menubar, tearoff=0)
         automatic.add_command(label='按规格生成初版（Buck / Boost / 反激 / LLC）…', command=self.open_initial_design)
+        automatic.add_command(label='撤回上次初版或示例',command=self.restore_previous_design)
         automatic.add_command(label='自动计算参数依据', command=self.open_auto_design_basis)
         menubar.add_cascade(label='自动设计', menu=automatic)
         add_architecture_menu(menubar, self.root)
@@ -1591,10 +1602,17 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
 
     def _acceptance_refresh_endpoints(self):
         try:
+            if self._acceptance_auto_job is not None:
+                self.root.after_cancel(self._acceptance_auto_job)
+                self._acceptance_auto_job = None
+            if self._export_after_calculation or self._calculation_worker.busy or not self._snapshot_valid:
+                self._schedule_acceptance()
+                return
             request = dict(p=copy.deepcopy(self._current_spec()))
             self._calculation_worker.submit('acceptance_endpoints', request,
                 _calculate_acceptance_endpoints, cache=True)
             self.status_var.set('正在计算验收的两个输入端点。')
+            self.acceptance_panel.show_progress()
             self._ensure_calculation_poll()
         except Exception as exc:
             messagebox.showerror('工程验证与验收', str(exc), parent=self.root)
@@ -1705,6 +1723,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
              'type2': bool(self.comp_type2.get()),
              'dir': self.comp_dir.get(),
              'vars': {}}
+        if self._comp_key().startswith('tl431') and getattr(self, '_opto', None) is not None:
+            d['opto'] = copy.deepcopy(self._opto)
         for key, var in self.comp_vars.items():
             if key.endswith('_unit'):
                 continue
@@ -1720,6 +1740,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         """Restore the compensation designer state from a config dict (old configs
         without the __comp key are simply skipped)."""
         from compensation_report import network_key
+        self._opto = copy.deepcopy(st.get('opto'))
         try:
             key=network_key(st.get('key') or st.get('topo'))
             self.comp_type.set(dict(self.COMP_TOPOS)[key])
@@ -2157,6 +2178,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             raw=Path(path).read_bytes()
             cfg=json.loads(raw.decode('utf-8-sig'))
             self._apply_config(cfg)
+            self._last_design_backup=None
             self._report_source_name = Path(path).stem
             self._geometry_source=(Path(path).name,raw)
             self.status_var.set(f'配置已加载: {os.path.basename(path)}')
@@ -2168,6 +2190,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         try:
             with open(path, encoding='utf-8') as f:
                 self._apply_config(json.load(f))
+                self._last_design_backup=None
             self._report_source_name = None
             self.request_update()
             self.status_var.set('已加载 40W 有源钳位正激: 30V → 30V, 250kHz；L 为独立输出电感')
@@ -2196,7 +2219,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             '   设定 fc≈fsw/10、PM≈60° → K因子自动整定;\n'
             '   核对 PM/GM/穿越频率, 注意 Boost/反激 RHP 零点\n'
             '⑦ 效率 & 优化  (ch.3)\n'
-            '   损耗分解、效率-负载曲线、参数扫描/优化\n'
+            '   损耗分解、效率与负载曲线，效率仅作参考\n'
             '⑧ 电容纹波  ⑨ RCD / 有源钳位  ⑩ 补偿参数\n'
             '⑪ 硬件容差边界与分布评估  ⑫ 工程验证与验收\n'
             '\n公式说明和入门教程见“帮助”菜单。')
@@ -2216,6 +2239,23 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
     def open_initial_design(self):
         from initial_design_ui import show
         return show(self)
+
+    def _remember_design(self):
+        self._last_design_backup=copy.deepcopy((self._config_dict(),getattr(self,'_geometry_source',None),
+                                               getattr(self,'_report_source_name',None)))
+
+    def restore_previous_design(self):
+        backup=getattr(self,'_last_design_backup',None)
+        if backup is None:
+            self.status_var.set('此单元没有可撤回的初版或示例。')
+            return
+        if not messagebox.askyesno('撤回初版或示例','恢复采用前的参数？采用后对当前单元的修改也会撤回。',parent=self.root):
+            return
+        self._apply_config(copy.deepcopy(backup[0]))
+        self._geometry_source,self._report_source_name=backup[1:]
+        self._last_design_backup=None
+        self.request_update()
+        self.status_var.set('已恢复采用前的单元参数。')
 
     def open_auto_design_basis(self):
         from design_engine.sizing_basis import DOCUMENT
@@ -2396,6 +2436,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         if hasattr(self, 'loop_tune_frame'):
             cot = self._cot_active()
             pi = cot or topo == 'LLC'
+            self.comp_picker_button.configure(state='disabled' if pi or self._psr_active() else 'normal')
             guide = STEP_GUIDE[3]
             title = 'Venable K 因子自动整定'
             if cot:
@@ -2421,6 +2462,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
     def schedule_update(self):
         if self._building or self._closing:
             return
+        self._cancel_pi()
         self._calculation_worker.invalidate()
         self._export_after_calculation = False
         if self._snapshot_valid:
@@ -2456,6 +2498,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
 
     def _calculation_window_destroyed(self, event):
         if event.widget is self.container:
+            self._cancel_pi(close=True)
             self._calculation_worker.close()
 
     def _ensure_calculation_poll(self):
@@ -2486,7 +2529,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             if self._bom_editor is not None:
                 self._bom_editor.mark_stale()
             self._mark_winding_stale()
-            from input_voltage_range import calculate_input_operating_point
+            worker = self._calculation_worker
             import threading
             ready = threading.Event()
             if self._param_layout_job is not None:
@@ -2506,7 +2549,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 while not ready.wait(.02):
                     if cancelled():
                         raise CalculationCancelled()
-                return calculate_input_operating_point(snapshot, cancelled=cancelled)
+                return worker.calculate_design(snapshot, cancelled)
 
             self._calculation_worker.submit('design', p,
                 calculate, cache=True)
@@ -2547,6 +2590,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                         self.status_var.set('验收两端计算已更新；仿真和实测仍按各自证据判定。')
                     if hasattr(self, 'acceptance_panel'):
                         self.acceptance_panel.refresh()
+                        if result.error is not None:
+                            self.acceptance_panel.message.set('两端校核失败。'+str(result.error))
                 elif result.kind == 'report_input_range':
                     if not self._export_after_calculation:
                         continue
@@ -2711,8 +2756,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             else:
                 snapshot = self._calculation_worker.cached('design', p)
                 if snapshot is None:
-                    from input_voltage_range import calculate_input_operating_point
-                    snapshot = calculate_input_operating_point(p)
+                    snapshot = self._calculation_worker.calculate_design(p)
                     self._calculation_worker.remember('design', p, snapshot)
                 res, calculation_params = snapshot['res'], snapshot['p']
             return self._publish_design(p, res, calculation_params=calculation_params)
@@ -3638,6 +3682,13 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self.loop_multi_button = ttk.Radiobutton(
             self.loop_view_row, text='各路响应', style='LoopView.Toolbutton',
             variable=self.loop_view, value='各路响应', command=self._redraw_loop_view)
+        from compensation_ui import open_picker
+        self.comp_picker_button = ttk.Button(
+            self.loop_view_row, text='标准阻容选配', style='Accent.TButton', width=0,
+            command=lambda: open_picker(self))
+        self.comp_picker_button.pack(side='right', padx=4)
+        self.loop_view_row.bind('<Configure>', self._layout_loop_views)
+        Tooltip(self.comp_picker_button, '标准阻容选配 · 比较双端环路与负载阶跃，复核补偿元件容差。')
 
         self.loop_bode_controls = ttk.Frame(f)
         self.loop_bode_controls.pack(fill='x')
@@ -3716,11 +3767,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         try:
             p = self.get_params()
             p.update(self._rcd_parameters())
-            if p['topology']=='LLC':
-                self._llc_auto_tune(p)
-                return
-            if self._cot_active():
-                self._cot_auto_tune(p)
+            if p['topology']=='LLC' or self._cot_active():
+                self._queue_pi(p)
                 return
             if p.get('feedback_mode')=='PSR-MP6005':
                 self._psr_auto_tune(p)
@@ -3822,44 +3870,83 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         except Exception as e:
             self.tune_result.set(f'auto-tune error: {e}')
 
-    def _cot_auto_tune(self, p):
-        from cot_loop import tune
-        from input_voltage_range import calculate_input_operating_point
-
-        current = self._last if self._snapshot_valid and self._last and self._last['p'] == p else None
-        snapshot = current or calculate_input_operating_point(p)
-        model_params = snapshot.get('calculation_params', snapshot['p'])
-        try:
-            candidate = tune(model_params, snapshot['op'], p['fc_target'], p['pm_target'])
-        except ValueError as exc:
-            self.tune_result.set(f'COT PI 整定未写回。{exc}')
+    def _cancel_pi(self, *, close=False):
+        worker = getattr(self, '_pi_worker', None)
+        if worker is None:
             return
-        for key in ('cot_kp_hz', 'cot_ki_hz_per_s'):
-            self.set_param(key, candidate[key])
-        self.tune_result.set(
-            f"COT PI  fc={candidate['fc']:.0f} Hz / PM={candidate['pm']:.1f}°"
-            f"   Kp={candidate['cot_kp_hz']:.4g} Hz"
-            f"   Ki={candidate['cot_ki_hz_per_s']:.4g} Hz/s")
-        self.schedule_update()
+        if self._pi_poll is not None:
+            self.root.after_cancel(self._pi_poll)
+            self._pi_poll = None
+            if not close:
+                self.tune_result.set('后台 PI 整定已取消，保留原参数。')
+        if close:
+            worker.close()
+            self._pi_worker = None
+        else:
+            worker.invalidate()
 
-    def _llc_auto_tune(self,p):
-        from input_voltage_range import calculate_input_operating_point
-        from llc_model import controller_gains
-        from loop_tuning import analyze_loop
-        from plants import build_loop_models
+    def _queue_pi(self, p):
+        from design_engine.pi_tuning import tune_pi
+        if getattr(self, '_pi_worker', None) is None:
+            self._pi_worker = LatestCalculationWorker(cache_size=0)
+            self._pi_poll = None
+        self._cancel_pi()
+        self._pi_revision = getattr(self, '_design_load_revision', 0)
+        self._pi_worker.submit('pi', p, tune_pi)
+        self.tune_result.set('正在后台整定 PI，编辑参数会取消本次整定。')
+        self._pi_poll = self.root.after(40, self._finish_pi)
 
-        snapshot=calculate_input_operating_point(p)
-        op=snapshot['op']
-        kp,ki=controller_gains(snapshot['p'],op['llc'],fc=p['fc_target'],pm=p['pm_target'])
-        updated=dict(snapshot['p'],llc_kp=kp,llc_ki=ki)
-        models,_=build_loop_models(updated,op)
-        checked=analyze_loop(updated,models,op)
-        if not checked['closed_loop_stable'] or checked['fc'] is None:
-            raise ValueError('LLC PI 候选未通过闭环极点和 0 dB 检查')
-        self.set_param('llc_kp',kp)
-        self.set_param('llc_ki',ki)
-        self.tune_result.set(f"LLC PI  fc={checked['fc']:.0f} Hz / PM={checked['pm']:.1f}°；两端沿用同一组 PI。")
-        self.schedule_update()
+    def _finish_pi(self):
+        self._pi_poll = None
+        worker = self._pi_worker
+        if self._closing or worker is None:
+            return
+        try:
+            job = worker.results.get_nowait()
+        except queue.Empty:
+            self._pi_poll = self.root.after(40, self._finish_pi)
+            return
+        try:
+            current = self.get_params()
+            current.update(self._rcd_parameters())
+            if (not worker.is_current(job.generation)
+                    or self._pi_revision != getattr(self, '_design_load_revision', 0)
+                    or parameter_signature(job.parameters) != parameter_signature(current)):
+                self.tune_result.set('输入已变更，未写入旧整定结果。')
+                return
+            if job.error is not None:
+                raise job.error
+            value = job.value
+            for key, number in value['updates'].items():
+                self.set_param(key, number)
+            label = f"{value['kind']} PI  fc={value['fc']:.0f} Hz / PM={value['pm']:.1f}°"
+            if value['kind'] == 'COT':
+                label += (f"   Kp={value['updates']['cot_kp_hz']:.4g} Hz"
+                          f"   Ki={value['updates']['cot_ki_hz_per_s']:.4g} Hz/s")
+            else:
+                label += '。两端沿用同一组 PI。'
+            self.tune_result.set(label)
+            self.schedule_update()
+        except Exception as exc:
+            self.tune_result.set(f'PI 整定失败。{exc}')
+
+    def _layout_loop_views(self, event=None):
+        width = event.width if event is not None else self.loop_view_row.winfo_width()
+        space = width / self._font_k
+        if space < 195:
+            labels = ('阶跃', 'Bode', '各路', '选配')
+        elif space < 335:
+            labels = ('阶跃', 'Bode', '各路', '阻容选配')
+        else:
+            labels = ('负载阶跃', '频率响应（Bode）', '各路响应', '标准阻容选配')
+        for button, text in zip((self.loop_step_button, self.loop_bode_button,
+                                 self.loop_multi_button, self.comp_picker_button), labels):
+            if button.cget('text') != text:
+                button.configure(text=text)
+        if getattr(self, '_step_captions', None):
+            caption = self._step_captions[int(space < 305)]
+            if self.loop_step_caption.get() != caption:
+                self.loop_step_caption.set(caption)
 
     def _redraw_loop_view(self):
         if self._snapshot_valid and self._last:
@@ -3893,16 +3980,20 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             self.canvas_loop_step = self._create_result_canvas(self.fig_loop_step, master=self.loop_view_row.master)
         if data.get('available'):
             rise, fall = data['rise'], data['fall']
-            self.loop_step_caption.set(
-                f"OUT{data['feedback_output']} · 升载压降 {_result_si(rise['droop_V'], 'V')} · "
-                f"降载过冲 {_result_si(fall['overshoot_V'], 'V')}")
+            port = f"OUT{data['feedback_output']}"
+            drop, peak = _result_si(rise['droop_V'], 'V'), _result_si(fall['overshoot_V'], 'V')
+            self._step_captions = (f"{port} · 升载压降 {drop} · 降载过冲 {peak}",
+                                   f"{port}  ↓{drop}  ↑{peak}")
+            self._layout_loop_views()
         else:
+            self._step_captions = None
             self.loop_step_caption.set(f"待复核 · {data.get('reason', '本工况没有有效的负载阶跃结果。')}")
         self.loop_esr_note.set((
             '平均小信号估算 · 只扰动并显示所选反馈路。'
             '恢复容差为额定点端口电压的 0.1% 与本次峰值偏移的 2% 取较大值。'
             + data.get('notes', '')) if data.get('available') else data['reason'])
-        self._loop_step_tooltip.text = '\n'.join(filter(None, (data.get('warning'), self.loop_esr_note.get())))
+        full_caption = self._step_captions[0] if self._step_captions else ''
+        self._loop_step_tooltip.text = '\n'.join(filter(None, (full_caption, data.get('warning'), self.loop_esr_note.get())))
         draw_feedback_load_step(self.ax_loop_step, data)
         self.fig_loop_step.tight_layout()
         self._show_loop_canvas(self.canvas_loop_step)
@@ -4003,6 +4094,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 verdict = f'最小相位裕度 {minimum:.6g}° · {state}（验收 > {MIN_PHASE_MARGIN_DEG:g}°）'
             if loop.get('closed_loop_stable') is False:
                 verdict = '模型闭环不稳定 · '+verdict
+            if op['topology']=='QR-FLYBACK':
+                verdict='QR 低频等效 · '+verdict
             self.loop_conclusion.set(' · '.join((verdict, self.margin_info['fc'].get(), self.margin_info['gm'].get())))
             note = '理想电容模型未包含 ESR 零点；低频平均模型结果须经仿真和 FRA 复核。'
             if op.get('outputs'):
@@ -4369,6 +4462,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
     # Legacy simplified branches use zero capacitors and GHz placeholders.
     COMP_REV_INPUTS = {
         'opamp3': [('R1', 'R1 上分压 (Ω)', 10e3, ['', 'k']),
+                   ('Vref', '分压参考电压 (V)', 2.5, ['', 'm']),
                    ('R2', 'R2 反馈串联 (Ω)', 10e3, ['', 'k']),
                    ('R3', 'R3 输入支路 (Ω)', 10e3, ['', 'k']),
                    ('C1', 'C1 反馈串联 (F)', 10e-9, ['n', 'p', 'u']),
@@ -4410,9 +4504,13 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         network.pack(fill='x')
         ttk.Label(network, text='补偿网络').pack(side='left', padx=(0, 8))
         self.comp_type = tk.StringVar(value='opamp3')
+        self._opto = None
         self._comp_selector = ttk.Combobox(network, textvariable=self.comp_type, width=38,
             values=[label for _k, label in self.COMP_TOPOS], state='readonly')
         self._comp_selector.pack(side='left', fill='x', expand=True)
+        from optocoupler_ui import open_model
+        self._opto_button = ttk.Button(network, text='光耦模型', command=lambda: open_model(self))
+        self._opto_button.pack(side='right', padx=4)
 
         panes = ttk.Panedwindow(self.tab_comp, orient='vertical')
         panes.pack(fill='both', expand=True, padx=5, pady=(0, 4))
@@ -4556,9 +4654,14 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             w.destroy()
         self.comp_vars = {}
         key = self._comp_key()
+        is_opto = key.startswith('tl431') and self._topo_key() != 'LLC'
+        self._opto_button.configure(state='normal' if is_opto else 'disabled',
+            text='光耦 · 曲线' if is_opto and getattr(self, '_opto', None) is not None else '光耦模型')
         specs = (self.COMP_REV_INPUTS[key] if self.comp_dir.get() == 'rev'
                  else self.COMP_INPUTS[key])
         for pkey, label, default, units in specs:
+            if pkey == 'CTR' and getattr(self, '_opto', None) is not None:
+                label = '参考 CTR（1 = 100%）'
             entry_group = ttk.Frame(self.comp_inframe)
             ttk.Label(entry_group, text=label).grid(row=0, column=0, columnspan=2, sticky='w')
             v = tk.DoubleVar(value=default)
@@ -4642,6 +4745,9 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             notes = data['notes']
             summary = lines[:1] + (['  ·  '.join(calculated)] if calculated else [])
             summary += lines[1 + len(fields):len(lines) - len(notes)]
+            if data.get('command_scale',1.)!=1.:
+                summary.append(f"实际 COMP 网络 KP = {data['realized']['KP']/data['command_scale']:.5g}，"
+                               f"比较器指令增益 = {data['command_scale']:.4g}。")
             self.comp_result.set('\n'.join(summary))
             self._set_comp_notes((['  ·  '.join(reference)] if reference else []) + notes)
         except Exception as exc:
@@ -4659,7 +4765,20 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         try:
             key = self._comp_key()
             vin = self._comp_in
-            if key == 'opamp3':
+            if key.startswith('tl431') and self._opto is not None:
+                from compensation_report import compensation_snapshot
+                from optocoupler import summary
+                from voltage_nodes import output_drop
+                p = self.get_params()
+                op = dict(V_out=p['V_out'], V_feedback=p['V_out']+output_drop(p))
+                if self._snapshot_valid and self._last and self._last['p'] == p:
+                    op = self._last['op']
+                data = compensation_snapshot(p, op, self._comp_state())
+                self._set_comp_notes([summary(data['opto'])])
+                if not data['buildable']:
+                    raise ValueError('、'.join(data['opto']['issues']) or '补偿阻容无效')
+                ev = data['realized']
+            elif key == 'opamp3':
                 ev = compd.opamp_type3_eval(
                     vin('R1'), vin('R2'), vin('R3'),
                     vin('C1'), vin('C2'), vin('C3'))
@@ -4852,6 +4971,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         ax.grid(True)
 
     def cancel_calculation(self):
+        self._cancel_pi()
         self._calculation_worker.invalidate()
         if self._design_ready_job is not None:
             self.root.after_cancel(self._design_ready_job)

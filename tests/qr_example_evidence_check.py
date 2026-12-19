@@ -26,7 +26,11 @@ class QRReferenceChecks(unittest.TestCase):
         self.assertFalse(s['simulation_matched'])
         self.assertEqual(s['summary']['state'],'pass')
         for case in self.bundle['cases']:
-            exported,_,end = deck(p,self.bundle,case['voltage'])
+            exported,meta,end = deck(p,self.bundle,case['voltage'])
+            self.assertEqual(meta['qr']['gate_supply'],'vcc-limited')
+            self.assertEqual(meta['qr']['auxiliary'],'out2-vcc')
+            self.assertFalse(meta['qr']['zcd_sense']['supplies_vcc'])
+            self.assertIn('ZCD 低于 0.20 V',' '.join(meta['approximation_notes']))
             record = _load(PUBLIC)['cases'][case['id']]
             self.assertEqual(record['netlist_sha256'],digest(exported))
             self.assertAlmostEqual(record['bias']['end_s'],end,places=7)

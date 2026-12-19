@@ -55,17 +55,26 @@ def _validate_polygon(model: str, key: str, polygon: Any) -> None:
             raise ValueError(f"{model} 的 {key} 包含无效轮廓点")
 
 
-def get_core_shape(model: str | None) -> dict[str, Any] | None:
-    """Return the exact library model's mechanical reference, or ``None``.
-
-    Case and surrounding spaces are ignored. We deliberately do not strip size
-    suffixes or guess neighbouring models: those select different hardware.
-    """
+def _find_core(model: str | None) -> dict[str, Any] | None:
+    """Exact model only. Never expose a mutable record from the catalogue."""
     key = str(model or "").strip().casefold()
     for record in _catalog()["cores"]:
         if record["model"].casefold() == key:
-            return deepcopy(record)
+            return record
     return None
+
+
+def get_core_shape(model: str | None) -> dict[str, Any] | None:
+    """Return the full, independent mechanical reference, including 3D contours."""
+    return deepcopy(_find_core(model))
+
+
+def winding_dimensions(model: str | None) -> dict[str, Any]:
+    """Winding placement only needs the template and validated scalar dimensions."""
+    record = _find_core(model)
+    if record is None:
+        return {}
+    return dict(template=record.get('template'), dimensions_mm=dict(record.get('dimensions_mm', {})))
 
 
 def list_core_shapes() -> list[dict[str, Any]]:

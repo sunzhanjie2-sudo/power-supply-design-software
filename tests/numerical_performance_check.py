@@ -112,13 +112,24 @@ class PeriodicCacheChecks(unittest.TestCase):
 
     def test_electrical_changes_recompute_and_cache_stays_bounded(self):
         original = compute_design(self.p)
+        # MLT follows the winding geometry. A legacy manual MLT value or
+        # resubmitting the same diode drop must not change the circuit.
+        vf = original['op']['outputs'][1]['Vf_diode']
+        same = copy.deepcopy(self.p)
+        same['outputs'][1]['Vf_diode'] = vf
+        with patch.object(coupled, 'least_squares', side_effect=AssertionError('unnecessary solve')):
+            for equivalent in (dict(self.p, MLT=.06), same):
+                op = compute_design(equivalent)['op']
+                self.assertEqual(op['D'], original['op']['D'])
+                np.testing.assert_array_equal(op['coupled_solution']['i_winding'],
+                                              original['op']['coupled_solution']['i_winding'])
         variations = [dict(V_in=self.p['V_in']+1), dict(f_sw=self.p['f_sw']*1.01),
                       dict(L=self.p['L']*1.01), dict(Rds_on=self.p['Rds_on']*1.1),
                       dict(Rs=self.p['Rs']*1.1), dict(Kc=self.p['Kc']*1.02),
-                      dict(MLT=.06)]
+                      dict(d_wire_p=.0008)]
         load = copy.deepcopy(self.p['outputs']); load[1]['P_out'] *= 1.1
         variations.append(dict(outputs=load))
-        diode = copy.deepcopy(self.p['outputs']); diode[1]['Vf_diode'] = .9
+        diode = copy.deepcopy(self.p['outputs']); diode[1]['Vf_diode'] = vf + .2
         variations.append(dict(outputs=diode))
         for changes in variations:
             with self.subTest(changes=changes), patch.object(coupled, 'least_squares', wraps=coupled.least_squares) as solve:

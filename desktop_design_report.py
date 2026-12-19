@@ -113,6 +113,8 @@ def prepare_design_report(parameters, cancelled, progress=None):
 
 def write_design_report(path, bundle, title, *, compensation_state=None, mos_real_time=False,
                         tolerance_result=None, progress=None):
+    if tolerance_result is not None:
+        bundle=dict(bundle,tolerance_result=tolerance_result)
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix == '.md':

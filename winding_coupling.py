@@ -114,7 +114,7 @@ def resolve_winding_geometry(p, nominal_op, rails=None):
     This avoids an expensive and ambiguous current/auto-wire fixed point.
     """
     import magnetics as mag
-    from isolated_outputs import output_specs, selected_params, RAIL_KEYS
+    from isolated_outputs import output_specs, feedback_view, RAIL_KEYS
     if rails is None:
         rails = output_specs(p)
     if not rails:
@@ -124,8 +124,8 @@ def resolve_winding_geometry(p, nominal_op, rails=None):
         from transformer_turns import resolve_output_turns
         turns = resolve_output_turns(p, rails)
     selected = int(p.get('feedback_output', 1)) - 1
-    q = selected_params(p, rails, turns)
-    q.update(outputs=[], Np=turns['Np'], Ns=turns['Ns'][selected])
+    q = feedback_view(p, rails, turns)
+    q.update(outputs=[], feedback_output=1, Np=turns['Np'], Ns=turns['Ns'][selected])
     primary_current = float(nominal_op.get('I_p_rms', nominal_op['I_sw_rms']))
     secondary_current = float(nominal_op.get('I_s_rms', nominal_op['I_d_rms']))
     transformer = mag.transformer_conductors(nominal_op, q, primary_current,
@@ -161,7 +161,9 @@ def resolve_winding_geometry(p, nominal_op, rails=None):
     feedback = hardware['windings'][selected]
     hardware.update(Ns=feedback['Ns'], d_wire_s=feedback['d_wire_s'],
                     n_strand_s=feedback['n_strand_s'],parallel_wires_s=feedback['parallel_wires_s'])
-    lengths = mag.transformer_winding_lengths(p, nominal_op, hardware, hardware['windings'])
+    # q already describes the selected secondary. The PSR auxiliary winding
+    # uses that voltage and turns ratio, while hardware still lists every coil.
+    lengths = mag.transformer_winding_lengths(q, nominal_op, hardware, hardware['windings'])
     primary = lengths['windings']['P']
     area = hardware['n_strand_p'] * hardware['parallel_wires_p'] * math.pi * hardware['d_wire_p'] ** 2 / 4.
     hardware.update(winding_lengths=lengths, MLT=primary['mlt_m'], MLT_source=primary['source'],

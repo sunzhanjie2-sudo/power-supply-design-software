@@ -83,12 +83,19 @@ from acf_spice import SETTINGS as ACF_SETTINGS
 SETTINGS.update(ACF_SETTINGS)
 from nonisolated import SETTINGS as NISO_SETTINGS
 SETTINGS.update(NISO_SETTINGS)
+from controller_pins import MP_SETTINGS
+SETTINGS.update(MP_SETTINGS)
 
 CHOICES = {
+    'mp_ssr_behavior':{0:'兼容旧工程',1:'启用跳脉冲、抖动与保护'},
+    'mp_fb_ovp':{0:'FB 接地 · 不检测',1:'折算辅助反馈 · 检测'},
+    'mp_dither_pct':{0:'关闭',3:'±3%',6:'±6%',9:'±9%'},
+    'qr_pin_mode': {0:'兼容旧工程',1:'引脚模型 · 固定 VFF',2:'引脚模型 · 母线分压'},
     'qr_vcc_mode': {0:'外部理想 VCC',1:'启动电阻 + OUT2 辅助绕组'},
     'qr_zcd_winding': {-1:'自动选择辅助绕组',0:'历史原边端电压',
                        **{i:f'OUT{i} 绕组电压副本' for i in range(1,7)}},
     'qr_dense_replay': {0:'关闭加密',1:'换流尖峰局部加密',2:'换流尖峰与一个整周期加密'},
+    'niso_pin_behavior': {0:'兼容旧工程',1:'按原型启用引脚行为'},
     'niso_profile': {0:'未启用（沿用原计算）',1:'TPS40200 · Buck 电压模式',2:'LTC3864 · Buck 峰值电流',3:'LM5022 · Boost 峰值电流'},
     'niso_edge_model': {0:'快速闭环：不含结电容尖峰',1:'常数 Coss / Cj 开关边沿'},
     'soft_start_mode': {0:'输出参考缓升',1:'CS 限流阈值缓升',2:'COMP 上限缓升（MP6005 SSR 思路）'},
@@ -106,7 +113,7 @@ CHOICES = {
 def mp6005_preset(current=None):
     """Datasheet Rev1.1 pp5/6/18; configurable reference, not a silicon model."""
     value=dict(current or {})
-    value.update(frequency_hz=250e3,soft_start_mode=2,soft_start_ms=4.7,
+    value.update(mp_ssr_behavior=1.,frequency_hz=250e3,soft_start_mode=2,soft_start_ms=4.7,
         comp_offset_v=1.5,ss_comp_start_v=1.5,ss_comp_end_v=3.5,enable_delay_ms=.5,
         cs_limit=.16,blanking_ns=250,min_on_ns=250,duty_max=.7,
         short_mode=1,scp_threshold_v=.30,scp_blanking_ns=250,
@@ -118,6 +125,7 @@ def mp6005_preset(current=None):
 
 
 def setting_group(key):
+    if key.startswith('mp_'):return '短路与过载保护' if key in ('mp_fb_ovp','mp_die_c','mp_ovp_blank_ns') else '频率与 PWM'
     if key in ('line_load_enabled','qr_dense_replay'):return '测试与对比报告'
     if key.startswith('niso_'):return 'Buck / Boost 原型'
     if key.startswith('acf_'):return '有源钳位与 SYNC'
@@ -192,6 +200,9 @@ def project_files(parameters, *, bundle=None):
     from capacitor_impedance import bank_uses_curves
     p = normalize(parameters)
     files = _project_files(p, bundle=bundle)
+    if p['topology'] in ('FLYBACK','ACF-FORWARD') and (p.get('spice_config') or {}).get('mp_ssr_behavior'):
+        from controller_pins import mp6005_export
+        mp6005_export(files,normalize_settings(p['spice_config']))
     groups = [p.get('input_capacitors', ()), p.get('output_capacitors', ())]
     groups.extend(rail.get('output_capacitors', ()) for rail in p.get('outputs', ()) or ())
     if any(bank_uses_curves(group) for group in groups):

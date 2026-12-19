@@ -14,7 +14,8 @@ def evaluate(p, *, resolve_input_range=True):
 
 def pin_hardware(p, res):
     """Freeze nominal magnetic core, turns and winding geometry, not load."""
-    fixed = copy.deepcopy(p)
+    from design_engine.snapshot_copy import snapshot_copy
+    fixed = snapshot_copy(p)
     md = res['mag']
     if not md.get('ok'):
         raise ValueError('标称磁件无有效设计，不能执行固定硬件角点分析')

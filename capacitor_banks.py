@@ -1,5 +1,5 @@
 """Configurable parallel banks. SI lists are authoritative; legacy pairs load unchanged."""
-import copy
+from design_engine.snapshot_copy import snapshot_copy
 import math
 from capacitor_impedance import CURVE_FIELD, MODE_FIELD, THERMAL_FIELD, validate_curve
 
@@ -68,7 +68,11 @@ def normalize(p):
     if (p.get('input_capacitors') is None and p.get('output_capacitors') is None
             and not any(r.get('output_capacitors') is not None for r in p.get('outputs',[]) if isinstance(r,dict))):
         return dict(p)
-    p=copy.deepcopy(p)
+    return _project(snapshot_copy(p))
+
+
+def _project(p):
+    """Update an owned top-level mapping. Replace banks, never mutate them."""
     for side,fields in (('input',LEGACY_INPUT),('output',LEGACY_OUTPUT)):
         if p.get(side+'_capacitors') is None:continue
         values=bank(p,side);p[side+'_capacitors']=values
@@ -77,8 +81,25 @@ def normalize(p):
             for k, key in zip(fields[3:6], ('C','ESR','ESL')):p[k]=values[1][key]
         p[fields[-1]]=len(values)>1
     if p.get('outputs'):
-        p['outputs']=[normalize(r) for r in p['outputs']]
+        # normalize() has already detached every nested branch in this tree.
+        rows = []
+        for index, rail in enumerate(p['outputs'], 1):
+            if not isinstance(rail, dict):
+                raise ValueError(f'OUT{index} 必须是参数字典')
+            rows.append(_project(dict(rail)))
+        p['outputs'] = rows
     return p
+
+
+def seed_parameters(p):
+    """Temporary single-output projection for read-only turns predesign.
+
+    Unrelated model data may be shared only within the seed calculation.
+    Never use this as a returned design snapshot.
+    """
+    if p.get('outputs'):
+        raise ValueError('匝数预估只接受等效单路参数')
+    return _project(dict(p))
 
 
 def output_ref(output,index,multi=False):

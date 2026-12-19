@@ -7,10 +7,10 @@ STATE_LABELS = {'pass': '满足', 'review': '需复核', 'undefined': '未计算
                 'na': '不适用', 'reference': '初选参考'}
 
 
-def check_catalog(p, res, loop=None, loop_error=None):
-    from isolated_outputs import selected_params
+def check_catalog(p, res, loop=None, loop_error=None, *, component_checks=None, _resolved=None):
+    from isolated_outputs import feedback_view
     source = p
-    p = selected_params(p)
+    p = feedback_view(p, *_resolved) if _resolved else feedback_view(p)
     op, wf = res['op'], res['wf']
     checks = []
 
@@ -258,7 +258,12 @@ def check_catalog(p, res, loop=None, loop_error=None):
         add('psr_gate','MOS 驱动不超过 VCC',p['Vgs'],psr['Vcc'],unit='V')
         add('psr_model','MP6005 控制动态验证',None,state='undefined',note=psr['note'])
     from component_management import evaluate_components
-    for item in evaluate_components(source, res)['checks']:
+    if component_checks is None:
+        # Supplier evidence belongs to BOM/report views. The stress checks
+        # themselves include every device and derating rule in both paths.
+        component_checks = evaluate_components(source, res, checks_only=True,
+                                               _rails=_resolved[0] if _resolved else None)['checks']
+    for item in component_checks:
         checks.append(dict({key:item[key] for key in
             ('id','name','value','limit','comparison','unit','margin','pass_','state')},
             note='额定值、比例与未覆盖项详见关键器件 BOM 与降额表；此项仅作模型内初筛。'))

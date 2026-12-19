@@ -35,6 +35,12 @@ class MultiQRModelChecks(unittest.TestCase):
         result=compute_design(p);op=result['op']
         aggregate=selected_params(p)
         aggregate.update(outputs=[],feedback_output=1)
+        # A single-port equivalent needs the sum of the secondary
+        # ampere-turns, not total watts divided by just OUT1 voltage.
+        i_equiv = 92./60. + (.1/op['outputs'][1]['V_out'])*(7./30.)
+        aggregate['V_out'] = 92.1/i_equiv
+        self.assertAlmostEqual(op['V_out'],60.)
+        self.assertAlmostEqual(op['aggregate_op']['I_out'],i_equiv,places=12)
         expected=compute_operating_point(aggregate)
         self.assertEqual(p,original)
         self.assertAlmostEqual(op['Ts'],expected['Ts'],places=15)

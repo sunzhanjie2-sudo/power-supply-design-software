@@ -173,6 +173,11 @@ def summary_tables(snapshot, labels):
             values = (subject, unit or '—', _threshold(item, cell), cell[source]*scale, excess,
                       f'{vin} · {SOURCE_NAMES[source]} · {_condition(item,cell,source)}')
             failed.append((item['id'], values))
+    summary = snapshot.get('summary',{})
+    for reason in summary.get('blockers', ()):
+        register('工作点不可用', '控制器', ['启动与调节'], reason)
+    if summary.get('boundary_label')=='超限':
+        register('容差超限',summary.get('boundary_issue','硬件边界'),['偏差组合'],'查看硬件容差边界与分布评估')
     pending_rows = [(reason, _subjects(names), vin, action) for (reason,vin,action),names in pending.items()]
     totals = review_overview(snapshot, labels)
     line = f"{sum(totals.values())} 项独立指标，{totals['review']} 项超限"
@@ -181,6 +186,12 @@ def summary_tables(snapshot, labels):
             line += f'，{totals[state]} 项{STATUS_NAMES[state]}'
     if len(keys) > 1:
         line += f'。按输入端点合计 {endpoint_failures} 项次超限'
+    if summary.get('evidence_line'):
+        line += '。'+summary['evidence_line']
+    if summary.get('blockers'):
+        line = summary['label']+'，稳态读数仅供试算。'+line
+    elif summary.get('boundary_label')=='超限':
+        line='硬件容差越界。'+summary.get('boundary_issue','')+'。标称端点共 '+line
     return line, failed, pending_rows
 
 

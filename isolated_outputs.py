@@ -1,12 +1,13 @@
 """Nominal multi-output design, not a cross-regulation simulation.
 
-The primary processes total power. Fixed-frequency flyback secondary currents
-use nominal power weights. QR branches use charge-balanced synchronous
-triangles, not a coupled instantaneous-current solution. Forward branches
+Refer all load currents to the primary before solving the common cycle.
+Flyback branches share one normalized pulse, without modelling commutation.
+Forward branches
 share one PWM and the supported nominal model requires CCM in every choke.
 """
 import copy
 import math
+from design_engine.snapshot_copy import snapshot_copy
 
 ISOLATED = ('FLYBACK', 'QR-FLYBACK', 'ACF-FORWARD')
 RAIL_KEYS = ('V_out','P_out','P_out_min','C_out','Rc','ESL','C_out2','Rc2','ESL2',
@@ -28,13 +29,15 @@ def _resolved_output_specs(p):
         if unknown: raise ValueError(f'OUT{i+1} 未知参数：{sorted(unknown)}')
         from config_io import decode_config
         entry = decode_config(entry)
-        rail = {k:copy.deepcopy(p.get(k)) for k in RAIL_KEYS}
+        rail = {k:p.get(k) for k in RAIL_KEYS}
         if i>0: rail.update(Ns=0,d_wire_s=0.)
         rail.update(entry)
         from parallel_wires import count
         rail['parallel_wires_s']=count(rail,'s')
         from capacitor_banks import normalize
-        rail=normalize(rail)
+        # Detach the completed branch, including custom core data provided
+        # by the branch itself. normalize already owns explicit banks.
+        rail = normalize(rail) if rail.get('output_capacitors') is not None else snapshot_copy(rail)
         rail['Rd_diode']=rail['Rd_dout']=0.  # old JSON accepted, no hidden Rd model
         # Old designs did not declare a light-load condition. Do not invent
         # one (or turn a working legacy file into an all-no-load experiment).
@@ -94,7 +97,7 @@ def _resolved_output_specs(p):
     if mode=='PSR-MP6005' and p['topology']!='FLYBACK':
         raise ValueError('MP6005 PSR 仅支持固定频率反激，不是 QR 控制器，也不支持 PSR 正激')
     from transformer_turns import resolve_output_turns
-    turns = resolve_output_turns(p, rails)
+    turns = resolve_output_turns(p, rails) if rails else None
     if turns:
         for rail, ns, voltage in zip(rails, turns['Ns'], turns['voltages']):
             rail.update(Ns=ns, V_out=voltage)
@@ -111,17 +114,39 @@ def output_specs(p):
     return _resolved_output_specs(p)[0]
 
 
+def circuit_rails(p, resolved=None):
+    """Use the nominal solve's own rails, or resolve fresh for standalone callers.
+
+    Physical solvers also need a branch for legacy single-output projects.
+    Never take rails from an arbitrary caller's earlier operating point.
+    """
+    rails = output_specs(p) if resolved is None else resolved
+    if rails:
+        return rails
+    return [dict(copy.deepcopy({k: p.get(k) for k in RAIL_KEYS}), name='OUT1', id=1)]
+
+
 def selected_params(p, rails=None, turns=None):
+    """Owned parameter snapshot for callers that retain or edit the result."""
+    return _feedback_params(p, rails, turns, owned=True)
+
+
+def feedback_view(p, rails=None, turns=None):
+    """Transient calculation only. Nested inputs are read-only and must not escape."""
+    return _feedback_params(p, rails, turns, owned=False)
+
+
+def _feedback_params(p, rails, turns, *, owned):
     if rails is None:
         rails, turns = _resolved_output_specs(p)
     elif rails and turns is None:
         from transformer_turns import resolve_output_turns
         turns = resolve_output_turns(p, rails)
-    q = copy.deepcopy(p)
+    q = snapshot_copy(p) if owned else dict(p)
     if rails:
         j = int(p.get('feedback_output',1))-1
         q.update({k:rails[j][k] for k in RAIL_KEYS if k not in ('L','core_choice_L','custom_core_L') or p['topology']=='ACF-FORWARD'})
-        q['output_capacitors']=copy.deepcopy(rails[j].get('output_capacitors'))
+        q['output_capacitors']=snapshot_copy(rails[j].get('output_capacitors'))
         q['N'] = turns['ratios'][j]
         q['Np'] = turns['Np']
         q['Ns'] = turns['Ns'][j]
@@ -129,10 +154,30 @@ def selected_params(p, rails=None, turns=None):
     return q
 
 
+def _common_load(pp, rails, turns, powers):
+    """Use the real port currents and one common volt-second burden.
+
+    n_j = Np/Nsj.  The average current referred to the primary during
+    delivery (averaged over a full cycle) is sum(Ij/nj).  With a fixed
+    input power budget, Vr * sum(Ij/nj) = Po/eta.  The single-output
+    solver applies 1/eta itself. Never add diode losses a second time.
+    """
+    terms = [w / r['V_out'] / n for w, r, n in zip(powers, rails, turns['ratios'])]
+    current = math.fsum(terms)
+    power = math.fsum(powers)
+    pp.update(P_out=power, V_out=power / (current * pp['N']))
+    if pp['topology']=='ACF-FORWARD':
+        pp['L'] = 1/math.fsum((pp['N']/n)**2/r['L'] for n,r in zip(turns['ratios'],rails))
+    return [term/current for term in terms]
+
+
 def compute_isolated_op(p):
-    from power_stage import compute_operating_point
+    from power_stage import _projected_operating_point
+    from capacitor_banks import seed_parameters
     rails, turns = _resolved_output_specs(p)
-    pp = selected_params(p, rails, turns)
+    # The aggregate is a single-output snapshot. Drop raw branches before
+    # copying, keeping all other nested inputs private to the returned op.
+    pp = selected_params(dict(p, outputs=[]), rails, turns)
     from qr_bias import uses_auxiliary, steady_current
     from voltage_nodes import input_drop
     auxiliary=bool(rails and uses_auxiliary(p))
@@ -145,18 +190,20 @@ def compute_isolated_op(p):
         initial=steady_current(vcc,vin,pp['f_sw'],p['Qg'],settings)
         working_powers[1]=vcc*max(0.,initial['rectifier_A'])
         pp['P_out']=sum(working_powers)
-    pp['outputs'],pp['feedback_mode'],pp['feedback_output'] = [],'SSR',1
-    if rails and p['topology']=='ACF-FORWARD':
-        pp['L'] = 1/sum((r['V_out']/pp['V_out'])**2/r['L'] for r in rails)
+    pp['feedback_mode'],pp['feedback_output'] = 'SSR',1
+    if rails:
+        weights = _common_load(pp, rails, turns, working_powers)
     if p.get('feedback_mode')=='PSR-MP6005':
         pp.update(f_sw=250e3,control_mode='Peak Current Mode',A_sense=11.)
         if pp['Rs']<=0: raise ValueError('MP6005 的 Rs 必须大于 0')
-    core = compute_operating_point(pp)
+    # Keep the reported aggregate parameters intact. Only project the selected
+    # bank on a temporary mapping, including its legacy scalar fields.
+    core = _projected_operating_point(seed_parameters(pp))
     if auxiliary:
         currents=steady_current(vcc,vin,core['f_sw'],p['Qg'],settings)
         working_powers[1]=vcc*max(0.,currents['rectifier_A'])
-        pp['P_out']=sum(working_powers)
-        core=compute_operating_point(pp)
+        weights = _common_load(pp, rails, turns, working_powers)
+        core=_projected_operating_point(seed_parameters(pp))
     region = 'PWM'
     if p.get('feedback_mode')=='PSR-MP6005' and core['I_sw_pk']*pp['Rs']<.036:
         minimum_peak = .036/pp['Rs']
@@ -165,7 +212,7 @@ def compute_isolated_op(p):
             floor = .5*pp['L']*minimum_peak**2*30e3*core['eta_guess']
             raise ValueError(f'MP6005 PSR 低于最小能量负载，不能假定稳压：总输出需约 ≥{floor:.4g} W；请增加预负载')
         pp['f_sw'] = min(required,250e3)
-        core = compute_operating_point(pp)
+        core = _projected_operating_point(seed_parameters(pp))
         if core['mode']!='DCM':
             raise ValueError('MP6005 的轻载降频估算仅支持 DCM，当前需要控制器时域仿真')
         region = 'PFM-estimate'
@@ -190,43 +237,41 @@ def compute_isolated_op(p):
     op['output_turns'] = turns
     total = sum(working_powers)
     branch_ops = []
-    for rail,working_power in zip(rails,working_powers):
+    for rail,working_power,weight in zip(rails,working_powers,weights):
         q = dict(pp,**{k:rail[k] for k in RAIL_KEYS})
         q['output_capacitors']=rail.get('output_capacitors')
         q['P_out'] = max(working_power,1e-15)
         q['N'] = turns['ratios'][rail['id'] - 1]
         if p['topology']=='ACF-FORWARD':
-            child = compute_operating_point(q)
+            # One shared duty. Refer the burden and the choke current to
+            # this secondary, then restore its actual load and voltage.
+            v_eq=pp['V_out']*pp['N']/q['N']
+            io=working_power/rail['V_out']
+            child = _projected_operating_point(seed_parameters(
+                dict(q,V_out=v_eq,P_out=max(io*v_eq,1e-15))))
+            child['C_min'] *= v_eq / rail['V_out']
+            child.update(V_out=rail['V_out'],P_out=working_power,I_out=io,
+                         R=rail['V_out']**2/max(working_power,1e-15))
             if child['mode']!='CCM' and not p.get('_acf_predesign'):
                 raise ValueError(f"{rail['name']} 正激支路进入 DCM：共享占空比下不能独立稳压；请增加该路 L/最小负载，或用后级稳压。多路正激模型限各路 CCM。")
         else:
-            weight = working_power/total
             child = dict(core,N=q['N'],V_out=rail['V_out'],
-                         V_out_equiv=rail['V_out']/core['eta_guess'],P_out=working_power,
+                         V_out_equiv=core['V_r']/q['N'],P_out=working_power,
                          I_out=working_power/rail['V_out'],R=rail['V_out']**2/max(working_power,1e-15),
+                         dI_L=core['dI_L']*weight,
                          I_L_pk=core['I_L_pk']*weight,I_L_min=core['I_L_min']*weight)
             child.update({k:rail[k] for k in ('C_out','Rc','ESL','C_out2','Rc2','ESL2','cout2_enable')})
             child.update(I_d_pk=core['I_L_pk']*weight*q['N'],I_d_avg=child['I_out'],
                          I_d_rms=core['I_d_rms']*weight*q['N']/core['N'],
-                         C_min=core['C_min']*weight*(core['V_out']/rail['V_out'])**2,
+                         C_min=core['C_min']*(child['I_out']/core['I_out'])*(core['V_out']/rail['V_out'])
+                               *pp['ripple_target']/max(rail['ripple_target'],1e-12),
                          V_d_max=child['V_out_equiv']+core['V_in']/q['N'])
-            if p['topology']=='QR-FLYBACK':
-                # With unequal diode drops, the port-voltage ratio differs
-                # from Ns_j/Ns_fb. Power weighting then gives a nonzero DC
-                # capacitor current which FFT DC removal must not conceal.
-                # Keep the common primary energy/cycle estimate unchanged;
-                # each nominal triangular rectifier pulse supplies its load.
-                secondary_peak=2.*child['I_out']/core['Dp']
-                child.update(I_d_pk=secondary_peak,
-                             I_d_rms=secondary_peak*math.sqrt(core['Dp']/3.),
-                             I_L_pk=secondary_peak/q['N'],I_L_min=0.,
-                             dI_L=secondary_peak/q['N'])
         child.update(output_id=rail['id'],name=rail['name'])
         from voltage_nodes import attach_nodes
         attach_nodes(child,dict(p,**rail))
         branch_ops.append(child)
     main = branch_ops[op['feedback_output']-1]
-    for key in ('I_out','R','I_d_pk','I_d_rms','I_d_avg','V_d_max','C_min',
+    for key in ('V_out','I_out','R','I_d_pk','I_d_rms','I_d_avg','V_d_max','C_min',
                 'C_out','Rc','ESL','C_out2','Rc2','ESL2','cout2_enable'):
         if key in main: op[key] = main[key]
     if p['topology']=='ACF-FORWARD':
@@ -234,6 +279,20 @@ def compute_isolated_op(p):
                     'L','dI_L','I_L_pk','I_L_min','I_L_rms','L_min'):
             if key in main: op[key] = main[key]
     op['output_ops'] = branch_ops
+    if p['topology'] in ('FLYBACK','QR-FLYBACK'):
+        # Exact integral before any plotting, FFT or sampled approximation.
+        means=[.5*(c['I_L_pk']+c['I_L_min'])*c['N']*c['Dp'] for c in branch_ops]
+        residuals=[i-c['I_out'] for i,c in zip(means,branch_ops)]
+        p_error=math.fsum(i*c['V_out'] for i,c in zip(means,branch_ops))-total
+        imbalance=max(abs(math.fsum(c[k] for c in branch_ops)-core[k])
+                      for k in ('I_L_pk','I_L_min'))
+        if (any(not math.isclose(i,c['I_out'],abs_tol=1e-10,rel_tol=1e-8)
+                for i,c in zip(means,branch_ops))
+            or not math.isclose(p_error,0.,abs_tol=1e-8*max(total,1.))
+            or not imbalance <= 1e-8*max(core['I_L_pk'],1.)):
+            raise ValueError('标称反激未闭合各路电荷、安匝或端口功率，请复核绕组参数或使用耦合求解。')
+        op['nominal_balance']=dict(capacitor_dc_A=residuals,primary_error_A=imbalance,
+                                   output_error_W=p_error)
     if auxiliary:
         currents=steady_current(vcc,vin,core['f_sw'],p['Qg'],settings)
         op['qr_bias']=dict(vcc_V=vcc,uvlo_off_V=settings['qr_uvlo_off_v'],
@@ -241,7 +300,7 @@ def compute_isolated_op(p):
             P_quiescent=vcc*currents['quiescent_A'],P_clamp=vcc*currents['clamp_A'],
             P_aux_resistor=branch_ops[1]['I_d_rms']**2*settings['qr_vcc_aux_r'],
             P_startup_path=(vin-vcc)*currents['startup_A'], model='标称匝比估计')
-    allocation='电荷匹配三角波' if p['topology']=='QR-FLYBACK' else '功率比例'
+    allocation='共占空比' if p['topology']=='ACF-FORWARD' else '折算电流分配'
     op['warnings'] = list(op.get('warnings',[]))+[f'仅反馈路电压为设定值；其他输出由实际副边匝比推导理想近似电压。标称同步波形/{allocation}模型不含交叉调整率，整流压降、DCR 与漏感影响需用耦合模型或仿真复核。']
     return op
 
@@ -306,7 +365,11 @@ def coupled_waveforms(op, n_cycles, n_pts):
 
 
 def scale_load(p,fraction):
-    q = copy.deepcopy(p)
+    return _scale_load_into(p, copy.deepcopy(p), fraction)
+
+
+def _scale_load_into(p, q, fraction):
+    """Replace output rows, leaving nested input banks and curves untouched."""
     q['P_out'] *= fraction
     if q.get('outputs'):
         q['outputs'] = [{k:v for k,v in r.items() if k!='id'} for r in output_specs(p)]
@@ -319,11 +382,12 @@ def scale_load(p,fraction):
     return q
 
 
-def multi_magnetics(op,p):
+def multi_magnetics(op,p,*,_feedback=None):
     """One core/primary, all secondary copper and window area, all chokes."""
     import magnetics as mag
     from loss_model import magnetics_design
-    q = selected_params(p); q['outputs'] = []
+    q = dict(_feedback) if _feedback is not None else feedback_view(p)
+    q['outputs'] = []
     coupled_metadata = op.get('coupled_model') or op.get('acf_model') or {}
     hardware = coupled_metadata.get('transformer_hardware')
     if hardware is None:
@@ -374,7 +438,10 @@ def multi_magnetics(op,p):
         fr = mag.ac_factor(diameter,op['f_sw'],p['rho'])
         loss = fr*resistance*current**2
         copper += loss; area += turns*total_strands*a
-        predicted = op['aggregate_op']['V_out']*(turns/tr['Np'])*op['aggregate_op']['N']
+        from voltage_nodes import ratio_voltage
+        reference=op['outputs'][op['feedback_output']-1]
+        reference_turns=hardware['windings'][op['feedback_output']-1]['Ns']
+        predicted = ratio_voltage(reference,rail,turns/reference_turns)
         windings.append(dict(id=rail['id'],name=rail['name'],Ns=turns,N=child['N'],
             n_actual=tr['Np']/turns,d_wire_s=diameter,n_strand_s=strands,parallel_wires_s=copies,
             I_rms=current,R_dc=resistance,Fr=fr,P_cu=loss,J_actual=current/(total_strands*a),

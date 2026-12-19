@@ -168,9 +168,12 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
         '开关 FRA':'FRA',
     }
     group_by_page={}
+    setting_widgets={}
+    scroll_by_group={}
     for group in dict.fromkeys(control_group(k) for k in keys):
         page=ttk.Frame(notebook);notebook.add(page,text=compact_tabs.get(group,group))
         scroll=ScrollableResults(page);scroll.pack(fill='both',expand=True)
+        scroll_by_group[group]=scroll
         scroll.content.columnconfigure(2,weight=1)
         labels=[];editors=[]
         def size_labels(event, labels=labels, editors=editors):
@@ -201,6 +204,7 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
         else:widget=ttk.Entry(form,textvariable=variable,width=11,font=field_font)
         widget.grid(row=row,column=col+1,sticky='w',padx=(0,8),pady=7)
         form_editors.append(widget)
+        setting_widgets[key]=widget
         widget.bind('<FocusIn>',lambda _e,k=key:logic.select(k),add='+')
         traces.append((variable,variable.trace_add('write',lambda *_:settings_changed())))
     def remove_traces(event):
@@ -539,6 +543,22 @@ def open_export_dialog(parent,parameters,apply_settings,*,get_parameters=None,in
     if container is None:
         window.protocol('WM_DELETE_WINDOW',close)
     from types import SimpleNamespace
+    def focus_setting(key):
+        if key not in setting_widgets:
+            return False
+        group=control_group(key)
+        notebook.select(groups[group][2])
+        widget=setting_widgets[key]
+        scroll=scroll_by_group[group]
+        def focus():
+            if widget.winfo_exists() and widget.winfo_ismapped():
+                scroll.canvas.yview_moveto(max(0,widget.winfo_y()-scroll.canvas.winfo_height()*.4)
+                                            /max(1,scroll.content.winfo_height()))
+                widget.focus_set()
+                widget.selection_range(0,'end')
+        window.after(70,focus)
+        return True
     return SimpleNamespace(frame=window,cancel=cancellation.set,busy=lambda:panel_job[0] is not None,
+                           focus_setting=focus_setting,
                            rerun=lambda action:start(action=='compare', stress_bench=action=='stress'),
                            edit_group=lambda group:notebook.select(groups[group][2]) if group in groups else None)

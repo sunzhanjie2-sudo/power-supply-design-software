@@ -59,6 +59,7 @@ def enhance_project(files, p, op, settings, *, force=False):
     phases = [dict(L_scale=1., dcr_scale=1., rhigh_scale=1., rlow_scale=1.,
                    ton_scale=1., sense_gain=1., sense_offset_A=0.) | r for r in phase_rows]
     files = dict(files)
+    dps=cfg['shed_below_A']>0
     updates = dict(DEAD=cfg.get('dead_time_s', 0.), ILIMIT=cfg.get('phase_limit_A', 0.),
                    LIMITDELAY=cfg.get('limit_delay_s', 20e-9),
                    FAULTDELAY=cfg.get('fault_delay_s', .0002), HICCUP=cfg.get('hiccup_s', .002),
@@ -77,6 +78,8 @@ def enhance_project(files, p, op, settings, *, force=False):
                    FMAX='{min(FREQCAP,1/(TON*TONSCALEMAX+BALMAX/max(FREF,1)+2*DEAD+max(TOFFMIN,OFF_FLOOR)))}',
                    TONSCALEMAX=max(r['ton_scale'] for r in phases),
                    MAXSTEP='{min(TON,1/(PHASES*FMAX))/12}')
+    if dps:
+        updates.update(SHED=cfg['shed_below_A'],RESTORE=cfg['restore_above_A'])
     files['design_params.inc'] = _replace_params(files['design_params.inc'],updates)
     # R/C timers reset through finite resistances; they do not reset accepted
     # integration history from a rejected Newton iteration.
@@ -108,6 +111,14 @@ def enhance_project(files, p, op, settings, *, force=False):
     control += ['B_ITOTAL itotal 0 V='+'+'.join(f'V(sensed{i})' for i in range(1,n+1)),
                 'R_CFFILTER itotal ifilter 1', 'C_CFFILTER ifilter 0 {1/(2*pi*CFFREQ)}',
                 'B_IPHMEAN iphmean 0 V=V(itotal)/PHASES']
+    if dps:
+        # A parked phase finishes its pulse and freewheels to zero. Only the
+        # next set event is masked. Clear the mask early during a load step.
+        control += [
+            'B_WAKE wake 0 V=if((V(run)<.5)|(V(ssage)<TSS)|(V(ifilter)>=RESTORE)|(V(cap1)<.97*VSET),1,0)',
+            'B_PARK park 0 V=if((V(wake)<.5)&(V(ifilter)<SHED)&(V(cap1)>=.995*VSET),1,0)',
+            'A_SHED park wake 0 0 0 0 shed 0 SRFLOP Vhigh=1 Vlow=0 Td=2n Trise=1n Tfall=1n',
+            'B_ACTIVE_COUNT nactive 0 V=if(V(run)<.5,0,if(V(shed)>.5,1,PHASES))']
     source=('VIN_SOURCE input 0 PWL(0 0 '+_f(cfg['source_rise_s'])+' {VIN})'
             if cfg.get('source_rise_s',0.)>0 else 'VIN_SOURCE input 0 {VIN}')
     power = [source,
@@ -124,9 +135,11 @@ def enhance_project(files, p, op, settings, *, force=False):
         power += [f'R_SOURCE blocked vbus {_f(max(resistance,1e-9))}']
     for i,row in enumerate(phases,1):
         offset=(n-i)/n
+        permission='(V(shed)<.5)&' if dps and i>1 else ''
+        balance='if(V(shed)>.5,0,BALGAIN)' if dps else 'BALGAIN'
         control += [
             f'B_SENSE{i} sensed{i} 0 V={_f(row["sense_gain"])}*I(L{i})+{_f(row["sense_offset_A"])}',
-            f'B_BALERR{i} balerr{i} 0 V=BALGAIN*(V(iphmean)-V(sensed{i}))',
+            f'B_BALERR{i} balerr{i} 0 V={balance}*(V(iphmean)-V(sensed{i}))',
             f'R_BAL{i} balerr{i} bal{i} 1', f'C_BAL{i} bal{i} 0 {{1/(2*pi*BALFREQ)}}',
             f'B_TON{i} ton{i} 0 V=max(2n,V(baseton)*{_f(row["ton_scale"])}+limit(V(bal{i})/max(V(vbus),1m),-BALMAX,BALMAX)/max(V(rate),FREF/20))',
             f'B_EDGE{i} edge{i} 0 V=if(floor(V(ticks)+{offset:.12g})>floor(delay(V(ticks),{{EDGE}})+{offset:.12g}),1,0)',
@@ -138,7 +151,7 @@ def enhance_project(files, p, op, settings, *, force=False):
             f'B_RESET{i} reset{i} 0 V=if((V(run)<.5)|(delay(V(ocp{i}),{{LIMITDELAY}})>.5),1,limit((V(age{i})-1e6*V(ton{i}))*1000+.5,0,1))',
             f'B_EDGEOFF{i} edgeoff{i} 0 V=1-V(edge{i})',
             f'A_USED{i} set{i} edgeoff{i} 0 0 0 0 used{i} 0 SRFLOP Vhigh=1 Vlow=0 Td=1n Trise=1n Tfall=1n',
-            f'B_SET{i} set{i} 0 V=if((V(edge{i})>.5)&(V(used{i})<.5)&(V(run)>.5)&(V(pready)>.5)&(V(reset{i})<.5)&(V(off{i})>=1e6*TOFFMIN),1,0)',
+            f'B_SET{i} set{i} 0 V=if({permission}(V(edge{i})>.5)&(V(used{i})<.5)&(V(run)>.5)&(V(pready)>.5)&(V(reset{i})<.5)&(V(off{i})>=1e6*TOFFMIN),1,0)',
             f'A_Q{i} set{i} reset{i} 0 0 0 0 q{i} 0 SRFLOP Vhigh=1 Vlow=0 Td=0 Trise=1p Tfall=1p',
             f'B_GATECMD{i} gatecmd{i} 0 V=min(V(q{i}),delay(V(q{i}),{{DEAD}}))*V(run)',
             f'A_GATE{i} gatecmd{i} 0 0 0 0 0 gate{i} 0 BUF Vhigh=1 Vlow=0 Td=0 Trise=1n Tfall=1n',
@@ -181,6 +194,8 @@ def enhance_project(files, p, op, settings, *, force=False):
             'V(vbus)','V(run)','V(fault)','V(uvready)','V(ovp)','V(itotal)','V(iphmean)','V(anyocp)','V(overage)']
     for i in range(1,n+1):
         traces += [f'I(L{i})']+[f'V({k}{i})' for k in ('gate','lo','sw','ocp','sensed','ton','bal')]
+    if dps:
+        traces += ['V(shed)','V(nactive)','V(ifilter)']
     files['control.inc']=('\n'.join(control)+'\n').encode('ascii')
     files['power_stage.inc']=('\n'.join(power)+'\n').encode('ascii')
     files['analysis.inc']=(f'.options threads={int(settings["simulation_threads"])} method=trap reltol=0.001 plotwinsize=0\n'
@@ -194,6 +209,12 @@ def enhance_project(files, p, op, settings, *, force=False):
             '各相配置独立L/DCR/MOS/导通时间偏差。死区采用延迟开通立即关断；轻载二极管仿真在电流归零后锁定低侧，并在输出高于参考时暂停追加脉冲。活动相数固定。',
             '输入串联R/L为显式源阻抗；电源树运行由外部源承担。Coss为已填常数、体二极管为定压降近似；未建模Qg/Miller和动态结电容。',
             '预偏置以输出电容初始电压配置，参考赶上输出后才开始开关。恒流负载在目标电压1%以下线性退让，避免零伏恒流奇点。'])
+    if dps:
+        meta['model_version']+='-DPS1'
+        meta['approximation_notes']=[t.replace('活动相数固定。','') for t in meta['approximation_notes']]
+        meta['approximation_notes'].append(
+            f"动态减相按滤波总电流低于 {cfg['shed_below_A']:g} A 留第 1 相，高于 {cfg['restore_above_A']:g} A 或反馈低于 97% 恢复全相。"
+            "V(nactive) 表示获准触发的相数。固定全相的平均计算不覆盖减相与切换。")
     meta['resolved_controller']=dict(FSW=op['f_sw'],VG=p.get('Vgs',5.),TSS=settings['soft_start_ms']*1e-3,
                                     RSENSE=None,CS_LIM=cfg.get('phase_limit_A',0.))
     files['manifest.json']=json.dumps(meta,ensure_ascii=False,indent=2,allow_nan=False).encode('utf-8')

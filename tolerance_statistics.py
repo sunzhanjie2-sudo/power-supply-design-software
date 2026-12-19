@@ -139,7 +139,13 @@ def summarize_samples(values, attempted):
         if constant:
             histogram = dict(edges=[mean, mean], counts=[count])
         else:
-            counts, edges = np.histogram(valid, bins=min(25, math.ceil(math.sqrt(count))))
+            bins = min(25, math.ceil(math.sqrt(count)))
+            lo, hi = float(valid.min()), float(valid.max())
+            # A nearly invariant measurement may span only a few adjacent
+            # doubles. Remove duplicate boundaries, never round the samples.
+            if (hi-lo)/bins <= max(math.ulp(lo), math.ulp(hi)):
+                bins = np.unique(np.linspace(lo, hi, bins+1))
+            counts, edges = np.histogram(valid, bins=bins)
             histogram = dict(edges=edges.tolist(), counts=counts.tolist())
     moment_low = mean - SIGMA_MULTIPLIER * std if std is not None else None
     moment_high = mean + SIGMA_MULTIPLIER * std if std is not None else None

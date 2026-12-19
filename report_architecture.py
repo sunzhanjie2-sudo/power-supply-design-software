@@ -580,8 +580,13 @@ def acceptance_sections(snapshot, rows):
 
 
 def acceptance_group_line(snapshot):
-    return '。'.join(f"{group['title']} {group['summary']['label']}"
-                    for group in snapshot.get('groups') or [])
+    summary=snapshot['summary']
+    caution = summary.get('blockers') or []
+    if caution:
+        return caution[0]+'稳态结果仅供试算。'
+    first='容差超限 · '+summary['boundary_issue']+'。' if summary.get('boundary_issue') else ''
+    return first+'。'.join(f"{group['title']} {group['summary']['label']}"
+                          for group in snapshot.get('groups') or [])
 
 
 def acceptance_findings(snapshot, labels):

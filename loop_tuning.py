@@ -18,14 +18,68 @@ and Design of the Feedback Loop", Proc. Powercon 10, 1983.
 """
 
 import numpy as np
+from numerical_cache import NumericalCache
+
+
+_sweep_cache = NumericalCache(12)
+
+
+def _schur_sweep(model, points):
+    """Reduce the real state matrix once per sweep, never per frequency."""
+    import power_kernel
+    if (not power_kernel.ENABLED or model.dt or points.ndim != 1 or len(points) < 128
+            or not 1 <= model.nstates <= 128 or not 1 <= model.ninputs <= 7
+            or not 1 <= model.noutputs <= 6 or np.any(points.real)
+            or not np.all(np.isfinite(points.imag)) or np.any(points.imag == 0)):
+        return None
+    from scipy.linalg import matrix_balance, schur
+    from calculation_scheduler import check_calculation_cancelled
+    check_calculation_cancelled()
+    a,b,c,d = model.A, model.B, model.C, model.D
+    if any(x.dtype != np.float64 or not np.isfinite(x).all() for x in (a,b,c,d)):
+        return None
+    if len(a) == 1:
+        t, right, left = a, b, c
+    else:
+        scaled, (scale, _) = matrix_balance(a, permute=False, separate=True)
+        try:
+            t, q = schur(scaled, output='real')
+        except np.linalg.LinAlgError:
+            return None  # A failed reduction still permits a direct solve.
+        # x = diag(scale) Q y. Keep D and both port bases unchanged.
+        right = q.T @ (b/scale[:, None])
+        left = (c*scale[None, :]) @ q
+    result = power_kernel.schur_response(t, right, left, d, points.imag)
+    if result is None or not np.isfinite(result).all():
+        return None
+    # Guard against poorly scaled realizations and narrow resonances.
+    # Cross-check block boundaries and the nearest point to each pole pair
+    # in the original basis. Any disagreement uses the full direct scan.
+    check_calculation_cancelled()
+    probes = set(range(0, len(points), 256))
+    probes.add(len(points)-1)
+    w = np.abs(points.imag)
+    for i in np.flatnonzero(np.diag(t, -1)):
+        resonance = np.sqrt(abs(t[i+1,i])) * np.sqrt(abs(t[i,i+1]))
+        probes.add(int(np.argmin(np.abs(w-resonance))))
+    ix = sorted(probes)
+    try:
+        states = np.linalg.solve(points[ix, None, None]*np.eye(len(a))-a,
+                                 np.broadcast_to(b, (len(ix), *b.shape)))
+    except np.linalg.LinAlgError:
+        return None
+    direct = np.moveaxis(c @ states + d, 0, -1)
+    if not np.allclose(result[:, :, ix], direct, rtol=2e-10, atol=2e-12):
+        return None
+    return result
 
 
 def _frequency_values(model, points):
     """Evaluate the existing model at every supplied complex point.
 
-    NumPy's batched solve avoids thousands of Python calls for state-space
-    plants. Bounded chunks keep the temporary matrices small even with many
-    capacitor states. No transfer-function conversion or pole cancellation.
+    For long jw scans, reuse the real Schur form of state-space plants.
+    The direct batched solve handles other grids and verifies probe points.
+    No transfer-function conversion or pole cancellation.
     Always return (outputs, inputs, frequencies), like squeeze=False.
     """
     import control as ct
@@ -33,12 +87,36 @@ def _frequency_values(model, points):
 
     points = np.atleast_1d(np.asarray(points, dtype=complex))
     if not isinstance(model, ct.StateSpace):
+        if (type(model) is ct.TransferFunction and model.issiso() and not model.dt
+                and points.ndim == 1 and len(points) >= 512 and not np.any(points.real)):
+            from power_kernel import transfer_response
+            values = transfer_response(model.num[0][0], model.den[0][0], points.imag)
+            if values is not None:
+                return values[None, None, :]
         return np.asarray(model(points, squeeze=False))
     count = model.nstates
     if not count:
         return np.broadcast_to(model.D[:, :, None],
                                (*model.D.shape, len(points))).astype(complex).copy()
-    result = np.empty((model.noutputs, model.ninputs, len(points)), dtype=complex)
+    shape = (model.noutputs, model.ninputs, len(points))
+    matrices = (model.A, model.B, model.C, model.D)
+    # Cache the response only. Phase, all crossings, and acceptance logic
+    # still run on each call, even when the PI target alone was changed.
+    key = None
+    if (type(model) is ct.StateSpace and points.ndim == 1 and
+            points.nbytes + sum(a.nbytes for a in matrices) +
+            16*model.noutputs*model.ninputs*len(points) <= 512*1024):
+        key = (tuple((a.shape, a.dtype.str, a.tobytes()) for a in matrices),
+               model.dt, points.tobytes())
+        cached = _sweep_cache.get(key)
+        if cached is not None:
+            return cached.copy()
+    result = _schur_sweep(model, points) if type(model) is ct.StateSpace else None
+    if result is not None:
+        if key is not None:
+            _sweep_cache.put(key, result.copy())
+        return result
+    result = np.empty(shape, dtype=complex)
     identity = np.eye(count)
     # Allow for the shifted matrix, solver workspace and right-hand side.
     bytes_per_point = 16 * (3*count*count + 2*count*model.ninputs)
@@ -52,9 +130,12 @@ def _frequency_values(model, points):
             response = model.C @ states + model.D
             result[:, :, start:start+chunk] = np.moveaxis(response, 0, -1)
         except np.linalg.LinAlgError:
+            key = None
             # At an exact pole retain python-control's inf/nan diagnostics;
             # one singular frequency must not discard the other frequencies.
             result[:, :, start:start+chunk] = model(values, squeeze=False)
+    if key is not None and np.isfinite(result).all():
+        _sweep_cache.put(key, result.copy())
     return result
 
 

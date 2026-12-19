@@ -96,6 +96,10 @@ class MasterCouplingChecks(unittest.TestCase):
     def test_disabling_matrix_restores_the_original_nominal_distribution(self):
         p=copy.deepcopy(self.p)
         p['coupling_config']['enabled']=False
+        # The original 30:12.5:5 reference assumes lossless rectification.
+        p.update(Vf_diode=0.,d_out_enable=False)
+        for rail in p['outputs']:
+            rail.update(Vf_diode=0.,d_out_enable=False)
         old=compute_design(p)
         self.assertNotIn('coupled_model',old['op'])
         ratio=old['outputs'][1]['op']['I_d_pk']/old['outputs'][0]['op']['I_d_pk']
@@ -106,13 +110,27 @@ class MasterCouplingChecks(unittest.TestCase):
         for child, winding in zip(old['outputs'], old['mag']['transformer']['windings']):
             self.assertAlmostEqual(child['op']['V_out'], 30 * winding['Ns'] / 12)
 
+    def test_nominal_triangle_supplies_each_port_after_diode_drops(self):
+        nominal=compute_design(configuration(3,False))
+        self.assertNotIn('coupled_model',nominal['op'])
+        main=nominal['outputs'][0]['op']
+        for branch,turns,power in zip(nominal['outputs'],(12,5,2),(30.,.5,1.),strict=True):
+            # One common delivery interval. Equal normalized pulse areas
+            # require peak ratios equal to the actual load-current ratios.
+            voltage=(30.+.8+.9)*turns/12-.9-.8
+            self.assertAlmostEqual(branch['op']['V_out'],voltage,places=10)
+            self.assertAlmostEqual(branch['op']['I_d_pk']/main['I_d_pk'],
+                                   (power/voltage)/(30./30.),places=10)
+
     def test_local_ccm_dcm_and_actual_unregulated_output_are_exposed(self):
         op=self.result['op']
         self.assertEqual(op['mode'],'CCM')
         self.assertEqual([q['branch_mode'] for q in op['output_ops']],['CCM','DCM','DCM'])
         self.assertAlmostEqual(op['output_ops'][0]['V_out'],30,places=6)
-        self.assertGreater(abs(op['output_ops'][1]['V_out']-12.5),.05)
-        self.assertEqual(op['output_ops'][1]['V_out_target'],12.5)
+        predicted=(30.+.8+.9)*5/12-.9-.8
+        self.assertGreater(abs(op['output_ops'][1]['V_out']-predicted),.05)
+        self.assertAlmostEqual(op['output_ops'][1]['V_out_target'],predicted,places=12)
+        self.assertAlmostEqual(op['output_ops'][1]['R'],predicted**2/.5,places=10)
 
     def test_json_report_and_master_calculation_do_not_mutate_input(self):
         from design_api import run_design
@@ -192,8 +210,8 @@ class OwnedTkCouplingChecks(unittest.TestCase):
         snapshot=self.calculate()
         self.assertEqual(snapshot['op']['coupled_model']['K'][1][2],.994)
         winding = snapshot['res']['mag']['transformer']['windings'][1]
-        expected = snapshot['p']['rho'] * snapshot['res']['mag']['transformer']['MLT'] * winding['Ns'] / (
-            winding['n_strand_s'] * np.pi * winding['d_wire_s'] ** 2 / 4)
+        expected = snapshot['p']['rho'] * winding['copper_length_m'] / (
+            winding['parallel_wires_s'] * winding['n_strand_s'] * np.pi * winding['d_wire_s'] ** 2 / 4)
         self.assertAlmostEqual(snapshot['op']['coupled_model']['R'][2], expected)
         self.assertNotAlmostEqual(expected, .035)
         saved=json.loads(json.dumps(self.app._config_dict()))
@@ -205,7 +223,8 @@ class OwnedTkCouplingChecks(unittest.TestCase):
         values=[self.app.output_tree.item(row,'values') for row in self.app.output_tree.get_children()]
         self.assertEqual([row[3] for row in values],
                          [q['branch_mode'] for q in after['op']['output_ops']])
-        self.assertEqual(values[1][2],f"{after['op']['output_ops'][1]['V_out']:.5g} / {after['op']['output_ops'][1]['P_out']:.5g}")
+        aux=after['op']['output_ops'][1]
+        self.assertEqual(values[1][2],f"{aux['V_out']:.5g} / {aux['V_out_cap']:.5g} / {aux['P_out']:.5g}")
 
     def test_bode_and_compensation_tabs_keep_the_new_model_accessible(self):
         self.calculate()

@@ -342,9 +342,14 @@ class Compensator3P3Z:
         self.wp2 = 2 * np.pi * fp2
 
     def get_transfer_function(self):
-        Gc = (self.KP * (1 + self.s / self.wz1) * (1 + self.s / self.wz2)
-              / self.s / (1 + self.s / self.wp1) / (1 + self.s / self.wp2))
-        return Gc
+        if 0 in (self.wz1, self.wz2, self.wp1, self.wp2):
+            raise ValueError('三型补偿的零点和极点频率不能为零')
+        # Expand the same two first-order sections in the same order,
+        # creating only the final transfer-function object.
+        num = np.convolve([self.KP, self.KP*self.wz1], [1., self.wz2])
+        z = self.wz1*self.wz2
+        den = np.convolve([z, z*self.wp1, 0.], [1., self.wp2])
+        return ct.tf(num*self.wp1*self.wp2, den)
 
 
 class Compensator2P2Z:
@@ -357,8 +362,10 @@ class Compensator2P2Z:
         self.wp = 2 * np.pi * fp
 
     def get_transfer_function(self):
-        Gc = self.KP * (1 + self.s / self.wz) / self.s / (1 + self.s / self.wp)
-        return Gc
+        if 0 in (self.wz, self.wp):
+            raise ValueError('二型补偿的零点和极点频率不能为零')
+        return ct.tf([self.KP*self.wp, self.KP*self.wz*self.wp],
+                     [self.wz, self.wz*self.wp, 0.])
 
 
 def _pwm_fm(f_switch, Rs, A_sense, ma, M1, M2):

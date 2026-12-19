@@ -25,6 +25,16 @@ def fresh_project(config=None):
                                   target='PSU-01', mode='direct', vf=.3, enabled=True)],
                 activeUnit='PSU-01', layout={'nodes': {}})
 
+def single_design(config,title):
+    """A detached unit. Its virtual source represents demand, not qualified hardware."""
+    import math
+    project=normalize_project(fresh_project(config))
+    project['title']=title
+    project['sources'][0].update(name='示范输入源 · 按需求估算',
+        capacity=max(1,math.ceil(net.rated_switching_input(project['units'][0]))))
+    return project
+
+
 def prepare_unit(project,identity):
     """Synchronize opt-in linear designs from the independently resolved graph."""
     from ldo import is_ldo

@@ -1,0 +1,9 @@
+{
+  "fc_Hz": 3200,
+  "pm_deg": 82,
+  "band_pct": 25,
+  "transient_V": 0.15,
+  "r_pct": 1,
+  "c_pct": 10,
+  "gain_pct": 0
+}

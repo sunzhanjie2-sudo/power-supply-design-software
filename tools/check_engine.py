@@ -11,13 +11,15 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 HEADLESS = ('design_engine_check.py', 'engine_cli_check.py', 'input_voltage_range_check.py', 'api_check.py',
             'forward_check.py', 'efficiency_preset_check.py', 'gate_charge_check.py',
-            'multi_output_loop_check.py',
+            'multi_output_loop_check.py', 'topology_baseline_check.py', 'qr_type2_compensation_check.py',
+            'component_selection_check.py',
             'cross_regulation_check.py', 'winding_electrical_check.py',
             'thermal_stress_check.py')
 GUI = ('engineering_check.py', 'custom_core_check.py', 'parameter_reorg_check.py',
        'input_range_ui_check.py', 'excel_ui_check.py', 'topology_calculation_check.py',
        'diode_curves_check.py', 'mos_curves_check.py', 'mos_gate_charge_curve_check.py',
-       'winding_coupling_check.py', 'multi_output_check.py', 'coupled_integration_check.py')
+       'winding_coupling_check.py', 'multi_output_check.py', 'coupled_integration_check.py',
+       'parameter_ui_check.py', 'pi_worker_check.py')
 REPORTS = ('engine_report_service_check.py', 'excel_report_check.py', 'input_range_report_check.py',
            'mos_simple_report_check.py')
 

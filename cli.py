@@ -5,6 +5,9 @@
     python cli.py corners   --spec spec.json --out corners.json
     python cli.py transient --spec spec.json --di 2.0 [--fc 10e3] [--out t.json]
     python cli.py autotune  --spec spec.json --fc 10e3 --pm 60 [--out comp.json]
+    python cli.py variants  --spec spec.json [--variants changes.json] [--out results.json]
+    python cli.py compensate --spec spec.json [--targets targets.json] [--candidate new.json] [--out result.json]
+    python cli.py select --spec spec.json [--plan choices.json] [--candidate new.json] [--out result.json]
     python cli.py review    --spec spec.json --output-dir output/review [--report xlsx|docx]
 
 Spec format: JSON object with DEFAULT_PARAMS keys (SI values) or config-file
@@ -21,6 +24,8 @@ import os
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from runtime_resources import configure_numeric_threads
+configure_numeric_threads()
 import design_api  # noqa: E402
 
 
@@ -157,6 +162,23 @@ def main():
     v.add_argument('--spec', required=True)
     v.add_argument('--out', default=None)
 
+    batch = sub.add_parser('variants', help='查询当前可改参数，或在输入两端独立试算多组方案')
+    batch.add_argument('--spec', required=True)
+    batch.add_argument('--variants', help='候选方案 JSON 数组，省略时只列出可改参数和单位')
+    batch.add_argument('--out', help='写入新的 JSON 文件，省略时输出到标准输出')
+
+    select = sub.add_parser('select', help='按电源规格筛选电容与栅极电阻组合')
+    select.add_argument('--spec', required=True)
+    select.add_argument('--plan', help='组合计划 JSON，省略时列出位号和料号')
+    select.add_argument('--candidate', help='仅选出新方案时另存候选工程')
+    select.add_argument('--out', help='写入新文件，省略时输出 JSON 到标准输出')
+
+    comp = sub.add_parser('compensate', help='从标准阻容选配二型、三型补偿，复核输入两端和容差角点')
+    comp.add_argument('--spec', required=True)
+    comp.add_argument('--targets', help='目标与容差 JSON 对象，省略时采用工程目标与默认容差')
+    comp.add_argument('--candidate', help='仅在选配通过后另存新工程，不覆盖已有文件')
+    comp.add_argument('--out', help='写入新的结果 JSON 文件，省略时输出到标准输出')
+
     p = sub.add_parser('parameters', help='输出统一参数目录或 JSON Schema')
     p.add_argument('--schema', action='store_true')
     p.add_argument('--out', default=None)
@@ -189,8 +211,54 @@ def main():
     sp.add_argument('--out', required=True, help='可移植 ZIP 工程')
 
     args = ap.parse_args()
+    if args.cmd in ('variants', 'compensate', 'select'):
+        from calculation_scheduler import CalculationCancelled
+        try:
+            spec = _read_spec(args.spec)
+            candidate = None
+            if args.cmd == 'variants':
+                changes = _read_spec(args.variants) if args.variants else []
+                result = design_api.evaluate_variants(spec, changes)
+            else:
+                paths = [Path(f).resolve() for f in (args.out, args.candidate) if f]
+                if len(set(paths)) != len(paths) or any(path.exists() for path in paths):
+                    raise FileExistsError('结果和候选工程需要使用不同的新文件名')
+                if args.cmd == 'select':
+                    plan = _read_spec(args.plan) if args.plan else None
+                    if args.plan and not isinstance(plan, dict):
+                        raise ValueError('选型计划需要 JSON 对象')
+                    result = design_api.select_components(spec, plan)
+                    if args.candidate and result['status']=='selected':
+                        candidate = json.dumps(design_api.selected_project(spec, result),
+                                               ensure_ascii=False, allow_nan=False, indent=2)
+                else:
+                    targets = _read_spec(args.targets) if args.targets else {}
+                    result = design_api.design_compensation(spec, targets)
+                    if args.candidate and result['ok']:
+                        candidate = json.dumps(design_api.compensation_project(spec, result),
+                                               ensure_ascii=False, allow_nan=False, indent=2)
+            data = json.dumps(result, ensure_ascii=False, allow_nan=False)
+            if candidate is not None:
+                path = Path(args.candidate)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open('x', encoding='utf-8') as stream:
+                    stream.write(candidate + '\n')
+            if args.out:
+                target = Path(args.out)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open('x', encoding='utf-8') as stream:
+                    stream.write(data + '\n')
+            else:
+                print(data)
+            sys.exit(0 if result['ok'] else 2)
+        except (CalculationCancelled, KeyboardInterrupt):
+            print(json.dumps(dict(ok=False, error='cancelled')))
+            sys.exit(130)
+        except (OSError, ValueError) as exc:
+            print(json.dumps(dict(ok=False, error='io_error' if isinstance(exc, OSError) else 'invalid_json',
+                                  message=str(exc)), ensure_ascii=False))
+            sys.exit(2)
     if args.cmd in ('geometry','verify-geometry'):
-        from pathlib import Path
         from zipfile import BadZipFile
         from transformer_geometry import export_geometry_package,read_geometry_package,strict_json
         try:

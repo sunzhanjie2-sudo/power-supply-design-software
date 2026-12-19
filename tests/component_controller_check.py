@@ -21,6 +21,9 @@ def identity(model='TPS40200', conditions=''):
 
 
 def params(topology='BUCK'):
+    if topology == 'LLC':
+        # The generic fixture uses peak-current PWM and has no resonant tank.
+        return load_spec(json.loads((ROOT/'examples/300W_LLC_HALF_HHC.json').read_bytes()))
     return dict(copy.deepcopy(DEFAULT_PARAMS),topology=topology,V_in=30,V_out=50 if topology=='BOOST' else 12,
         P_out=15,L=50e-6,N=1.,f_sw=100e3,Kc=1.5,K=.99,dC=.1,outputs=[],feedback_mode='SSR',
         component_management={'items':{'U_CTRL':identity()}})

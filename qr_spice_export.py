@@ -5,7 +5,7 @@ import json
 import math
 import re
 
-MODEL_VERSION='GenericQR-L6565-1.3'
+MODEL_VERSION='GenericQR-L6565-1.4'
 CONTROL_KEYS=('A_CS','CS0','VFF','VSET','TSS','TYPE','KP','FZ1','FP1','FZ2','FP2','RDRV','VG',
     'UVON','UVOFF','TLEB','TONMIN','TPROP','CS_TAU','ZARM','ZTRIG','ZDELAY','TOFFMIN','TOFFLIGHT','TSTART','OCP','TONMAX')
 BIAS_CONTROL_KEYS=('AUXVCC','VCC_I_START','VCC_I_RUN','VCC_ZENER','VCC_RZ','VCC_GD_DROP')
@@ -81,6 +81,9 @@ def project_files(parameters,*,bundle=None):
     p=copy.deepcopy(parameters)
     observation_voltage=p.pop('_qr_vcc_observation_V',None)
     settings=normalize_settings(p.get('spice_config'))
+    from qr_spice_settings import cs_ceiling, feedforward
+    from voltage_nodes import input_drop
+    from controller_pins import attach_bus, l6565_library
     if p.get('feedback_mode','SSR')!='SSR' or p.get('control_mode')!='Peak Current Mode':
         raise ValueError('QR 仿真支持峰值电流模式、SSR；PSR 不可套用 SSR 模型')
     if bundle is None:bundle=calculate_parameters(p,analysis='endpoints',include_loop=False,include_cross_regulation=False).runtime_bundle()
@@ -89,6 +92,12 @@ def project_files(parameters,*,bundle=None):
     if any(c.get('p',{}).get('topology')!='QR-FLYBACK' for c in bundle['cases']):
         raise ValueError('QR 导出必须使用同一 QR 拓扑的计算快照')
     first=bundle['cases'][0];q=first['p'];op=first['result']['op']
+    limits=[]
+    for case in bundle['cases']:
+        bus=case['voltage']-input_drop(case['p'])
+        limits.append(dict(bus_v=bus, vff_v=feedforward(settings,bus), cs_v=cs_ceiling(settings,bus)))
+    if any(r['cs_v']<=0 for r in limits):
+        raise ValueError('母线分压使 VFF 达到 3 V，逐周期限流上限已降为零。请增大上臂或减小下臂。')
     if (len(p.get('outputs') or [])!=len(q.get('outputs') or []) or
             int(p.get('feedback_output',1))!=int(q.get('feedback_output',1))):
         raise ValueError('QR导出快照的输出路数或反馈选择与当前输入不同，请重新计算')
@@ -142,6 +151,8 @@ def project_files(parameters,*,bundle=None):
         Z_SENSE_RATIO=zcd_ratio,Z_SENSE_WINDING=zcd_winding,
         Z_C=settings['qr_zcd_c_pf']*1e-12,Q_COSS=cds,CS_LIM=settings['qr_cs_clamp_v']*(1-settings['qr_vff_v']/3),
         SLOPE=0.,COFF=0.,FSW_LIMIT=float(q['f_sw']))
+    if settings['qr_pin_mode']==2:
+        v.update(CS_LIM=limits[0]['cs_v'],VFF=limits[0]['vff_v'])
     keys=CONTROL_KEYS
     if auxiliary:
         keys+=BIAS_CONTROL_KEYS
@@ -235,7 +246,7 @@ def project_files(parameters,*,bundle=None):
         files['analysis.inc']+=(
             f'.save I(R_PAR_Q1)\n.meas TRAN qr_rc_loss AVG (I(R_PAR_Q1)*I(R_PAR_Q1)*{snubber_r:.12g}) '
             'FROM {TLOAD-200/FSW} TO {TLOAD-10/FSW}\n').encode('ascii')
-    library=resource_path('resources/spice/GenericQR_L6565.lib').read_bytes()
+    library=l6565_library(resource_path('resources/spice/GenericQR_L6565.lib').read_bytes(),settings)
     files['GenericQR_L6565.lib']=library
     # LTspice reports voltage-controlled-switch I(S) from the second power
     # terminal to the first. A passive one-switch circuit verifies the sign;
@@ -252,7 +263,8 @@ def project_files(parameters,*,bundle=None):
             extra_body_cj_f=0. if legacy_parasitics or 'Q1' in vendor_models else settings['diode_cj_pf']*1e-12,
             design_frequency_hz=ref_frequency,source='https://www.st.com/resource/en/datasheet/l6565.pdf',
             event_driven=True,output_count=count,feedback_output=selected,
-            auxiliary='unloaded-voltage-replica',gate_supply='ideal-configured-Vgs',
+            auxiliary='out2-vcc' if auxiliary else 'unloaded-voltage-replica',
+            gate_supply='vcc-limited' if auxiliary else 'ideal-configured-Vgs',
             zcd_sense=dict(requested_winding=requested,selected_winding=zcd_winding,
                 positive_node=zcd_positive,negative_node=zcd_negative,ratio=zcd_ratio,
                 source='output-winding-terminal-voltage' if zcd_winding else 'legacy-primary-terminal-voltage',
@@ -260,8 +272,10 @@ def project_files(parameters,*,bundle=None):
             note='FSW 只用于测量窗口与步长；不驱动时钟。VG 采用设计驱动电压，不模拟真实 VCC−压降。'))
     meta['approximation_notes']=[
         '控制器采用按 L6565 逻辑建立的通用 QR 行为模型。',
+        'ZCD 低于 0.20 V 时禁止驱动及定时补发，释放后重新等待触发。下钳位按 10 mA 上限近似，辅助供电时关断静态电流取 1.4 mA。ZCD 释放不能清除异常 CS 锁存。',
         'ZCD 上升预备、下降触发，经 RC 与附加延时置位；按 COMP 调节关断消隐，轻载可跳谷。400µs 定时器仅在无触发时补发启动脉冲，不是固定频率时钟。',
-        'CS 逐周期限流随 VFF 线性折减；输入使用高阻电压副本实现给定时间常数的等效滤波，不用内部1Ω数学电阻加载采样电阻。异常 CS 超阈值锁存至 VCC 欠压；外部理想 VCC 不会自行跌落。',
+        'CS 逐周期限流随设定的 VFF 线性折减。高阻输入滤波保留给定时间常数。异常 CS 超阈值后锁存至 VCC 欠压。'
+        + ('OUT2 供电时，是否重启取决于 VCC 实际放电和再充电过程。' if auxiliary else '外部理想 VCC 不会自行跌落。'),
         'SSR 采用计算器等效补偿传递函数与外部参考缓升；不模拟芯片 OTA、光耦/TL431 及真实启动供电。COMP 是放大后 CS 命令，芯片等效 COMP=2.5+3×COMP/(A_CS×CS0)。',
         (f'Q1 使用已绑定原厂子电路的内部器件电容。有效漏极电容估计 {cds*1e12:g} pF 用于控制器自动 ZCD 延时。'
          if 'Q1' in vendor_models else
@@ -286,6 +300,13 @@ def project_files(parameters,*,bundle=None):
             '库文件来源、声明引脚、实际使用文件及 SHA-256 见 manifest.json。原厂器件典型模型与控制器行为模型共同构成该工况。',
             '原厂模型瞬态采用 Gear、reltol 0.003、电压绝对容差 30 µV、电流绝对容差 2 nA，保留峰值原始样点。',
         ]
+    if settings['qr_pin_mode']:
+        meta['model_version']='GenericQR-L6565-1.5'
+        meta['qr']['pin_limits']=limits
+        meta['approximation_notes'].append('引脚行为按 COMP 2.5～5.5 V、源灌电流 ±0.4 A、ZCD 释放电流 150 µA 近似。')
+        if settings['qr_pin_mode']==2:
+            meta['approximation_notes'].append('VFF 随防反后母线分压。参数卡 VFF 和 CS_LIM 标注首端，仿真看 ff 和 csmax。')
+        files['analysis.inc']+=b'\n.save V(xu_ctrl:ff) V(xu_ctrl:csmax) V(xu_ctrl:gate_current) V(xu_ctrl:chip_comp)\n'
     files['manifest.json']=_json(meta).encode('utf-8')
     files['design.json']=_json(p).encode('utf-8')
     files['README.md']=('# QR 反激 / L6565 逻辑参考\n\n打开 Flyback.asc 或 Flyback.cir 运行。参数在 design_params.inc。\n'
@@ -298,6 +319,7 @@ def project_files(parameters,*,bundle=None):
             clamp_current='i(xu_ctrl:bvccclamp)', uvlo_state='v(xu_ctrl:uv)',
             estimated_charge_s=charge_time(p,settings,rails[1],voltage=observation_voltage),
             charge_reference_input_V=float(observation_voltage or p.get('V_in_min',p['V_in'])))
+        meta['qr']['note']='FSW 只用于测量窗口与步长。驱动高电平受设计 VG 和 VCC 扣除驱动压降后的电压共同限制。'
         meta['approximation_notes']=[note for note in meta['approximation_notes']
             if not any(fragment in note for fragment in ('外部理想 VCC','真实启动供电','VCC 仅用于','它不代替'))]
         meta['approximation_notes'] += [
@@ -319,6 +341,8 @@ def project_files(parameters,*,bundle=None):
     plot=resource_path('resources/spice/QR_Flyback_1.plt')
     if count==1 and plot.is_file():files['Flyback.plt']=plot.read_bytes()
     if vendor_models:files['Flyback.asc']=replace_schematic(files['Flyback.asc'],vendor_models,files)
+    if settings['qr_pin_mode']==2:
+        attach_bus(files,'GQR_CTRL',12)
     files['manifest.json']=_json(meta).encode('utf-8')
     guide=resource_path('docs/QR_L6565_SPICE.md')
     if guide.is_file():files['QR_MODEL_GUIDE.md']=guide.read_bytes()

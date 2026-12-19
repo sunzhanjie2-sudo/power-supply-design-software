@@ -11,6 +11,7 @@ import copy
 import json
 from functools import lru_cache
 import numpy as np
+import power_kernel
 from scipy.optimize import root
 
 
@@ -123,6 +124,12 @@ class PeriodicForward:
     def _diodes(self,x):
         return self._diode_map@x[self.v]-self._diode_threshold
 
+    def _operator(self,main,aux,bits,h,vo):
+        a,b=self._matrices(main,aux,bits)
+        inv=np.linalg.solve(self.E-h*a,np.eye(self.size))
+        q=inv@(h*self.B)
+        return inv@self.E,q,q@vo,inv@(h*b),inv,a,b
+
     def cycle(self,initial,vo,duty,*,derivatives=False,trace=False):
         from calculation_scheduler import check_calculation_cancelled
         if not self.dead/self.T<duty<1-2*self.dead/self.T:raise ValueError('正激周期占空比/死区无有效区间')
@@ -137,39 +144,48 @@ class PeriodicForward:
         input_drive=self.B@vo
         for main,aux,duration,dduration,count in phases:
             h=duration/count;hd=dduration/count
-            for tick in range(count):
-                if tick%128==0:check_calculation_cancelled()
-                before=x;previous_jac=jac
-                seen=set()
-                for attempt in range(24):
-                    signature=bits.tobytes();key=(main,aux,signature,h)
-                    if key not in cache:
-                        a,b=self._matrices(main,aux,bits);m=self.E-h*a
-                        inv=np.linalg.solve(m,np.eye(size))
-                        q=inv@(h*self.B)
-                        cache[key]=(inv@self.E,q,q@vo,inv@(h*b),inv,a,b)
-                    flow,q,vo_drive,c,inv,a,b=cache[key]
-                    new=flow@before+vo_drive+c
-                    drop=self._diodes(new)
-                    updated=np.where(abs(drop)<1e-9,bits,drop>0)
-                    updated_signature=updated.tobytes()
-                    if updated_signature==signature:break
-                    if updated_signature in seen:
-                        # Numerical equality at the diode boundary is allowed,
-                        # a finite conflicting forward voltage is not.
-                        if max(abs(drop[updated!=bits]),default=0.)<1e-7:break
-                    seen.add(signature);bits=updated
-                else:raise ValueError('正激周期二极管状态迭代未收敛')
-                x=new
-                integral+=h*(before[self.o]+x[self.o])/2
-                if derivatives:
-                    jac=flow@previous_jac
-                    jac[:,size:size+n]+=q
-                    jac[:,-1]+=hd*(inv@(a@x+b+input_drive))
-                    charge_jac+=h*(previous_jac[self.o]+jac[self.o])/2
-                    charge_jac[:,-1]+=hd*(before[self.o]+x[self.o])/2
-                elapsed+=h
-                if trace:history.append(x.copy());times.append(elapsed);gates.append(main);auxgates.append(aux)
+            if power_kernel.ENABLED:
+                bits,samples=power_kernel.forward_phase(
+                    self,count,h,hd,bits,x,integral,jac,charge_jac,input_drive,trace,
+                    lambda state: self._operator(main,aux,state,h,vo),check_calculation_cancelled)
+                if trace:
+                    history.extend(samples)
+                    gates.extend([main]*count)
+                    auxgates.extend([aux]*count)
+                    for _ in range(count):
+                        elapsed+=h
+                        times.append(elapsed)
+            else:
+                for tick in range(count):
+                    if tick%128==0:check_calculation_cancelled()
+                    before=x;previous_jac=jac
+                    seen=set()
+                    for attempt in range(24):
+                        signature=bits.tobytes();key=(main,aux,signature,h)
+                        if key not in cache:
+                            cache[key]=self._operator(main,aux,bits,h,vo)
+                        flow,q,vo_drive,c,inv,a,b=cache[key]
+                        new=flow@before+vo_drive+c
+                        drop=self._diodes(new)
+                        updated=np.where(abs(drop)<1e-9,bits,drop>0)
+                        updated_signature=updated.tobytes()
+                        if updated_signature==signature:break
+                        if updated_signature in seen:
+                            # Numerical equality at the diode boundary is allowed,
+                            # a finite conflicting forward voltage is not.
+                            if max(abs(drop[updated!=bits]),default=0.)<1e-7:break
+                        seen.add(signature);bits=updated
+                    else:raise ValueError('正激周期二极管状态迭代未收敛')
+                    x=new
+                    integral+=h*(before[self.o]+x[self.o])/2
+                    if derivatives:
+                        jac=flow@previous_jac
+                        jac[:,size:size+n]+=q
+                        jac[:,-1]+=hd*(inv@(a@x+b+input_drive))
+                        charge_jac+=h*(previous_jac[self.o]+jac[self.o])/2
+                        charge_jac[:,-1]+=hd*(before[self.o]+x[self.o])/2
+                    elapsed+=h
+                    if trace:history.append(x.copy());times.append(elapsed);gates.append(main);auxgates.append(aux)
             if main:
                 sense=float(self.p['Rs'])*float(self.p.get('A_sense',1.))
                 slope=sense*float(self.p.get('ma_slope',0.))
@@ -285,11 +301,11 @@ def solve_point(p,rails,geometry,model,*,points=2048,seed=None):
     return circuit,copy.deepcopy(point)
 
 
-def solve_forward(p,nominal):
-    from isolated_outputs import output_specs,RAIL_KEYS
+def solve_forward(p,nominal,*,_resolved_rails=None):
+    from isolated_outputs import circuit_rails
     from winding_coupling import resolve_winding_geometry,resolve_winding_model
     from voltage_nodes import CONVENTION
-    rails=output_specs(p) or [dict({k:p.get(k) for k in RAIL_KEYS},id=1,name='OUT1')]
+    rails=circuit_rails(p, _resolved_rails)
     geometry=resolve_winding_geometry(p,nominal,rails)
     model=resolve_winding_model(p,rails,geometry=geometry)
     if model['ideal']:
@@ -298,7 +314,9 @@ def solve_forward(p,nominal):
         return op
     circuit,z=solve_point(p,rails,geometry,model)
     model=dict(model,L=circuit.L,R=circuit.R)
-    op=copy.deepcopy(nominal);t=z['t'];x=z['states'];D=z['duty'];T=circuit.T;n=len(rails)
+    from design_engine.snapshot_copy import snapshot_copy
+    op=snapshot_copy(nominal)
+    t=z['t'];x=z['states'];D=z['duty'];T=circuit.T;n=len(rails)
     avg=lambda y:float(np.trapezoid(y,t)/T)
     rms=lambda y:float(np.sqrt(max(np.trapezoid(y*y,t)/T,0.)))
     main=t<D*T

@@ -45,6 +45,12 @@ class QRLoopCheck(unittest.TestCase):
         modified=dict(self.p,A_sense=self.p['A_sense']*2)
         doubled,_=plant(modified,self.op)
         self.assertAlmostEqual(abs(doubled(2j*math.pi*100)),abs(expected(2j*math.pi*100))/2)
+        self.assertEqual(x['capacitors'], [(row['C'],row['ESR']) for row in self.p['output_capacitors']])
+        # The same design without an explicit list uses the original
+        # two-capacitor input format. Check that path independently.
+        legacy = dict(self.p)
+        legacy.pop('output_capacitors')
+        _,x=plant(legacy,self.op)
         self.assertEqual(len(x['capacitors']),2)
 
     def test_wrong_working_point_is_not_silently_fixed(self):

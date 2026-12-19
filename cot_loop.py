@@ -92,6 +92,8 @@ def _power_stage(p,op):
     import control as ct
     from output_capacitors import build_output_filters
     cfg=configuration(p); cot=op['cot']; rows=cot.get('phase_data')
+    if cfg['shed_below_A'] and op['I_out']<=cfg['restore_above_A']:
+        raise ValueError('工作点处于减相或切换区，请用开关仿真核对，固定全相环路不适用')
     if rows and cfg['phase_limit_A'] and any(r['sense_gain']*r['current_peak_A']+r['sense_offset_A']>=cfg['phase_limit_A'] for r in rows):
         raise ValueError('COT 工作点已触及逐相限流，小信号未限幅环路不适用')
     if rows and cfg['light_load']=='diode_emulation' and any(r['current_valley_A']<0 for r in rows):

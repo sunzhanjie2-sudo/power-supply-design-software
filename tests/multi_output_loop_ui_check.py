@@ -99,6 +99,9 @@ class LoopUIChecks(unittest.TestCase):
         self.assertTrue(app.loop_step_button.winfo_ismapped())
         self.assertGreaterEqual(app.loop_step_button.winfo_width(),
                                 app.loop_step_button.winfo_reqwidth())
+        for button in (app.loop_bode_button, app.loop_multi_button, app.comp_picker_button):
+            self.assertTrue(button.winfo_ismapped())
+            self.assertGreaterEqual(button.winfo_width(), button.winfo_reqwidth())
 
         app.loop_step_button.invoke()
         self.root.update()
@@ -108,6 +111,8 @@ class LoopUIChecks(unittest.TestCase):
         self.assertGreater(canvas.winfo_height(), app.tab_loop.winfo_height() * .55)
         self.assertIn('10% → 90%', app.ax_loop_step[0].get_title())
         self.assertIn('90% → 10%', app.ax_loop_step[1].get_title())
+        self.assertIn('升载压降', app._loop_step_tooltip.text)
+        self.assertIn('降载过冲', app._loop_step_tooltip.text)
 
         app.loop_bode_button.invoke()
         self.root.update()

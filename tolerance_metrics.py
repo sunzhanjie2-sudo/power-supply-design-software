@@ -5,6 +5,8 @@ from numbers import Real
 
 import numpy as np
 
+import power_kernel
+
 from isolated_outputs import output_specs
 from loop_acceptance import MIN_PHASE_MARGIN_DEG, phase_margin_for_acceptance, phase_margin_review_reason
 
@@ -68,7 +70,7 @@ def _component_measurements(snapshot, group, add):
 
     p = snapshot['p']
     checks = {row['id']: row for row in snapshot['checks']}
-    for criterion in _acceptance_metrics(p, {'case': checks}):
+    for criterion in _acceptance_metrics(p, {'case': checks}, component_checks=snapshot.get('component_checks')):
         if criterion['group'] != group:
             continue
         row = checks.get(criterion['id'], {})
@@ -88,6 +90,10 @@ def _component_measurements(snapshot, group, add):
 
 def _step_extrema(response, dc, port_voltages, case_currents, rated_currents, *, evidence=None, time=None, excitation_labels=None):
     """Apply each 10↔90% rated load step and shared simultaneous step when modeled."""
+    if evidence is None:
+        extrema = power_kernel.step_extrema(response, dc, port_voltages, case_currents, rated_currents)
+        if extrema is not None:
+            return [tuple(row) if np.all(np.isfinite(row)) else None for row in extrema]
     inputs = len(rated_currents)
     extrema = np.full((len(port_voltages), 3), (np.inf, -np.inf, 0.))
     excitations = np.eye(inputs)

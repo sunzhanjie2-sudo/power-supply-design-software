@@ -43,6 +43,12 @@ def check(folder):
                 else:raise AssertionError('QR frozen service unavailable')
                 token=b['token'];assert b['spice_qr_logic']['short_labels']['qr_cds_pf']=='Cds'
                 spec=request('/examples/90W_QR_L6565_300V.json')
+                root=Path(__file__).resolve().parents[1]
+                source=json.loads((root/'examples/90W_QR_L6565_300V.json').read_bytes())
+                assert spec['Coss']==source['Coss'] and spec['spice_config']['qr_cds_pf']==source['spice_config']['qr_cds_pf']
+                # Keep the original 470 pF export scenario independent of the menu MOSFET.
+                spec['Coss']=470e-12
+                spec['spice_config']['qr_cds_pf']=470.
                 assert spec['A_sense']==1. and spec['Coss']==470e-12
                 job=request('/jobs',{'spec':spec})['id'];wait('/jobs/'+job)
                 result=request('/jobs/'+job+'/result');assert result['ok'],result
@@ -51,8 +57,19 @@ def check(folder):
                     m=json.loads(z.read('manifest.json'));assert m['topology']=='QR-FLYBACK'
                     assert m['resolved_controller']['A_CS']==1. and m['resolved_controller']['TYPE']==2
                     assert m['qr']['event_driven'] and m['voltages']==[300]
+                    assert abs(m['qr']['cds_f']-470e-12)<1e-20
+                    assert z.read('GenericQR_L6565.lib')==(root/'resources/spice/GenericQR_L6565.lib').read_bytes()
                     assert b'SYMBOL GQR_CTRL' in z.read('Flyback.asc')
                     assert b'GQR_CTRL' in z.read('power_stage.inc') and 'Flyback.plt' in z.namelist()
+                spec['spice_config'].update(qr_pin_mode=2,qr_vff_top_k=1000.,qr_vff_bottom_k=2.2)
+                job=request('/jobs',{'spec':spec})['id'];wait('/jobs/'+job)
+                op=request('/jobs/'+job+'/export',{'format':'zip'})['id'];wait('/operations/'+op)
+                with zipfile.ZipFile(io.BytesIO(request('/files/'+op,raw=True))) as z:
+                    meta=json.loads(z.read('manifest.json'))
+                    assert meta['qr']['pin_limits'][0]['vff_v']>0
+                    assert b'zcd vin_bus GQR_CTRL' in z.read('power_stage.inc')
+                    assert b'PINATTR PinName BUS' in z.read('GQR_CTRL.asy')
+                    assert b'Bcsmax' in z.read('GenericQR_L6565.lib')
                 print('Frozen QR worker + native ASC/ZIP verified:',folder)
             finally:
                 if p.poll() is None:

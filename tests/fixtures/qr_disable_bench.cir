@@ -1,0 +1,25 @@
+L6565 behavioral disable with the exported ZCD clamp and a finite pull-down
+.include GenericFlybackPWM.lib
+.include GenericQR_L6565.lib
+VEN en 0 1
+VCC vcc 0 15
+VFB fb 0 0
+BAGE age 0 V=idt(1,0,V(gate)>5)
+BAUX aux 0 V=if(V(gate)>5,-30,if(V(age)<6u,52,0))
+XZCD aux 0 zcd 0 GQR_ZCD
+Vdisable dis 0 PWL(0 0 300u 0 300.1u 1 600u 1 600.1u 0 1m 0 1.0001m 1 1.1m 1 1.1001m 0)
+Sdisable zcd 0 dis 0 PULL
+.model PULL SW(Ron=5 Roff=1G Vt=.5 Vh=.01)
+BCS cs 0 V=if(time>900u & time<950u,3,idt(if(V(gate)>5,150k,0),0,V(gate)<5))
+XU fb cs en vcc gate comp ramp ss fault 0 zcd GQR_CTRL VSET=60 KP=100 TSS=100u TSTART=40u TPROP=100n CS_TAU=20n AUXVCC=1
+Cgate gate 0 1n
+.tran 0 1.4m 0 20n
+.save V(gate) V(fault) V(zcd) I(VCC)
+.meas tran normal MAX V(gate) FROM 150u TO 290u
+.meas tran pin_low MAX V(zcd) FROM 310u TO 590u
+.meas tran gate_low MAX V(gate) FROM 310u TO 590u
+.meas tran disabled_ma AVG (-1000*I(VCC)) FROM 310u TO 590u
+.meas tran restart MAX V(gate) FROM 700u TO 890u
+.meas tran still_latched MIN V(fault) FROM 970u TO 1.39m
+.meas tran locked_gate MAX V(gate) FROM 970u TO 1.39m
+.end

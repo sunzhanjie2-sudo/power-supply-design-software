@@ -15,6 +15,7 @@ from runtime_resources import configure_numeric_threads
 configure_numeric_threads()
 import numpy as np
 from engine_baseline_cases import CASES, case_spec, metrics
+from design_engine.contracts import content_hash
 from design_engine.catalog import parameter_catalog, specification_schema
 from design_engine.contracts import json_value
 from design_engine.service import (calculate, calculate_parameters, read_snapshot,
@@ -64,7 +65,8 @@ class ContractChecks(unittest.TestCase):
 
     def test_invalid_input_issues_are_structured(self):
         for changes in (dict(V_in=True), dict(V_in='bad'), dict(eta_guess=0), dict(V_in=float('nan')),
-                        dict(C_out=[]), dict(unknown_parameter=1),
+                        dict(output_capacitors=None, C_out=[]), dict(output_capacitors=[]),
+                        dict(unknown_parameter=1),
                         dict(custom_core={'Ae': float('nan')}, core_choice='auto')):
             with self.subTest(changes=changes):
                 outcome = validate_spec(dict(case_spec(CASES[0]), **changes))
@@ -73,6 +75,14 @@ class ContractChecks(unittest.TestCase):
                 self.assertTrue({'field', 'code', 'message'} <= outcome['issues'][0].keys())
         with self.assertRaises(SpecValidationError):
             calculate([])
+
+    def test_explicit_bank_projects_over_stale_legacy_scalar(self):
+        # Exercise both input paths independently of the example's saved bank.
+        bank = [dict(C=84e-6, ESR=.01, ESL=2e-9)]
+        outcome = validate_spec(dict(case_spec(CASES[0]), output_capacitors=bank, C_out=[]))
+        self.assertTrue(outcome['ok'], outcome['issues'])
+        self.assertEqual(outcome['spec']['C_out'], bank[0]['C'])
+        self.assertEqual(outcome['spec']['output_capacitors'], bank)
 
     def test_json_is_strict_and_preserves_explicit_nonfinite_diagnostics(self):
         diagnostics = []
@@ -95,20 +105,35 @@ class CalculationChecks(unittest.TestCase):
     def setUpClass(cls):
         cls.runs = {name: calculate(case_spec(name)) for name in CASES}
         cls.expected = json.loads((ROOT/'tests/fixtures/engine_baseline_20261022.json').read_text(encoding='utf-8'))
+        cls.reference = json.loads((ROOT/'tests/fixtures/engine_baseline_20261219.json').read_bytes())
         cls.ranged_spec = dict(case_spec(CASES[0]), V_in_min=24., V_in_max=40., input_voltage_case='max')
         cls.range_run = calculate(cls.ranged_spec, analysis='endpoints', include_cross_regulation=False)
 
     def test_pre_refactor_numerical_baselines(self):
+        # The October inputs and model predate today's winding, purchased
+        # inductor and capacitor-bank models. Keep that file immutable, audit
+        # every divergence, and test each quantity against the pre-change run.
+        self.assertEqual(content_hash(self.expected), self.reference['legacy_digest'])
         for name, run in self.runs.items():
             case = run.runtime_bundle()['cases'][0]
             actual = metrics(dict(res=case['result'], op=case['result']['op'], wf=case['result']['wf']))
-            for key, expected in self.expected[name].items():
+            ref = self.reference['cases'][name]
+            self.assertEqual(content_hash(case_spec(name)), ref['spec_id'])
+            self.assertEqual(set(actual), set(self.expected[name]))
+            drift = []
+            for key, old in self.expected[name].items():
+                same = (math.isclose(actual[key], old, rel_tol=2e-9, abs_tol=1e-11)
+                        if type(old) is float and actual[key] is not None else actual[key] == old)
+                if not same:
+                    drift.append(key)
+                expected = ref['selected'][key]
                 with self.subTest(name=name, metric=key):
                     if isinstance(expected, (int, float)):
                         self.assertTrue(math.isclose(actual[key], expected, rel_tol=2e-9, abs_tol=1e-11),
                                         (actual[key], expected))
                     else:
                         self.assertEqual(actual[key], expected)
+            self.assertEqual(drift, ref['changed_since_20261022'], name)
 
     def test_legacy_api_and_service_match(self):
         for name, run in self.runs.items():
@@ -159,7 +184,7 @@ class CalculationChecks(unittest.TestCase):
                 a, b = run.to_dict(), run.to_dict()
                 json.dumps(a, allow_nan=False)
                 self.assertEqual(a['snapshot_id'], b['snapshot_id'])
-                self.assertEqual(a['provenance']['model_version'], 'legacy-model-2026-10-21')
+                self.assertEqual(a['provenance']['model_version'], self.reference['model'])
                 self.assertEqual(len(a['provenance']['code_fingerprint']), 64)
                 self.assertNotIn('models', a['cases'][0])
 

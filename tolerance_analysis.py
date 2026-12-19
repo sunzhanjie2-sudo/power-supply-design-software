@@ -12,7 +12,7 @@ from capacitor_banks import bank
 from design_engine.calculation import build_snapshot
 from engineering_acceptance import input_fingerprint
 from input_voltage_range import _cancellation_scope, normalize_input_voltage_spec
-from isolated_outputs import output_specs, scale_load
+from isolated_outputs import output_specs, _scale_load_into
 from loop_acceptance import MIN_PHASE_MARGIN_DEG, phase_margin_for_acceptance
 from tolerance_statistics import normalize_variables, sample_variables, summarize_samples
 
@@ -186,9 +186,24 @@ def _conditions(base, load_fracs, load_profiles):
     return [(vin, side, name, values) for (vin, side), (name, values) in product(voltages, profiles)]
 
 
+def _sample_hardware(fixed, params, *, divider):
+    """One private copy per physical unit, including curves and coupled L."""
+    sample = deepcopy(fixed)
+    sample['_skip_cot_transient'] = True
+    for path, value in params.items():
+        _set_path(sample, path, value)
+    if divider and sample.get('tolerance_feedback_divider'):
+        from tolerance_feedback import apply_feedback_divider
+        apply_feedback_divider(sample)
+    return sample
+
+
 def _load(q, values):
+    # q is a fresh top-level case. Nested banks are shared read-only up to
+    # build_snapshot, which owns a deep copy. Never scale a previous case.
     if len(set(values)) == 1:
-        return scale_load(q, values[0])
+        return _scale_load_into(q, dict(q), values[0])
+    q['outputs'] = [dict(rail) for rail in q['outputs']]
     for rail, ratio in zip(q['outputs'], values):
         rail['P_out'] *= ratio
         rail['P_out_min'] = min(rail['P_out_min'], rail['P_out'])
@@ -304,7 +319,7 @@ def _hardware_fixed(p, nominal):
 
 def _snapshot_at_load(q, loads):
     nominal_error = q.get('_tolerance_loop_error')
-    snapshot = build_snapshot(_load(q, loads), include_loop=nominal_error is None)
+    snapshot = build_snapshot(_load(q, loads), include_loop=nominal_error is None, for_tolerance=True)
     if nominal_error:
         snapshot['loop_error'] = nominal_error
     return snapshot
@@ -332,7 +347,7 @@ def analyze(p, variables, *, samples=0, seed=1, load_fracs=(.1, .5, 1.),
     asking for more corner solves when the numerical budget is raised.
     With retain_plan=True, a boundary-only staged run returns (result, plan).
     """
-    from calculation_scheduler import CalculationCancelled
+    from calculation_scheduler import CalculationCancelled, check_calculation_cancelled
 
     base = normalize_input_voltage_spec(p)
     variables = _variables(base, variables)
@@ -369,55 +384,48 @@ def analyze(p, variables, *, samples=0, seed=1, load_fracs=(.1, .5, 1.),
             progress(0, total, '固定标称磁件与绕组')
         nominal = build_snapshot(reference, include_loop=False)
         fixed = _hardware_fixed(reference, nominal)
-        for prefix, hardware_units in (('WC', grid), ('MC', draws)):
-            for i, values in enumerate(hardware_units, 1):
-                unit_values, unit_margins = defaultdict(list), defaultdict(list)
-                for j, (voltage, side, profile, loads) in enumerate(conditions, 1):
-                    if cancelled and cancelled():
-                        raise CalculationCancelled()
-                    params = {v['path']: float(value) for v, value in zip(variables, values)}
-                    case = dict(id=f'{prefix}-{i:04d}-{j:02d}', voltage=voltage,
-                                load_frac=loads[0] if len(set(loads)) == 1 else None,
-                                load_profile=profile, load_fractions=list(loads), parameters=params,
-                                input_voltage_case=side)
-                    q = deepcopy(fixed)
-                    q['_skip_cot_transient']=True
-                    q.update(V_in=voltage, input_voltage_case=side)
-                    for path, value in params.items():
-                        _set_path(q, path, value)
-                    try:
-                        snapshot = _snapshot_at_load(q, loads)
-                        measured = _measurements(snapshot, criteria)
-                        case['mode'] = snapshot['op'].get('mode')
-                        if prefix == 'WC':
-                            _record(worst, measured, case)
-                            for key, item in measured.items():
-                                coverage[key] += item['value'] is not None
-                                threshold_coverage[key] += item['value'] is not None and item['limit'] is not None
-                        else:
-                            for key, item in measured.items():
-                                if item['value'] is None:
-                                    continue
-                                unit_values[key].append(item['value'])
-                                if item['limit'] is not None:
-                                    margin = _score(item)
-                                    unit_margins[key].append(margin < 0 or (margin == 0 and item['strict']))
-                    except CalculationCancelled:
-                        raise
-                    except (ValueError, RuntimeError, ArithmeticError) as exc:
-                        failure_count += 1
-                        if len(failures) < 50:
-                            failures.append(dict(case, error=f'{type(exc).__name__}: {exc}'))
-                    done += 1
-                    if progress:
-                        progress(done, total, case['id'])
-                for key, series in unit_values.items():
-                    if len(series) == len(conditions) and key in worst:
-                        pick = max if worst[key]['direction'] == 'max' else min
-                        results[key].append(pick(series))
-                        if len(unit_margins[key]) == len(conditions):
-                            compared_units[key] += 1
-                            fault_counts[key] += any(unit_margins[key])
+        for i, values in enumerate(grid, 1):
+            check_calculation_cancelled()
+            params = {v['path']: float(value) for v, value in zip(variables, values)}
+            sample = _sample_hardware(fixed, params, divider=False)
+            for j, (voltage, side, profile, loads) in enumerate(conditions, 1):
+                if cancelled and cancelled():
+                    raise CalculationCancelled()
+                case = dict(id=f'WC-{i:04d}-{j:02d}', voltage=voltage,
+                            load_frac=loads[0] if len(set(loads)) == 1 else None,
+                            load_profile=profile, load_fractions=list(loads), parameters=params,
+                            input_voltage_case=side)
+                q = dict(sample, V_in=voltage, input_voltage_case=side)
+                try:
+                    snapshot = _snapshot_at_load(q, loads)
+                    measured = _measurements(snapshot, criteria)
+                    case['mode'] = snapshot['op'].get('mode')
+                    _record(worst, measured, case)
+                    for key, item in measured.items():
+                        coverage[key] += item['value'] is not None
+                        threshold_coverage[key] += item['value'] is not None and item['limit'] is not None
+                except CalculationCancelled:
+                    raise
+                except (ValueError, RuntimeError, ArithmeticError) as exc:
+                    failure_count += 1
+                    if len(failures) < 50:
+                        failures.append(dict(case, error=f'{type(exc).__name__}: {exc}'))
+                done += 1
+                if progress:
+                    progress(done, total, case['id'])
+        if samples:
+            study = _StagedStudy(fixed, variables, conditions, None, criteria, progress, total)
+            study.done = done
+            directions = {key: row['direction'] for key, row in worst.items()}
+            for extremes, states in _sample_results(study, draws, directions):
+                for key, value in extremes.items():
+                    results[key].append(value)
+                    if states[key] is not None:
+                        compared_units[key] += 1
+                        fault_counts[key] += states[key]
+            done = study.done
+            failure_count += study.failure_count
+            failures.extend(study.failures[:50-len(failures)])
 
     rows = []
     expected = deterministic_count*len(conditions)
@@ -736,25 +744,58 @@ def _event_statistics(counts, attempted):
                 observed_bounds=[failed/attempted, (failed+unknown)/attempted] if attempted else None)
 
 
+def _sample_unit(common, job):
+    """Solve one entire virtual unit and return only extremes, evidence and errors."""
+    fixed, variables, conditions, context, limits, directions = common
+    index, values = job
+    local = _StagedStudy(fixed, variables, conditions, context, limits, None, len(conditions))
+    measured = local.unit(values, 'MC', index)
+    extremes, states = {}, {}
+    for key, direction in directions.items():
+        items = [case.get(key) for case in measured]
+        known = [item['value'] for item in items if item is not None and item['value'] is not None
+                 and (context is None or item.get('complete', True))]
+        if len(known) == len(conditions):
+            extremes[key] = (max if direction == 'max' else min)(known)
+        if context is None:
+            # Legacy statistics need a limit on every observation, while
+            # staged studies also count an independently confirmed breach.
+            states[key] = (any(_exceeds(item) for item in items)
+                           if key in extremes and all(item['limit'] is not None for item in items) else None)
+        else:
+            states[key] = _event_status(items, len(conditions))
+    return extremes, states, local.failure_count, local.failures
+
+
+def _sample_results(study, draws, directions):
+    from batch_execution import ordered_units
+    from calculation_scheduler import check_calculation_cancelled
+    from contextlib import closing
+    common = study.fixed, study.variables, study.conditions, study.context, study.limits, directions
+    with closing(ordered_units(_sample_unit, common, list(enumerate(draws, 1)))) as results:
+        for index, (extremes, states, failed, errors) in enumerate(results, 1):
+            study.failure_count += failed
+            study.failures.extend(errors[:50-len(study.failures)])
+            for condition in range(1, len(study.conditions)+1):
+                check_calculation_cancelled()
+                study.done += 1
+                if study.progress:
+                    study.progress(study.done, study.total, f'MC-{index:04d}-{condition:02d}')
+            yield extremes, states
+
+
 def _propagate_events(study, variables, seed, planned, rows):
     keys = {row['id']: row['group'] for row in rows}
-    expected = len(study.conditions)
+    directions = {row['id']: row['direction'] for row in rows}
     selected = {group: [key for key in keys if keys[key] == group] for group in STUDY_GROUPS}
     metrics, counts = defaultdict(list), defaultdict(lambda: defaultdict(int))
     groups = {group: defaultdict(int) for group in STUDY_GROUPS}
-    for index, values in enumerate(sample_variables(variables, planned, seed), 1):
-        measured = study.unit(values, 'MC', index)
-        unit_states = {}
-        for row in rows:
-            key = row['id']
-            items = [case.get(key) for case in measured]
-            known = [item['value'] for item in items if item is not None and item.get('complete', True)
-                     and item['value'] is not None]
-            if len(known) == expected:
-                select = max if row['direction'] == 'max' else min
-                metrics[key].append(select(known))
-            unit_states[key] = _event_status(items, expected)
-            counts[key][unit_states[key]] += 1
+    draws = sample_variables(variables, planned, seed)
+    for extremes, unit_states in _sample_results(study, draws, directions):
+        for key, value in extremes.items():
+            metrics[key].append(value)
+        for key, state in unit_states.items():
+            counts[key][state] += 1
         for group, group_keys in selected.items():
             statuses = [unit_states[key] for key in group_keys]
             state = True if any(x is True for x in statuses) else (False if statuses and all(x is False for x in statuses) else None)
@@ -786,6 +827,7 @@ class _StagedStudy:
         deviations = {v['path']: side_names[0 if value < v['nominal'] else 1 if value > v['nominal'] else 2]
                       for v, value in zip(self.variables, values)}
         operating_cases = self.conditions if conditions is None else conditions
+        sample = None
         for index, (voltage, side, profile, loads) in enumerate(operating_cases, start):
             check_calculation_cancelled()
             case = dict(id=f'{prefix}-{unit:04d}-{index:02d}', voltage=voltage, load_profile=profile,
@@ -796,15 +838,12 @@ class _StagedStudy:
                 if basis is not None:
                     case['candidate_basis'] = basis
             try:
-                q = deepcopy(self.fixed)
-                q.update(V_in=voltage, input_voltage_case=side, _skip_cot_transient=True)
-                for path, value in params.items():
-                    _set_path(q, path, value)
-                if q.get('tolerance_feedback_divider'):
-                    from tolerance_feedback import apply_feedback_divider
-                    apply_feedback_divider(q)
+                if sample is None:
+                    sample = _sample_hardware(self.fixed, params, divider=self.context is not None)
+                q = dict(sample, V_in=voltage, input_voltage_case=side)
                 snapshot = _snapshot_at_load(q, loads)
-                measured = measurements(snapshot, self.limits, context=dict(self.context, **case))
+                measured = (_measurements(snapshot, self.limits) if self.context is None else
+                            measurements(snapshot, self.limits, context=dict(self.context, **case)))
                 if prefix == 'WC':
                     case['mode'] = snapshot['op'].get('mode')
                     if nominal_ccm is not None and loads == (1.,) and case['mode'] == 'CCM':

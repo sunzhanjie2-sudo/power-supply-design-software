@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass
 from functools import lru_cache
+import power_kernel
 from itertools import combinations
 
 import numpy as np
@@ -42,6 +43,7 @@ class _Segment:
     voltage: np.ndarray
     flow: "_Flow"
     on: bool
+    charge: np.ndarray | None = None
 
 
 class _Flow:
@@ -109,7 +111,11 @@ class _Flow:
             drive = g[:, None] if batch else g
             return self.back @ (self.basis @ (modes*np.exp(-z)+drive*f))
 
+        current.modal = q, g
         return current
+
+
+_EVENT_TICKS = np.arange(13, dtype=float)
 
 
 class _Circuit:
@@ -121,38 +127,53 @@ class _Circuit:
         self.count = len(self.dcr)
         self.cache = {}
         self.inverse_cache = {}
+        self._states = None
         self.current_tol = 1e-9
         self.voltage_tol = 1e-8 * max(vin, clamp, 1.)
 
-    def _parameters(self, active, on, vo):
+    def _drive(self, on, vo):
+        # QR updates the clamp between phases. Reuse only within this phase.
+        resistance = np.empty(self.count)
+        resistance[0] = self.dcr[0]+((self.ron+self.rs) if on else 0.)
+        resistance[1:] = self.dcr[1:]+self.rd
+        applied = np.empty(self.count)
+        applied[0] = self.vin if on else -self.clamp
+        applied[1:] = -vo-self.vf
+        return resistance, applied
+
+    def _parameters(self, active, on, vo, drive=None):
         active = tuple(sorted(active))
-        resistance = np.r_[self.dcr[0]+((self.ron+self.rs) if on else 0.),
-                           self.dcr[1:]+self.rd]
-        applied = np.r_[self.vin if on else -self.clamp, -vo-self.vf]
+        resistance, applied = self._drive(on, vo) if drive is None else drive
         key = (active, on)
         if key not in self.cache:
             self.cache[key] = _Flow(self.L[np.ix_(active, active)], resistance[list(active)])
         return active, resistance, applied, self.cache[key]
 
+    def _inverse(self, key):
+        if key not in self.inverse_cache:
+            self.inverse_cache[key] = np.linalg.solve(self.L[np.ix_(key,key)], np.eye(len(key)))
+        return self.inverse_cache[key]
+
     def _slope(self, active, current, resistance, applied):
         result = np.zeros(self.count)
         if active:
             a = list(active)
-            key=tuple(active)
-            if key not in self.inverse_cache:
-                self.inverse_cache[key]=np.linalg.solve(self.L[np.ix_(a,a)],np.eye(len(a)))
-            result[a] = self.inverse_cache[key] @ (applied[a]-resistance[a]*current[a])
+            result[a] = self._inverse(tuple(active)) @ (applied[a]-resistance[a]*current[a])
         return result
 
-    def _settle(self, current, seed, on, vo):
+    def _settle(self, current, seed, on, vo, drive=None):
         """Resolve the diode linear complementarity condition at one instant."""
+        resistance, applied = self._drive(on, vo) if drive is None else drive
+        if power_kernel.ENABLED and 2 <= self.count <= 7 and self.L.flags.c_contiguous:
+            if self._states is None:
+                self._states = power_kernel.FlybackStates(self)
+            signature = self._states.settle(self, current, seed, on, resistance, applied)
+            if signature is not None:
+                return signature
         positive = set(np.flatnonzero(current > self.current_tol))
         if on:
             positive.add(0)  # commanded ideal MOS channel; its Rds is included
         active = set(seed) | positive
-        applied = np.r_[self.vin if on else -self.clamp, -vo-self.vf]
-        resistance = np.r_[self.dcr[0]+((self.ron+self.rs) if on else 0.),
-                           self.dcr[1:]+self.rd]
         seen = set()
         for _ in range(4*self.count+4):
             signature = tuple(sorted(active))
@@ -186,21 +207,20 @@ class _Circuit:
 
     def _phase(self, initial, on, duration, vo, offset):
         current = initial.copy()
-        seed = set(np.flatnonzero(current > self.current_tol))
-        if on:
-            seed.add(0)
+        seed = set()  # _settle always includes positive currents and the commanded MOS.
+        drive = self._drive(on, vo)
         elapsed, segments = 0., []
         minimum_dt = self.period*1e-12
         for _ in range(80):
             left = duration-elapsed
             if left <= minimum_dt:
                 return current, segments
-            active = self._settle(current,seed,on,vo)
+            active = self._settle(current,seed,on,vo,drive)
             if not active:
                 # Every diode open, zero winding currents, no stored energy.
                 return np.zeros(self.count), segments+[
                     _Segment(offset+elapsed,left,(),np.empty(0),np.empty(0),None,on)]
-            active,resistance,applied,flow = self._parameters(active,on,vo)
+            active,resistance,applied,flow = self._parameters(active,on,vo,drive)
             a = list(active)
             ia, ua = current[a].copy(), applied[a]
             inactive = [j for j in range(self.count) if j not in active]
@@ -216,17 +236,33 @@ class _Circuit:
             # A passive RL interval has smooth exponential state variables.
             # Scanning all constraints also catches activation of an initially
             # blocked output during primary leakage commutation.
-            previous_t = 0.
-            previous_i,previous_slack = constraints(0.)
+            grid = _EVENT_TICKS*(left/12.)
+            grid[-1] = left
+            start = power_kernel.bracket(self,flow,active,on,grid,propagate,resistance,applied)
+            # Re-evaluate both sides of a candidate with the reference
+            # arithmetic. Preserve the zero-current special case and Brent.
+            if start < len(grid):
+                constraints = getattr(propagate, 'constraints', constraints)
+                previous_t = grid[start-1]
+                previous_i,previous_slack = constraints(previous_t)
             event = None
-            for sample_t in np.linspace(0.,left,13)[1:]:
+            for sample_t in grid[start:]:
                 value,slack = constraints(sample_t)
                 candidates=[]
                 for local,j in enumerate(active):
                     if on and j == 0:
                         continue
                     if value[local] < -self.current_tol:
-                        fun=lambda dt,k=local: constraints(dt)[0][k]
+                        trial = getattr(propagate, 'trial', None)
+                        def trial_current(dt, k=local):
+                            # Keep the exact values already used to bracket
+                            # the root, including near simultaneous events.
+                            if dt == previous_t:
+                                return previous_i[k]
+                            if dt == sample_t:
+                                return value[k]
+                            return trial(k,dt)
+                        fun=trial_current if trial else lambda dt,k=local: constraints(dt)[0][k]
                         if previous_t == 0. and ia[local] == 0.:
                             # A newly conducting diode may rise AND extinguish
                             # inside the first event-grid interval. i(0)=0 is
@@ -235,7 +271,9 @@ class _Circuit:
                             slope0 = self._slope(active, current, resistance, applied)[j]
                             if slope0 > 0.:
                                 def mean_slope(dt):
-                                    return slope0 if dt == 0. else propagate(dt)[local] / dt
+                                    if dt == 0.:
+                                        return slope0
+                                    return (trial(local,dt) if trial else propagate(dt)[local]) / dt
                                 when = brentq(mean_slope, 0., sample_t, xtol=minimum_dt)
                             else:
                                 when = 0.
@@ -262,8 +300,9 @@ class _Circuit:
                 previous_t,previous_i,previous_slack=sample_t,value,slack
             dt=left if event is None else event[0]
             if dt > minimum_dt:
-                segments.append(_Segment(offset+elapsed,dt,active,ia,ua,flow,on))
-                value=propagate(dt)
+                endpoint = getattr(propagate, 'endpoint', None)
+                value, charge = endpoint(dt) if endpoint else (propagate(dt), None)
+                segments.append(_Segment(offset+elapsed,dt,active,ia,ua,flow,on,charge))
                 current=np.zeros(self.count); current[a]=value
                 current[np.abs(current)<self.current_tol]=0.
                 if np.min(current) < -1e-6:
@@ -285,6 +324,27 @@ class _Circuit:
         middle,on_segments=self._phase(initial,True,duty*self.period,vo,0.)
         final,off_segments=self._phase(middle,False,(1-duty)*self.period,vo,duty*self.period)
         return final,on_segments+off_segments
+
+    def cycle_summary(self, secondary_initial, vo, duty, *, need_peak=False):
+        """Return endpoint, winding charges and optional on-edge current.
+
+        The optimizer and its difference probes need no time trace. Preserve
+        the segment implementation for ambiguous LCP choices and for the
+        final independently verified waveform.
+        """
+        result = power_kernel.flyback_summary(self, secondary_initial, vo, duty)
+        if result is not None:
+            return result
+        end, segments = self.cycle(secondary_initial, vo, duty)
+        charge = _segment_integrals(segments, self.count, squares=False)[0]
+        peak = np.nan
+        if need_peak:
+            for s in reversed(segments):
+                if s.on and 0 in s.active:
+                    current, _ = s.flow.values(s.initial, s.voltage, s.dt)
+                    peak = float(current[s.active.index(0)])
+                    break
+        return end, charge, peak
 
 
 def _decay_windows(segment):
@@ -318,7 +378,9 @@ def _segment_integrals(segments,count,*,squares=True):
         if not segment.active:
             continue
         a=list(segment.active)
-        _,charge=segment.flow.values(segment.initial,segment.voltage,segment.dt)
+        charge = segment.charge
+        if charge is None:
+            _,charge=segment.flow.values(segment.initial,segment.voltage,segment.dt)
         integral[a]+=charge
         square=np.zeros(len(a))
         if squares:
@@ -401,6 +463,44 @@ def _sample_solution(circuit,segments,vo,duty,points=2400,*,subdivide=0):
                 lambda_p=circuit.L[0]@current,output_voltages=vo.copy())
 
 
+def _period_solve(residual, seed, lower, upper, *, limit):
+    """Bounded two-point derivative for the small, nonnegative period unknowns.
+
+    Keep the solver's actual floating step (including a backward probe at an
+    upper bound). The last unperturbed point belongs to this solve only.
+    """
+    previous = None
+
+    def fun(x):
+        nonlocal previous
+        value = residual(x)
+        previous = (x.copy(), value.copy())
+        return value
+
+    def jac(x):
+        base = previous[1] if previous is not None and np.array_equal(x, previous[0]) else fun(x)
+        derivatives = np.empty((len(x), len(base)))
+        probe = x.copy()
+        for j, value in enumerate(x):
+            h = value * 2e-5
+            if value + h == value:
+                h = 2.0**-26 * max(1., value)
+            if value + h > upper[j]:
+                if value - lower[j] >= h:
+                    h = -h
+                elif upper[j] - value >= value - lower[j]:
+                    h = upper[j] - value
+                else:
+                    h = -(value - lower[j])
+            probe[j] = value + h
+            derivatives[j] = (residual(probe) - base) / (probe[j] - value)
+            probe[j] = value
+        return derivatives.T
+
+    return least_squares(fun, seed, jac=jac, bounds=(lower, upper), max_nfev=limit,
+                         xtol=2e-10, ftol=2e-10, gtol=2e-10)
+
+
 @lru_cache(maxsize=6)
 def _periodic_solution(matrix,dcr,vin,vf,rd,ron,rs,clamp,period,
                        target,blocking,rated,main,current_scale,initial,
@@ -420,35 +520,38 @@ def _periodic_solution(matrix,dcr,vin,vf,rd,ron,rs,clamp,period,
     count=len(target)
     target_cap=target+blocking
     load_r=target**2/rated
-    other=[j for j in range(count) if j!=main]
+    other=np.array([j for j in range(count) if j!=main], dtype=np.intp)
     x0=np.r_[initial/current_scale,np.ones(count-1),nominal_duty]
     lower=np.r_[np.zeros(count),np.full(count-1,.05),.005]
     upper=np.r_[np.full(count,30.),np.full(count-1,5.),.9]
     x0=np.maximum(lower+1e-8,np.minimum(upper-1e-8,x0))
     load_scale=np.maximum(rated/target,.001)
+    drops, goals = blocking[other], target[other]
 
     def decode(x):
         voltage=target_cap.copy()
-        voltage[other]=blocking[other]+target[other]*x[count:2*count-1]
+        voltage[other]=drops+goals*x[count:2*count-1]
         return x[:count]*current_scale,voltage,float(x[-1])
+
+    def balance(start, voltage, end, charge):
+        error = np.empty(2*count+1)
+        error[:count] = (end[1:]-start)/current_scale
+        error[count:-1] = (charge[1:]/period-(voltage-blocking)/load_r)/load_scale
+        error[-1] = end[0]/max(nominal_sw_peak,.01)
+        return error
 
     def residual(x):
         check_calculation_cancelled()
         start,voltage,duty=decode(x)
-        end,segments=circuit.cycle(start,voltage,duty)
-        average=_segment_integrals(segments,count+1,squares=False)[0]/period
-        return np.r_[(end[1:]-start)/current_scale,
-                     (average[1:]-(voltage-blocking)/load_r)/load_scale,
-                     end[0]/max(nominal_sw_peak,.01)]
+        end,charge,_=circuit.cycle_summary(start,voltage,duty)
+        return balance(start,voltage,end,charge)
 
     def solve_from(seed):
-        return least_squares(residual,seed,bounds=(lower,upper),
-                             xtol=2e-10,ftol=2e-10,gtol=2e-10,
-                             max_nfev=180,diff_step=2e-5)
+        return _period_solve(residual, seed, lower, upper, limit=180)
     solved=solve_from(x0)
     # An auxiliary diode that never turns on has no local charge derivative.
     # Start it on either side of conduction before declaring the case unsolved.
-    if other and (not solved.success or np.max(np.abs(solved.fun))>2e-5):
+    if other.size and (not solved.success or np.max(np.abs(solved.fun))>2e-5):
         for voltage_scale in (.95,.85,1.03):
             seed=x0.copy()
             seed[count:2*count-1]=voltage_scale
@@ -457,12 +560,15 @@ def _periodic_solution(matrix,dcr,vin,vf,rd,ron,rs,clamp,period,
                 solved=trial
             if solved.success and np.max(np.abs(solved.fun))<=2e-5:
                 break
+    check_calculation_cancelled()
     start,vc,duty=decode(solved.x)
-    error=residual(solved.x)
-    if not solved.success or np.max(np.abs(error))>2e-5:
-        raise CoupledConvergenceError(f'耦合矩阵周期/电荷平衡未收敛（最大归一化残差 {np.max(np.abs(error)):.3g}）；请复核匝比、负载、钳位及 DCR')
+    # Re-evaluate the accepted point through the complete event trace.
+    # Only this independently checked solution is cached or published.
     end,segments=circuit.cycle(start,vc,duty)
     integrals=_segment_integrals(segments,count+1)
+    error=balance(start,vc,end,integrals[0])
+    if not solved.success or not np.isfinite(error).all() or np.max(np.abs(error))>2e-5:
+        raise CoupledConvergenceError(f'耦合矩阵周期/电荷平衡未收敛（最大归一化残差 {np.max(np.abs(error)):.3g}）；请复核匝比、负载、钳位及 DCR')
     solution=_sample_solution(circuit,segments,vc,duty)
     check_calculation_cancelled()
     return dict(start=start,end=end,voltage=vc,duty=duty,error=error,
@@ -470,7 +576,7 @@ def _periodic_solution(matrix,dcr,vin,vf,rd,ron,rs,clamp,period,
                 clamp_duty=float(sum(s.dt for s in segments if not s.on and 0 in s.active)/period))
 
 
-def solve_coupled_flyback(p,nominal_op):
+def solve_coupled_flyback(p,nominal_op,*,_resolved_rails=None):
     """Return a verified operating point and ``coupled_solution`` period data.
 
     ``coupled_model`` contains only JSON-safe metadata and diagnostics.  Period
@@ -479,12 +585,9 @@ def solve_coupled_flyback(p,nominal_op):
     """
     if p.get('topology')!='FLYBACK' or p.get('feedback_mode','SSR')!='SSR':
         raise ValueError('耦合矩阵时域计算目前只支持固定频率 FLYBACK + SSR')
-    from isolated_outputs import output_specs, RAIL_KEYS
-    rails=output_specs(p)
-    if not rails:
-        rails=[dict({k:p.get(k) for k in RAIL_KEYS},name='OUT1',id=1)]
+    from isolated_outputs import circuit_rails
+    rails=circuit_rails(p, _resolved_rails)
     model=resolve_winding_model(p,rails,nominal_op=nominal_op)
-    op=copy.deepcopy(nominal_op)
     metadata=dict(enabled=True,ideal_fallback=bool(model['ideal']),
         model='coupled-RL-stiff-capacitor-fixed-R',
         labels=list(model['labels']),ratios=model['ratios'].tolist(),
@@ -597,7 +700,8 @@ def finish_operating_point(p,nominal_op,model,rails,metadata,point,period,
     No control/timing equations live here. Exact charge/energy accounting and
     output-port conventions are identical for either solved switching period.
     """
-    op=copy.deepcopy(nominal_op)
+    from design_engine.snapshot_copy import snapshot_copy
+    op=snapshot_copy(nominal_op)
     op.update(Ts=float(period),f_sw=1/float(period))
     from isolated_outputs import RAIL_KEYS
     from voltage_nodes import input_drop,CONVENTION
@@ -715,7 +819,9 @@ def finish_operating_point(p,nominal_op,model,rails,metadata,point,period,
     aggregate.pop('output_ops',None)
     aggregate['outputs']=[]
     op['aggregate_op']=aggregate
-    op['aggregate_params']=dict(p,outputs=[],feedback_mode='SSR',feedback_output=1)
+    # Legacy scalar capacitor inputs may still contain caller-owned nested
+    # settings. The returned aggregate must be safe to edit on its own.
+    op['aggregate_params']=snapshot_copy(dict(p,outputs=[],feedback_mode='SSR',feedback_output=1))
     solution['diagnostics']=metadata
     op['warnings']=([str(w) for w in op.get('warnings',[]) if '功率比例' not in str(w)]+
         ['耦合矩阵：恒直流电容/固定电阻负载周期解；局部 DCM 不适用原标称 PWM Bode，可另作低频周期映射线性化；钳位波形不含 Coss 寄生振铃。'])

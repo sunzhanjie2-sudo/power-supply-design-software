@@ -34,6 +34,9 @@ class SystemWorkspace:
         install_input_wheel(root)
         self.project = model.fresh_project()
         self._project_baseline = None
+        self._previous_project=None
+        self._demo_project=None
+        self._geometry_origin=None
         self.path, self.selected, self.link, self.drag, self.removal = None, None, None, None, None
         self.calculator = None
         self._editor = None
@@ -72,6 +75,7 @@ class SystemWorkspace:
         menubar = tk.Menu(root)
         filemenu = tk.Menu(menubar, tearoff=False)
         filemenu.add_command(label='新建工程', command=self.new)
+        filemenu.add_command(label='恢复切换前的工程',command=self.restore_previous_project)
         filemenu.add_command(label='打开工程或导入配置…', command=self.open_file)
         filemenu.add_command(label='保存工程', command=self.save, accelerator='Ctrl+S')
         filemenu.add_command(label='另存为…', command=lambda: self.save(save_as=True))
@@ -153,7 +157,8 @@ class SystemWorkspace:
         entry.grid(row=0, column=1, sticky='ew', padx=(0, 8))
         entry.bind('<FocusOut>', lambda event: self.rename_project())
         entry.bind('<Return>', lambda event: self.rename_project())
-        for column, (label, command) in enumerate([('新建工程', self.new), ('打开 / 导入…', self.open_file)], 2):
+        for column, (label, command) in enumerate([('按规格设计单电源',self.open_single_design),
+                ('示例副本 ▾',self.pick_unit_example),('搭建电源树', self.new), ('打开 / 导入…', self.open_file)], 2):
             ttk.Button(filebar, text=label, command=command, width=0, style='SystemToolbar.TButton').grid(
                 row=0, column=column, padx=(0, 6))
         self.metrics = tk.StringVar()
@@ -397,11 +402,13 @@ class SystemWorkspace:
                 self.status.set('已恢复上次工程。点击「保存工程」可保存为 JSON 文件。')
             else:
                 self.project = model.normalize_project(self.project)
-                self.status.set('双击电源模块可进入设计计算。')
+                self.status.set('当前为示范工程。可按规格设计单电源，或双击电源模块查看示例参数。')
         except Exception as error:
             self.project = model.normalize_project(model.fresh_project())
             self.status.set('恢复工程失败，已打开默认架构。' + str(error))
         self.title.set(self.project['title'])
+        if not restored:
+            self._demo_project=self.project
         self.render()
         self._apply_tree_fonts(int(self._font_choice.get()))
         if not restored:
@@ -487,8 +494,9 @@ class SystemWorkspace:
         else:
             self._review=result.value
             status = self._check_status(self._review)
-            self.check_summary.set(status)
-            self._conclusion.configure(foreground=TEAL if status.startswith('通过') else '#99530A')
+            demo=self._demo_project is self.project and not self.path and self._project_baseline==self.project
+            self.check_summary.set(('示范工程 · ' if demo else '')+status)
+            self._conclusion.configure(foreground=TEAL if status.startswith('供电预算') else '#99530A')
             if self.calculator is None and not self.drag and self._review.get('ldo'):
                 self.draw()
         if self._network_review_window is not None and self._network_review_window.winfo_exists():
@@ -1010,9 +1018,9 @@ class SystemWorkspace:
         capacity = sum(not row['ok'] for row in check['capacity'])
         interfaces = sum(not row['ok'] or bool(row['unavailable']) for row in check['interfaces'])
         if capacity or interfaces:
-            findings = (('功率预算', capacity), ('电压与失电', interfaces))
+            findings = (('功率预算', capacity), ('供电与启动条件', interfaces))
             return '待复核 · ' + ' · '.join(f'{name} {count} 项' for name, count in findings if count)
-        return '通过 · 当前稳态功率预算与电压接口均满足要求'
+        return '供电预算与接口满足 · 单元性能请看工程验收'
 
     def show_checks(self):
         if self._network_review_window is not None and self._network_review_window.winfo_exists():
@@ -1135,15 +1143,44 @@ class SystemWorkspace:
         self.fit_canvas()
 
     def new(self):
-        self._reset_unit_views()
-        self._geometry_origin=None
-        self.project = model.normalize_project(model.fresh_project())
-        self.title.set(self.project['title'])
-        self.path, self.selected, self.removal = None, None, None
-        self._project_baseline = copy.deepcopy(self.project)
-        self.changed('已创建新系统工程。上次编辑保留在手动保存的 JSON 中。')
-        self.render()
-        self.root.after_idle(self.fit_canvas)
+        if self._replace_project(model.normalize_project(model.fresh_project()),'已创建电源树 · 含示范单元'):
+            self._demo_project=self.project
+
+    def pick_unit_example(self):
+        from example_catalog import available_examples
+        menu=tk.Menu(self.root,tearoff=False)
+        for name,label in available_examples().items():
+            menu.add_command(label=label,command=lambda n=name,caption=label:self.open_example_copy(n,caption))
+        try:
+            menu.tk_popup(self.root.winfo_pointerx(),self.root.winfo_pointery())
+        finally:
+            menu.grab_release()
+
+    def open_single_design(self):
+        from initial_design_ui import show
+        return show(self,on_create=lambda cfg:self._adopt_unit(cfg,f"{cfg['topology']} 单电源初版"))
+
+    def open_example_copy(self,filename,caption):
+        from isolated_ui import example_copy
+        try:
+            config,raw=example_copy(filename)
+            return self._adopt_unit(config,caption+' · 副本',(filename,raw))
+        except (ValueError,KeyError,OSError) as error:
+            messagebox.showerror('打开示例副本',str(error),parent=self.root)
+            return False
+
+    def _adopt_unit(self,config,title,origin=None):
+        try:
+            candidate=model.single_design(config,title)
+        except (ValueError,KeyError,TypeError) as error:
+            messagebox.showerror('新建单电源',str(error),parent=self.root)
+            return False
+        if not self._replace_project(candidate,'独立工程 · 输入源容量按标称需求估算',new_design=True):
+            return False
+        if origin:
+            self._geometry_origin=(self.project,'PSU-01',origin)
+        self.root.after_idle(lambda:self.schedule_open_unit('PSU-01') if self.project is candidate else None)
+        return True
 
     def load_example(self):
         self._load_architecture_example('SYSTEM_AUX_ORING.json')
@@ -1154,26 +1191,43 @@ class SystemWorkspace:
         except (OSError, ValueError) as error:
             messagebox.showerror('载入架构示例', str(error), parent=self.root)
             return
+        return self._replace_project(candidate,'已载入架构示例')
+
+    def _replace_project(self,candidate,caption,*,new_design=False,restore=False):
         if not self.save_inspector():
-            return
+            return False
         title = self.title.get().strip()[:120]
         if title and title != self.project['title']:
             self.rename_project()
         if self.project != self._project_baseline:
-            choice = messagebox.askyesnocancel('切换架构示例', '切换前是否保存当前系统工程？', parent=self.root)
+            choice = messagebox.askyesnocancel('切换工程', '切换前是否保存当前系统工程？', parent=self.root)
             if choice is None or (choice and not self.save()):
-                return
+                return False
+        if not restore:
+            self._previous_project=(self.project,self._project_baseline,self.path,self._geometry_origin)
         self._reset_unit_views()
         self._geometry_origin = None
         self.project = candidate
-        model.auto_layout(self.project)
+        if not restore:
+            model.auto_layout(self.project)
         self.title.set(self.project['title'])
         self.path = self.selected = self.removal = self.link = self.drag = None
         self._drag_dirty = False
+        if restore:
+            _,self._project_baseline,self.path,self._geometry_origin=self._previous_project
+            self._previous_project=None
+        else:
+            self._project_baseline = None if new_design else copy.deepcopy(self.project)
         self.render()
-        self._project_baseline = copy.deepcopy(self.project)
-        self.changed(f"已载入架构示例 · {self.project['title']}")
+        self.changed(f"{caption} · {self.project['title']}")
         self.root.after_idle(self.fit_canvas)
+        return True
+
+    def restore_previous_project(self):
+        if not self._previous_project:
+            self.status.set('本次没有可恢复的工程。')
+            return
+        self._replace_project(self._previous_project[0],'已恢复切换前的工程',restore=True)
 
     def open_file(self):
         path = filedialog.askopenfilename(parent=self.root, title='打开系统工程或原电源配置', filetypes=[('JSON', '*.json')])
@@ -1186,6 +1240,7 @@ class SystemWorkspace:
             candidate = model.load_project_data(raw)
             self._reset_unit_views()
             self.project = candidate
+            self._previous_project=None
             self._geometry_origin=None
             if not raw.get('schema_version') and not raw.get('schema') and len(self.project['units'])==1:
                 self._geometry_origin=(self.project,self.project['units'][0]['id'],(Path(path).name,source))
@@ -1394,6 +1449,9 @@ class SystemWorkspace:
         center = getattr(app, '_simulation_center', None)
         if not self._apply_unit_config(app):
             return False
+        diagnosis=getattr(app,'_diagnosis_window',None)
+        if diagnosis is not None and diagnosis.winfo_exists():
+            diagnosis.destroy()
         if center and not center.closed:
             if center.running():
                 center.window.withdraw()

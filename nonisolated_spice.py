@@ -156,6 +156,11 @@ def project_files(parameters,*,bundle=None):
         'Boost 关闭 MOS 后输入仍会经电感、二极管给输出供电；短路保护不等于输入断路。',
         '电感为线性模型，不含饱和和磁芯损耗；电容 ESL 可选；二极管未建反向恢复；单路不适用交叉调整率，报告保留负载阶跃与输入两端对比。']
     notes.append('当前为快速闭环模式：Coss、Cj、等效栅电容关闭，不用于开关尖峰或器件动态损耗验证。' if not settings['niso_edge_model'] else '当前为常数结电容边沿模式，求解较慢；仍未包含电压相关电容与二极管恢复。')
+    if settings['niso_pin_behavior']:
+        from controller_pins import noniso_library
+        extra,description=noniso_library(extra,d['id'],settings)
+        notes=[line for line in notes if 'LTC3864 未复刻' not in line and '振荡器age' not in line]
+        notes.extend([description,'软启动与打嗝仍为通用逻辑，未实现 Burst。'])
     if finite_startup:
         sampling = '保留高精度波形压缩' if d['id']==1 else '保存未压缩样点'
         notes.append('常数 Coss/Cj 启动采用加严 Gear 积分容差，'+sampling+'。'
@@ -181,6 +186,10 @@ def project_files(parameters,*,bundle=None):
         slope=dict(design=q.get('ma_slope',0)*q['Rs'],recommended=s,resolved=s),voltages=sorted(set(c['voltage'] for c in cases)),
         library_sha256=hashlib.sha256(library+extra).hexdigest(),approximation_notes=notes,
         voltage_nodes=dict(output='after-output-blocking-diode',feedback='capacitor-before-output-blocking-diode',feedback_reference=q['V_out']+block,port_target=q['V_out']))
+    if settings['niso_pin_behavior']:
+        meta['model_version']+='-PIN-1'
+        if d['id']==2:
+            meta['oscillator_age']=dict(kind='feedback-foldback',nominal_period_s=1/fs,minimum_ratio=.18)
     deck='Buck/Boost configurable closed loop\n.include design_params.inc\n.include GenericFlybackPWM.lib\n.include GenericBuckBoostPWM.lib\n.include power_stage.inc\n.include coupling.inc\n.include support.inc\n.include analysis.inc\n.end\n'
     readme='# '+d['name']+'\n\n打开 Flyback.asc（兼容文件名，实际为 Buck/Boost 电路）或 Flyback.cir。无需 MCP/Python。\n\n'
     readme+='参数在 design_params.inc；实际电流 I(L1)、I(V_D1)；输出 V(out1)、反馈前 V(cap1)；\n'
@@ -197,4 +206,10 @@ def project_files(parameters,*,bundle=None):
     if asc.with_suffix('.plt').is_file():files['Flyback.plt']=asc.with_suffix('.plt').read_bytes()
     guide=resource_path('docs/BUCK_BOOST_SPICE.md')
     if guide.is_file():files['MODEL_GUIDE.md']=guide.read_bytes()
+    if settings['niso_pin_behavior']:
+        from controller_pins import attach_bus
+        if d['id']!=2:
+            attach_bus(files,'GNISO_CTRL',11,y_offset=128,symbol='NisoController')
+        probe={1:'v(ramp)',2:'v(xu_ctrl:xcore:ov) v(xu_ctrl:xcore:ratio)',3:'v(xu_ctrl:uv) v(xu_ctrl:ok)'}[d['id']]
+        files['analysis.inc']+=('\n.save '+probe+'\n').encode()
     return files

@@ -24,6 +24,48 @@ from tolerance_statistics import normalize_variables, sample_variables, summariz
 
 
 class ToleranceChecks(unittest.TestCase):
+    def test_nearly_constant_histogram_retains_samples_and_extremes(self):
+        for lo in (12., -3., 0.):
+            hi = np.nextafter(lo, np.inf)
+            data = [lo, hi]*8
+            summary = summarize_samples(data, len(data))
+            self.assertEqual(summary['histogram'], dict(edges=[lo, hi], counts=[len(data)]))
+            self.assertEqual(summary['percentile_05'], lo)
+            self.assertEqual(summary['percentile_95'], hi)
+            self.assertEqual(summary['tail_status'], 'insufficient_samples')
+        self.assertEqual(summarize_samples([3.]*9, 9)['histogram'],
+                         dict(edges=[3.,3.], counts=[9]))
+
+    def test_shared_component_checks_match_complete_snapshot(self):
+        from design_engine.calculation import build_snapshot
+        from component_management import evaluate_components
+        for case in ('90W_QR_L6565_252_442V_REFERENCE', '24W_BUCK_CAP_IMPEDANCE',
+                     '40W_CCM_3OUT_FLYBACK', '300W_LLC_HALF_HHC'):
+            with self.subTest(case=case):
+                p = load_spec(json.loads((ROOT/'examples'/(case+'.json')).read_text('utf-8-sig')))
+                limits = resolve_external_limits(p, {})
+                full = build_snapshot(p, include_loop=False)
+                expected = measurements(full, limits)
+                self.assertNotIn('component_checks', full)
+                with patch('component_management.evaluate_components', wraps=evaluate_components) as evaluate:
+                    light = build_snapshot(p, include_loop=False, for_tolerance=True)
+                    self.assertEqual(light['checks'], full['checks'])
+                    self.assertEqual(measurements(light, limits), expected)
+                    self.assertEqual(evaluate.call_count, 1)
+
+    def test_load_profiles_are_independent_on_one_unit(self):
+        from tolerance_analysis import _load, _sample_hardware
+        p = load_spec(json.loads((ROOT/'examples/40W_CCM_3OUT_FLYBACK.json').read_text('utf-8-sig')))
+        nominal = deepcopy(p)
+        path = 'outputs.0.output_capacitors.0.C'
+        sample = _sample_hardware(p, {path: 123e-6}, divider=False)
+        for ratios in ((.1,.9,.5), (.5,.5,.5), (.9,.1,1.)):
+            case = _load(dict(sample), ratios)
+            for r,rail,original in zip(ratios, case['outputs'], nominal['outputs']):
+                self.assertAlmostEqual(rail['P_out'], original['P_out']*r)
+            self.assertEqual(case['outputs'][0]['output_capacitors'][0]['C'], 123e-6)
+        self.assertEqual(p, nominal)
+
     def test_fixed_phase_margin_threshold_in_both_workflows_and_report(self):
         from tolerance_ui import normalize_profile
 

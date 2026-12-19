@@ -6,6 +6,7 @@ user design. This model excludes switch/valley transitions, sample delay,
 magnetics nonlinearity, optical feedback and valley-number changes.
 """
 import math
+from functools import lru_cache
 
 
 def _multi_context(p, op, measured):
@@ -15,7 +16,7 @@ def _multi_context(p, op, measured):
     secondary commutation solution. Fixed diode drops remain DC offsets;
     small-signal voltage ratios follow Ns_j/Ns_feedback, not Vport_j/Vport_fb.
     """
-    from isolated_outputs import selected_params
+    from isolated_outputs import feedback_view
     from output_capacitors import branches
     rails = op.get('outputs') or []
     if not rails:
@@ -24,7 +25,7 @@ def _multi_context(p, op, measured):
     children = op.get('output_ops') or []
     if len(children) != len(rails) or not 0 <= selected < len(rails):
         raise ValueError('多路QR缺少对应的各路工作点或有效反馈路')
-    q = selected_params(p, rails)
+    q = feedback_view(p, rails)
     q['outputs'] = []
     nominal = dict(op, **{key: children[selected][key] for key in
                    ('V_out','V_out_cap','I_out','P_out') if key in children[selected]})
@@ -120,14 +121,48 @@ def linearize(p, op, *, measured=None):
         point_source='measured' if measured else 'design',multi_output=multi)
 
 
+@lru_cache(maxsize=32)
+def _bank_admittance(capacitors):
+    """Return immutable ascending coefficients N, D for sum(s*C/(1+s*tau)).
+
+    Group by the *physical* RC time constant before turns-ratio referral.
+    Allow only last-bit rounding of C*ESR, not a pole-fitting tolerance.
+    """
+    groups = {}
+    key = None
+    for capacitance, tau in sorted(capacitors, key=lambda item: item[1]):
+        # e.g. 220 uF x 34 mOhm and 22 uF x 340 mOhm are both 7.48 us.
+        if key is None or (tau != key and (key == 0. or tau-key > 2*math.ulp(key))):
+            key = tau
+        groups.setdefault(key, []).append(capacitance)
+    num, den = [0.], [1.]
+    for tau, values in groups.items():
+        # N' = (1+s*tau) N + s*C D, D' = (1+s*tau) D.
+        c = math.fsum(values)
+        num.append(0.)
+        den.append(0.)
+        for j in range(len(den)-1, 0, -1):
+            num[j] += tau*num[j-1] + c*den[j-1]
+            den[j] += tau*den[j-1]
+    return tuple(num), tuple(den)
+
+
 def plant(p, op, *, measured=None):
     import control as ct
-    x=linearize(p,op,measured=measured);s=ct.tf('s')
-    admittance=0
-    for C,esr in x['capacitors']:
-        admittance += s*C/(1+s*esr*C)
-    result=(x['d_iout_d_ipk']/x['sense_gain'])/(x['output_conductance']+admittance)
-    result=ct.minreal(result,verbose=False)
+    x=linearize(p,op,measured=measured)
+    if x['multi_output']:
+        # Referral scales C by r² and ESR by 1/r². Multiplying the
+        # rounded referred values could split a repeated time constant.
+        times = [branch['C']*branch['ESR'] for bank in x['multi_output']['capacitor_banks']
+                 for branch in bank['branches']]
+    else:
+        times = [c*r for c,r in x['capacitors']]
+    bank = tuple((c,tau) for (c,_),tau in zip(x['capacitors'],times,strict=True))
+    num,den = _bank_admittance(bank)
+    gain = x['d_iout_d_ipk']/x['sense_gain']
+    g = x['output_conductance']
+    result = ct.tf([gain*d for d in reversed(den)],
+                   [g*d+n for d,n in zip(reversed(den),reversed(num))])
     if x['multi_output']:
         detail=x['multi_output']
         result._loop_metadata=dict(kind='qr-ideal-ratio-aggregate',experimental=False,

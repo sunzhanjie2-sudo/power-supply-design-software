@@ -7,6 +7,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from app_release import project_version
 from help_book_builder import build as build_help_library
+import power_kernel
+
+KERNEL_BINARIES = ([(str(ROOT/'artifacts/power-kernel/power_kernel.dll'), '.')]
+                   if power_kernel.ENABLED else [])
 
 help_dir = build_help_library()
 help_manifest = help_dir / 'manifest.json'

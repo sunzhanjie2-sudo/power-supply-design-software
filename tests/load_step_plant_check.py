@@ -64,7 +64,7 @@ class LoadStepPlantCheck(unittest.TestCase):
                 s = 2j*np.pi*np.geomspace(4, 20e3, 50)
                 admittance = sum(s*c/(1+s*c*r) for c, r in point['capacitors'])
                 expected = -1/(point['output_conductance']+admittance)
-                # The Bode transfer applies polynomial minreal cancellation.
+                # The Bode model groups equal RC factors before polynomial expansion.
                 np.testing.assert_allclose(source[0, 0](s), command(s), rtol=5e-8)
                 np.testing.assert_allclose(source[0, 1](s), expected, rtol=1e-12)
 

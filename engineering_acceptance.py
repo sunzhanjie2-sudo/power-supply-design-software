@@ -144,9 +144,11 @@ def _canonical_inputs(parameters, *, legacy=False, electrical_only=False):
     from capacitor_banks import normalize as normalize_capacitors
     p = normalize_capacitors(p)
     if p.get('outputs'):
-        from isolated_outputs import output_specs, selected_params
-        rails = output_specs(p)
-        p = selected_params(p, rails)
+        from isolated_outputs import _resolved_output_specs, feedback_view
+        rails, turns = _resolved_output_specs(p)
+        # canonical() below builds an independent tree. Here only replace
+        # top-level fields and keep the already resolved turns for this input.
+        p = feedback_view(p, rails, turns)
         p['outputs'] = [{key: value for key, value in r.items() if key != 'id'} for r in rails]
     from mos_manual import manual_platform, normalize_events
     if manual_platform(p):
@@ -203,6 +205,16 @@ def _canonical_inputs(parameters, *, legacy=False, electrical_only=False):
         simulation = {key: value for key, value in simulation.items()
                       if (simulation.get('qr_vcc_mode') or not key.startswith('qr_vcc_')
                           or key == 'qr_vcc_v') and (key != 'qr_coss_energy_pf' or value)}
+        if simulation.get('qr_pin_mode') != 2:
+            simulation.pop('qr_vff_top_k',None)
+            simulation.pop('qr_vff_bottom_k',None)
+        if not simulation.get('qr_pin_mode'):
+            simulation.pop('qr_pin_mode',None)
+        if not simulation.get('niso_pin_behavior'):
+            for key in ('niso_pin_behavior','niso_uvlo_top_k','niso_uvlo_bottom_k'):
+                simulation.pop(key,None)
+        if not simulation.get('mp_ssr_behavior'):
+            simulation={k:v for k,v in simulation.items() if not k.startswith('mp_')}
         p['spice_config'] = simulation
     if electrical_only:
         # A bound supplier model still depends on the physical part number.
@@ -329,13 +341,14 @@ def _magnetic_rows(p):
             for ref, ids in devices for key, (label, unit, comparison, limit) in common.items()]
 
 
-def _acceptance_metrics(p, calculation_checks):
+def _acceptance_metrics(p, calculation_checks, *, component_checks=None):
     """Register only the specified component limits and external targets."""
     from component_management import evaluate_components
     from acceptance_ports import criteria as output_criteria
 
     published = {key: check for checks in calculation_checks.values() for key, check in checks.items()}
-    component_checks = evaluate_components(p)['checks']
+    if component_checks is None:
+        component_checks = evaluate_components(p)['checks']
     rows = []
     for item in component_checks:
         key = item['id']
@@ -670,7 +683,7 @@ def _case_evidence(criterion, case, vin, checks, simulated, measurement, fingerp
                 calculation_error=case.get('error') or (case.get('loop_error') if criterion['id'] == 'phase_margin' else None))
 
 
-def report_snapshot(p, range_result=None, joint_record=None, spice_evidence=None):
+def report_snapshot(p, range_result=None, joint_record=None, spice_evidence=None, *, tolerance_result=None):
     """Pure completed-data projection. Never reads arbitrary paths or runs tools."""
     from config_io import decode_config
     p = decode_config(p)
@@ -763,11 +776,17 @@ def report_snapshot(p, range_result=None, joint_record=None, spice_evidence=None
         notes.append(f"设计指标{summary['design']['label']} · VCC 冷启动验证{summary['startup']['label']}。冷启动结果参与总判定。")
     summary.update(unresolved_issues=sum(issue['effective_status'] != 'closed' for issue in issues),
                    scope='判定覆盖器件规格和电源外特性，依据所列工况的有效证据。')
-    return dict(schema=SCHEMA, version=VERSION, input_fingerprint=fingerprint,
+    snapshot = dict(schema=SCHEMA, version=VERSION, input_fingerprint=fingerprint,
         rows=rows, groups=groups, criteria=copy.deepcopy(criteria), issues=issues, evidence_notes=notes,
-        calculation_matched=matched, simulation_matched=bound, startup_reference_matched=bool(startup),
+        calculation_matched=matched, calculated_endpoints=len(calculation_cases),
+        simulation_matched=bound, startup_reference_matched=bool(startup),
         summary=summary,
         config=config)
+    from operating_checks import project_review
+    if tolerance_result is None and isinstance(range_result,dict):
+        tolerance_result = range_result.get('tolerance_result')
+    return project_review(snapshot, parameters, calculation_cases, simulated, tolerance_result,
+                          simulation_supplied=bool(spice_evidence or joint_record))
 
 
 def manual_measurement(p, criterion_id, case_id, value, *, source, conditions, evidence_ref='', note='', record_id=None):

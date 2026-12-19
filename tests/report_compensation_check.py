@@ -111,7 +111,9 @@ class CompensationReportChecks(unittest.TestCase):
         actual=cap_tables[0]
         banks=[('共享输入',result['capacitors']['input'])]+[
             (f"OUT{r['id']}",r['capacitors']['output']) for r in result['outputs']]
-        expected=[(f'{label} C{i}',c) for label,bank in banks for i,c in enumerate(bank['caps'],1)]
+        # The report uses the BOM reference shared with the schematic.
+        expected=[(f'C_IN{i}' if label=='共享输入' else f'C_O{label[3:]}{chr(64+i)}',c)
+                  for label,bank in banks for i,c in enumerate(bank['caps'],1)]
         self.assertEqual(len(actual.rows),len(expected)+1)
         for row,(label,c) in zip(actual.rows[1:],expected):
             self.assertEqual(row.cells[0].text,label)

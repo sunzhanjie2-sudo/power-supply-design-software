@@ -54,12 +54,64 @@ def summarize(rails, cases, feedback):
     return summary
 
 
+def _corner(common, job, op=None):
+    from calculation_scheduler import CalculationCancelled
+    from power_stage import compute_operating_point
+    fixed, include_flyback_stress = common
+    index, vin, powers = job
+    case = dict(id=f'X{index:03d}', V_in=float(vin), powers=list(powers),
+                status='unavailable', error=None, voltages=None, actual_powers=None, D=None, modes=None)
+    if any(v<=0 for v in powers):
+        case['error']='包含 0 W 真空载；未指定泄放/预负载，当前恒阻周期模型不计算此角点。'
+    else:
+        from design_engine.snapshot_copy import snapshot_copy
+        q = snapshot_copy(fixed)
+        q['V_in']=float(vin)
+        for rail, power in zip(q['outputs'],powers):
+            rail.update(P_out=power,P_out_min=min(rail['P_out_min'],power))
+        q['P_out']=sum(powers)
+        try:
+            op = op if op is not None else compute_operating_point(q)
+            if op.get('coupled_solution') is None and op.get('acf_solution') is None:
+                raise ValueError('没有物理耦合解，不使用理想匝比替代')
+            if q['topology']=='QR-FLYBACK' and not (op.get('qr_coupled_model') or {}).get('converged'):
+                raise ValueError('QR角点缺少已验证的变频矩阵/谷底稳态解，不使用标称匝比电压代替')
+            children = op['output_ops']
+            values = [float(r['V_out']) for r in children]
+            if any(not math.isfinite(v) or v<=0 for v in values):
+                raise ValueError('解算电压无效')
+            case.update(status='ok',voltages=values,D=float(op['D']),
+                        f_sw=float(op['f_sw']) if op.get('f_sw') else None,
+                        actual_powers=[float(r['P_out']) for r in children],
+                        modes=[r.get('branch_mode',r['mode']) for r in children],
+                        residual=(op.get('coupled_model') or op['acf_model'])['normalized_residual'])
+            if q['topology']=='QR-FLYBACK':
+                model=op['qr_coupled_model']
+                case['qr_timing']={key:copy.deepcopy(model[key]) for key in
+                    ('timing_policy','valley_index','T_on','T_demag','T_ring','off_blanking_s',
+                     'frequency_hz','energy_balance_relative','design_frequency_limit_hz',
+                     'design_frequency_limit_exceeded','rcd_policy','rcd_hardware',
+                     'clamp_voltage','rcd_power_balance_W','rcd_ripple_upper_relative') if key in model}
+            if include_flyback_stress and op['topology']=='FLYBACK':
+                from flyback_clamp import rcd_components
+                clamp=rcd_components(op,q)
+                case['stress']=dict(vds=float(op['V_sw_max']),peak=float(op['I_sw_pk']),
+                    vrrm=[float(r['V_d_max']) for r in children],
+                    sense_loss=q['Rs']*float(op['I_sw_rms'])**2,
+                    clamp_loss=float(clamp['P_res']),rcd_c=float(clamp['C_snub']),
+                    rcd_r=float(clamp['R_snub']) if math.isfinite(clamp['R_snub']) else None)
+        except CalculationCancelled:
+            raise
+        except Exception as exc:
+            case.update(status='failed',error=str(exc))
+    return case
+
+
 def scan_cross_regulation(p, *, reference_result=None, voltages=None,
                           known_ops=None, cancelled=None, progress=None, include_flyback_stress=False):
     from input_voltage_range import normalize_input_voltage_spec, _cancellation_scope
     from calculation_scheduler import check_calculation_cancelled, CalculationCancelled
     from isolated_outputs import output_specs
-    from power_stage import compute_operating_point
     from loss_model import compute_design
     from analysis_workflows import pin_hardware
     base = normalize_input_voltage_spec(p)
@@ -102,56 +154,27 @@ def scan_cross_regulation(p, *, reference_result=None, voltages=None,
         result['varied_outputs']=[r['id'] for r in rails if r['P_out_min']!=r['P_out']]
         if not result['varied_outputs']:
             result['note']+='所有最小功耗等于最大功耗，未覆盖轻载变化；单点跨度为 0 不代表全负载交叉调整率为 0。'
-        for vin in vins:
-            for powers in combinations:
+        from batch_execution import ordered_units
+        from contextlib import closing
+        common = fixed, include_flyback_stress
+        # Consume cached nominal solutions locally. Their large waveform arrays
+        # are never serialized to a worker. Do not submit unsupported no-loads.
+        scheduled, ready = [], {}
+        for index, (vin, powers) in enumerate(product(vins, combinations), 1):
+            check_calculation_cancelled()
+            job = index, vin, powers
+            op = (known_ops or {}).get(vin) if powers == combinations[0] else None
+            if op is not None or min(powers) <= 0:
+                ready[index] = _corner(common, job, op)
+            else:
+                scheduled.append(job)
+        with closing(ordered_units(_corner, common, scheduled)) as solved:
+            for index in range(1, result['total_cases']+1):
                 check_calculation_cancelled()
-                case = dict(id=f'X{len(result["cases"])+1:03d}',V_in=float(vin),powers=list(powers),
-                            status='unavailable',error=None,voltages=None,actual_powers=None,D=None,modes=None)
-                if any(v<=0 for v in powers):
-                    case['error']='包含 0 W 真空载；未指定泄放/预负载，当前恒阻周期模型不计算此角点。'
-                else:
-                    q = copy.deepcopy(fixed);q['V_in']=float(vin)
-                    for rail, power in zip(q['outputs'],powers):
-                        rail.update(P_out=power,P_out_min=min(rail['P_out_min'],power))
-                    q['P_out']=sum(powers)
-                    try:
-                        nominal = all(power==rail['P_out'] for power,rail in zip(powers,rails))
-                        op = (known_ops or {}).get(vin) if nominal else None
-                        op = op if op is not None else compute_operating_point(q)
-                        if op.get('coupled_solution') is None and op.get('acf_solution') is None:
-                            raise ValueError('没有物理耦合解，不使用理想匝比替代')
-                        if q['topology']=='QR-FLYBACK' and not (op.get('qr_coupled_model') or {}).get('converged'):
-                            raise ValueError('QR角点缺少已验证的变频矩阵/谷底稳态解，不使用标称匝比电压代替')
-                        children = op['output_ops']
-                        values = [float(r['V_out']) for r in children]
-                        if any(not math.isfinite(v) or v<=0 for v in values):
-                            raise ValueError('解算电压无效')
-                        case.update(status='ok',voltages=values,D=float(op['D']),
-                                    f_sw=float(op['f_sw']) if op.get('f_sw') else None,
-                                    actual_powers=[float(r['P_out']) for r in children],
-                                    modes=[r.get('branch_mode',r['mode']) for r in children],
-                                    residual=(op.get('coupled_model') or op['acf_model'])['normalized_residual'])
-                        if q['topology']=='QR-FLYBACK':
-                            model=op['qr_coupled_model']
-                            case['qr_timing']={key:copy.deepcopy(model[key]) for key in
-                                ('timing_policy','valley_index','T_on','T_demag','T_ring','off_blanking_s',
-                                 'frequency_hz','energy_balance_relative','design_frequency_limit_hz',
-                                 'design_frequency_limit_exceeded','rcd_policy','rcd_hardware',
-                                 'clamp_voltage','rcd_power_balance_W','rcd_ripple_upper_relative') if key in model}
-                        if include_flyback_stress and op['topology']=='FLYBACK':
-                            from flyback_clamp import rcd_components
-                            clamp=rcd_components(op,q)
-                            case['stress']=dict(vds=float(op['V_sw_max']),peak=float(op['I_sw_pk']),
-                                vrrm=[float(r['V_d_max']) for r in children],
-                                sense_loss=q['Rs']*float(op['I_sw_rms'])**2,
-                                clamp_loss=float(clamp['P_res']),rcd_c=float(clamp['C_snub']),
-                                rcd_r=float(clamp['R_snub']) if math.isfinite(clamp['R_snub']) else None)
-                    except CalculationCancelled:
-                        raise
-                    except Exception as exc:
-                        case.update(status='failed',error=str(exc))
+                case = ready[index] if index in ready else next(solved)
                 result['cases'].append(case)
-                if progress:progress(len(result['cases']),result['total_cases'],case['id'])
+                if progress:
+                    progress(index, result['total_cases'], case['id'])
         result['summary']=summarize(rails,result['cases'],result['feedback_output'])
         result['successful_cases']=sum(c['status']=='ok' for c in result['cases'])
         result['complete']=result['successful_cases']==result['total_cases']

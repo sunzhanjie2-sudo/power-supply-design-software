@@ -10,6 +10,17 @@ from scipy.integrate import solve_ivp, trapezoid
 from scipy.optimize import brentq, root
 
 from llc_settings import VOLTAGE_MODE, HYBRID_MODE, validate
+from calculation_scheduler import check_calculation_cancelled
+from numerical_cache import NumericalCache
+import power_kernel
+
+
+_period_cache = NumericalCache(16)
+_plant_cache = NumericalCache(16)
+
+# Only the paired benchmark overrides this. guard_steps screens unsupported
+# networks before integration. POWER_DESIGN_KERNEL=python remains independent.
+_NATIVE_PROPAGATION = True
 
 
 def configuration(p):
@@ -80,6 +91,23 @@ class Tank:
         self.ramp = self.c['llc_hhc_ramp']
         self.resonance = 1 / (2 * math.pi * math.sqrt(self.l * self.cr))
         self.antiperiod = np.r_[-np.ones(3), np.ones(len(self.a)), ([-1] if self.rect_c else [])]
+        self._flow = None
+        self._steps = None
+        if power_kernel.ENABLED and _NATIVE_PROPAGATION:
+            from llc_propagation import guard_steps
+            self._steps = guard_steps(self)
+
+    def model_key(self):
+        """Exact half-cycle dynamics, including the individual capacitor states."""
+        if len(self.a) > 64:
+            return None
+        return (power_kernel.ENABLED, self._steps is not None, self.method,
+                self.c['control_mode'], self.c['llc_bridge'],
+                self.c['llc_fmin'], self.c['llc_fmax'], self.n, self.target, self.vin,
+                self.rload, self.vblock, self.amplitude, self.l, self.cr, self.lm,
+                self.vf2, self.rrect2, self.tank_r, self.rsw, self.ceq, self.dead,
+                self.dv, self.rect_c, self.sense, self.ramp, self.scale.tobytes(),
+                self.a.tobytes(), self.b.tobytes(), self.cv.tobytes())
 
     def current(self, x, rectifier):
         return self.n * rectifier * (x[0] - x[2])
@@ -138,6 +166,11 @@ class Tank:
 
     def half_map(self, state, duration, *, load_step=0., save=False, threshold=None):
         """Positive half-cycle, starting at the prior polarity turn-off."""
+        if power_kernel.ENABLED and self._steps is not None:
+            from llc_propagation import HalfCycle
+            if self._flow is None:
+                self._flow = HalfCycle(self, self._steps)
+            return self._flow.run(state, duration, load_step, save, threshold)
         elapsed = 0.
         x = np.r_[state, -self.amplitude]
         if not self.dead:
@@ -154,6 +187,7 @@ class Tank:
         residual_v = 2*self.amplitude if not self.dead and self.ceq else (0. if not self.dead else None)
         start_i = x[0]
         for _ in range(36):
+            check_calculation_cancelled()
             if elapsed >= duration - 1e-13:
                 break
             if bridge == 'on':
@@ -194,8 +228,11 @@ class Tank:
                 add_event('hhc', lambda t, y: self.sense*y[1] + self.ramp*max(0., t-self.dead)-threshold
                           if t >= earliest else -max(1e-9, threshold), 1)
 
-            local_bridge, local_rectifier = bridge, rectifier
-            result = solve_ivp(lambda _t, y: self.derivative(y, local_rectifier, local_bridge, load_step),
+            rhs = power_kernel.llc_interval(self, rectifier, bridge, load_step)
+            if rhs is None:
+                def rhs(_t, y, r=rectifier, b=bridge):
+                    return self.derivative(y, r, b, load_step)
+            result = solve_ivp(rhs,
                 (elapsed, stop_time), x, method=self.method, dense_output=save,
                 events=[e[1] for e in events], rtol=4e-8, atol=2e-9)
             if not result.success:
@@ -260,9 +297,19 @@ class Tank:
         period = .5 / fs
         seed = self.guess(fs)
 
+        # MINPACK repeats the initial residual and the final solution check.
+        # It can reuse and mutate its input buffer, so retain only an exact copy.
+        previous = residual = None
+
         def closure(value):
-            mapped, *_ = self.half_map(value*self.scale, period)
-            return mapped/self.scale - value
+            nonlocal previous, residual
+            check_calculation_cancelled()
+            key = value.tobytes()
+            if key != previous:
+                mapped, *_ = self.half_map(value*self.scale, period)
+                residual = mapped/self.scale - value
+                previous = key
+            return residual.copy()
 
         seeds = [seed, seed * np.r_[1., 1., 1., np.full(self.size-3, .82)]]
         if guess is not None:
@@ -335,10 +382,15 @@ def solve(p, *, points=320, charge_reference=None):
         center = charge_reference['frequency_Hz']
         initial_state = np.r_[charge_reference['state_initial'], charge_reference['v_primary_V'][0]]
 
+    model = tank.model_key()
+    period_key = (model, (center, initial_state.tobytes()) if seeded else None)
+    saved = _period_cache.get(period_key) if model is not None else None
+
     def evaluate(fs):
         if fs not in crossings:
             nearest = min(crossings, key=lambda old: abs(old-fs), default=None)
-            start = tank.fixed_point(fs, crossings[nearest][0] if nearest is not None else initial_state)
+            start = (saved[1].copy() if saved is not None and fs == saved[0] else
+                     tank.fixed_point(fs, crossings[nearest][0] if nearest is not None else initial_state))
             mapped, duration, segments, info = tank.half_map(start, .5/fs, save=True)
             average = tank.mean_output(segments, duration)
             crossings[fs] = start, average, duration, segments, info, mapped
@@ -357,6 +409,12 @@ def solve(p, *, points=320, charge_reference=None):
         # the fast model. None of these trial frequencies comes from SPICE.
         frequencies = sorted({float(np.clip(center*ratio, fmin, fmax))
                               for ratio in (.97, .995, 1., 1.005, 1.03)}, reverse=True)
+    if saved is not None:
+        # Only reuse the shooting solution. Rebuild dense segments, losses,
+        # protection checks and waveforms with the current user inputs.
+        fs = saved[0]
+        evaluate(fs)
+        frequencies = ()
     for candidate in frequencies:
         try:
             error = evaluate(candidate)
@@ -459,7 +517,7 @@ def solve(p, *, points=320, charge_reference=None):
     from llc_magnetic_model import core_linkage
     physical_vp = (wave[4] - wave[1] - (tank.tank_r+tank.rsw*(wave[8]!=0))*wave[0]
                    if tank.magnetic['integrated'] else wave[5])
-    return dict(magnetic=tank.magnetic, frequency_Hz=float(fs), period_s=total, regulation_ok=regulated and hhc_timing_ok and not protection_hit,
+    result = dict(magnetic=tank.magnetic, frequency_Hz=float(fs), period_s=total, regulation_ok=regulated and hhc_timing_ok and not protection_hit,
         setpoint_reached=regulated, loop_valid=usable_loop, output_voltage_V=vout, output_current_A=vout/tank.rload,
         output_power_W=output_power, input_voltage_V=tank.vin, input_current_A=(output_power+total_loss)/float(p['V_in']),
         input_power_W=output_power+total_loss, load_R_ohm=tank.rload, bridge_amplitude_V=tank.amplitude,
@@ -488,6 +546,9 @@ def solve(p, *, points=320, charge_reference=None):
         cr_peak_V=float(np.max(abs(raw_vcr))), cr_rms_V=math.sqrt(max(0., mean(y[1]**2))),
         switch_peak_V=tank.vin, rectifier_reverse_peak_V=float(np.max(abs(y[5])))/tank.n,
         output_ripple_V=float(np.ptp(y[6])))
+    if model is not None and saved is None and usable_loop and not failed and np.isfinite(wave).all():
+        _period_cache.put(period_key, (fs, start.copy()))
+    return result
 
 
 def load_sweep(p, fractions=(1., .5, .1)):
@@ -517,6 +578,12 @@ def _linearized_plant(p, op):
     half = .5/fs
     hybrid = tank.c['control_mode'] == HYBRID_MODE
     drive = op['hhc_threshold_V'] if hybrid else -fs
+    model = tank.model_key()
+    key = (model, fs, steady.shape, steady.dtype.str, steady.tobytes(), drive, op['output_current_A'])
+    cached = _plant_cache.get(key) if model is not None else None
+    if cached is not None:
+        matrices, radius = cached
+        return ct.ss(*(matrix.copy() for matrix in matrices)), radius
 
     def sample(state, actuation, load_step):
         limit = .5/tank.c['llc_fmin'] if hybrid else -.5/actuation
@@ -544,6 +611,9 @@ def _linearized_plant(p, op):
     inverse = np.linalg.solve(identity+a, identity)
     gain = 2/half
     full = ct.ss(gain*(a-identity) @ inverse, gain*inverse @ b, 2*c @ inverse, d-c @ inverse @ b)
+    matrices = (full.A, full.B, full.C, full.D)
+    if model is not None and np.isfinite(radius) and all(np.isfinite(m).all() for m in matrices):
+        _plant_cache.put(key, (tuple(m.copy() for m in matrices), radius))
     return full, radius
 
 

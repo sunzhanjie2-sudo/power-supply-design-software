@@ -1,0 +1,6 @@
+[
+  {"id": "lower-rds", "changes": {"Rds_on": 0.040}},
+  {"id": "gate-resistor", "changes": {"Rs_on": 4.7}},
+  {"id": "compensator", "changes": {"KP": 3600}},
+  {"id": "out2-cap", "changes": {"outputs.1.output_capacitors.0.C": 0.00033}}
+]

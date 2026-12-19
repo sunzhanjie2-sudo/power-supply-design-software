@@ -26,6 +26,10 @@ import plants
 # ----------------------------------------------------------------- spec load
 
 from design_engine.specification import load_spec
+from design_engine.variants import evaluate_variants, variant_spec
+from design_engine.selection import select_components, selected_project
+from design_engine.compensation import design_compensation, compensation_project
+from optocoupler import operating_point as optocoupler_point, read_curve as read_optocoupler_curve
 
 
 # ----------------------------------------------------------------- helpers

@@ -195,7 +195,12 @@ class DesktopLifecycle(unittest.TestCase):
             shell._inspector_vars[1].set('1')
             shell.add_bus()
             shell.link = dict(kind='bus', id='BUS-02', output=1)
-            shell.new()
+            with patch('system_workspace_ui.messagebox.askyesnocancel', return_value=None):
+                shell.new()
+            self.assertEqual(shell.link['id'],'BUS-02')
+            with patch('system_workspace_ui.messagebox.askyesnocancel', return_value=False):
+                shell.new()
+            self.assertEqual(shell._previous_project[0]['sources'][0]['name'],'新母线名称')
             self.assertIsNone(shell.link)
             shell.motion(SimpleNamespace(x=15, y=25))
             self.assertFalse(shell.canvas.find_withtag('pending'))

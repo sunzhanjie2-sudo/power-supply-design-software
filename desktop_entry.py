@@ -24,6 +24,14 @@ def main():
     if sys.argv[1:] == ['--release-check']:
         root.withdraw()
         try:
+            import power_kernel  # Validate the packaged ABI in forced C++ builds.
+            if getattr(sys, 'frozen', False):
+                import os
+                if (os.environ.get('POWER_DESIGN_KERNEL', '').lower() == 'cpp'
+                        and not power_kernel.flyback_phase_available()):
+                    raise RuntimeError('验证包缺少多绕组反激周期计算所需的数值接口')
+                from batch_execution import verify_packaged_pool
+                verify_packaged_pool()
             SystemWorkspace(root, recovery=False).initialize()
             root.update_idletasks()
         finally:

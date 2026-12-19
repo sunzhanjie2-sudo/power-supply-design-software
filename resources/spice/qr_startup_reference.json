@@ -4,71 +4,71 @@
   "cases": {
     "Vinmin": {
       "voltage": 252.0,
-      "netlist_sha256": "da9b5b2af4e36ec8e81a256abbea106b0d7b5af885ccf8ec058496259821eb7d",
+      "netlist_sha256": "694c62523e6d19349a0dc52d2f0d760714c2d8246d5afd324f530ac30bb0e2b8",
       "bias": {
         "available": true,
         "start_s": 0.0,
         "end_s": 0.65,
         "complete": true,
         "uvlo_rise_s": [
-          0.42952303218190196
+          0.42952302966695366
         ],
         "uvlo_fall_s": [],
         "uvlo_on_V": 13.5,
         "uvlo_off_V": 9.5,
-        "first_gate_s": 0.42992324215329486,
-        "takeover_s": 0.43491967569694284,
+        "first_gate_s": 0.42992323852658193,
+        "takeover_s": 0.4349198226926606,
         "vcc_min_running": {
-          "value": 12.631519317626953,
-          "time_s": 0.43292119310494986
+          "value": 12.631436347961426,
+          "time_s": 0.4329211431332586
         },
         "vcc_peak": {
           "value": 18.71113395690918,
-          "time_s": 0.46548634294827435
+          "time_s": 0.47217208215433604
         },
         "clamp_peak": {
-          "value": 0.010556728579103947,
-          "time_s": 0.46548634294827435
+          "value": 0.01055674348026514,
+          "time_s": 0.47217208215433604
         },
-        "steady_vcc_V": 18.54276664422182,
-        "steady_rectifier_A": 0.0043086667819363265,
-        "steady_startup_A": 0.0007001666723989289,
-        "steady_clamp_A": 0.002155261533988449,
+        "steady_vcc_V": 18.542764495953964,
+        "steady_rectifier_A": 0.004306948766245013,
+        "steady_startup_A": 0.0007001666812874822,
+        "steady_clamp_A": 0.0021551468905755345,
         "maintained": true
       }
     },
     "Vinmax": {
       "voltage": 442.0,
-      "netlist_sha256": "0450f42c74aa201ddc746b488c39967908947b624066dd65257b8d25e159d4d8",
+      "netlist_sha256": "5305d2d0407e5cd9d3676f56d2a81bea96f76da4f411fa5a97e2dd43489cfbaf",
       "bias": {
         "available": true,
         "start_s": 0.0,
         "end_s": 0.455,
         "complete": true,
         "uvlo_rise_s": [
-          0.23434114268458411
+          0.23434116808543315
         ],
         "uvlo_fall_s": [],
         "uvlo_on_V": 13.5,
         "uvlo_off_V": 9.5,
-        "first_gate_s": 0.23474134848220235,
-        "takeover_s": 0.24073067948848095,
+        "first_gate_s": 0.23474137062900932,
+        "takeover_s": 0.2407311146397262,
         "vcc_min_running": {
-          "value": 12.705751419067383,
-          "time_s": 0.23661835203120254
+          "value": 12.705748558044434,
+          "time_s": 0.23661841635826308
         },
         "vcc_peak": {
-          "value": 18.72981834411621,
-          "time_s": 0.2732544300115042
+          "value": 18.72978973388672,
+          "time_s": 0.2689802032573052
         },
         "clamp_peak": {
-          "value": 0.011490904726088047,
-          "time_s": 0.2732544300115042
+          "value": 0.01148949284106493,
+          "time_s": 0.2689802032573052
         },
-        "steady_vcc_V": 18.564180970550513,
-        "steady_rectifier_A": 0.005249033874515187,
-        "steady_startup_A": 0.0012758568488453058,
-        "steady_clamp_A": 0.0032300332225424873,
+        "steady_vcc_V": 18.564146797041957,
+        "steady_rectifier_A": 0.005226242411849934,
+        "steady_startup_A": 0.0012758569522313941,
+        "steady_clamp_A": 0.003228327497829081,
         "maintained": true
       }
     }

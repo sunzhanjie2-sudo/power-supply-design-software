@@ -80,8 +80,18 @@ class CapacitorBankChecks(unittest.TestCase):
                 path=Path(folder)/('bank'+suffix)
                 result=export_report(run,path);self.assertEqual(result['successful_cases'],2)
             doc=Document(Path(folder)/'bank.docx')
-            text='\n'.join(c.text for table in doc.tables for row in table.rows for c in row.cells)
-            self.assertIn('输入 C3',text);self.assertIn('输出 C4',text);self.assertIn('C_O4',text)
+            rows = [[c.text for c in row.cells] for table in doc.tables for row in table.rows]
+            from openpyxl import load_workbook
+            book = load_workbook(Path(folder)/'bank.xlsx', read_only=True, data_only=True)
+            try:
+                cells = {value for row in book['05 电容纹波'].values for value in row if value}
+            finally:
+                book.close()
+            for prefix, label, count in [('C_IN', '输入电容', 3), ('C_O', '输出电容', 4)]:
+                for index in range(1, count+1):
+                    ref = f'{prefix}{index}'
+                    self.assertTrue(any(ref in row and f'{label} {index}' in row for row in rows), ref)
+                    self.assertIn(ref, cells)
 
     def test_tk_edit_save_reload_invalid_draft_and_chart(self):
         import tkinter as tk

@@ -158,7 +158,10 @@ def create_app(*, testing=False, pcs_root=None):
 
     @app.get('/api/health')
     async def health():
-        return dict(app='power-design-local-web',version='0.2.0',release_version=release_version,local_only=True)
+        import power_kernel
+        return dict(app='power-design-local-web',version='0.2.0',release_version=release_version,
+                    local_only=True,calculation_kernel=power_kernel.BACKEND,
+                    flyback_phase_available=power_kernel.flyback_phase_available())
 
     @app.get('/api/bootstrap')
     async def initial(request: Request):

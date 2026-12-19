@@ -53,7 +53,8 @@ def worker_main(inbox, outbox, generation, operation_cancellations, folder):
                 def progress(done, total, label):
                     outbox.put(dict(id=identity, event='progress', done=done, total=total, label=label))
                 run = calculate(command['spec'], analysis='endpoints', include_loop=True,
-                    include_efficiency=True, include_cross_regulation=command.get('cross_regulation', False),
+                    include_efficiency=command['spec'].get('topology') != 'LLC',
+                    include_cross_regulation=command.get('cross_regulation', False),
                     cancelled=cancelled, progress=progress)
                 try:
                     if cancelled():
@@ -78,6 +79,8 @@ def worker_main(inbox, outbox, generation, operation_cancellations, folder):
                     filename = f"{command['chart']}-{command['case']}-{command['output']}.png"
                     path = directory/filename
                     if not path.is_file():
+                        if command['chart'] == 'efficiency':
+                            current = current.with_efficiency(cancelled=cancelled, case_id=command['case'])
                         render(current, path, command['case'], command['chart'], command['output'])
                     result = dict(path=str(path), media_type='image/png')
                 elif command['kind'] == 'export':
@@ -128,6 +131,8 @@ def worker_main(inbox, outbox, generation, operation_cancellations, folder):
                     if not path.is_file():
                         pending = directory/('pending-'+identity+'.'+suffix)
                         try:
+                            if suffix in ('json', 'docx', 'xlsx', 'html'):
+                                current = current.with_efficiency(cancelled=cancelled)
                             if suffix == 'json':
                                 current.save(pending)
                             elif suffix == 'zip':

@@ -10,6 +10,8 @@ Key references
   (Buck/Boost/Buck-Boost/Flyback CCM & DCM, RHP zero, ripple).
 """
 
+import math
+
 import numpy as np
 
 # ----------------------------------------------------------------------------
@@ -156,7 +158,7 @@ def validate_design_inputs(p):
     if not isinstance(coupling, dict) or not isinstance(coupling.get('enabled', False), bool):
         raise ValueError('coupling_config 必须为参数字典，enabled 必须为布尔值')
     for key, value in p.items():
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and not np.isfinite(value):
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and not math.isfinite(value):
             raise ValueError(f'{key} must be finite')
     positive = ['V_in','V_out','P_out','f_sw','L','C_out','Cin1','Vm','A_sense',
                 'Bmax','Bsat','J','Ku']
@@ -212,12 +214,25 @@ def _with_efficiency(p, solver):
 
 
 def compute_operating_point(p):
-    from copy import deepcopy
     from capacitor_banks import normalize
-    from isolated_outputs import selected_params
-    p=normalize(p)
+    return _projected_operating_point(normalize(p))
+
+
+def _projected_operating_point(p):
+    """Internal solve on already normalized, owned capacitor banks."""
+    from copy import deepcopy
+    from isolated_outputs import output_specs
     op=_compute_operating_point(p)
-    op['output_capacitors']=selected_params(p).get('output_capacitors')
+    # Multi-output solvers retain the validated design rails. Actual port
+    # voltages live on output_ops. A physical single-output solve can expose
+    # a synthetic rail, whose input bank still belongs to the root.
+    if p.get('outputs') and op.get('output_turns'):
+        selected = op['outputs'][int(p.get('feedback_output',1))-1]
+    else:
+        # Early-return topologies also need to reject incompatible outputs.
+        output_specs(p)
+        selected = p
+    op['output_capacitors']=deepcopy(selected.get('output_capacitors'))
     for child,rail in zip(op.get('output_ops',[]),op.get('outputs',[])):
         # Physical solvers also expose a synthetic rail for single-output
         # projects, whose capacitor bank is stored at the project root.
@@ -251,37 +266,42 @@ def _compute_operating_point(p):
         return solve(q,compute_nonllc_op(q))
     if p['topology']==TOPO_ACFFORWARD and p.get('coupling_config',{}).get('enabled'):
         from acf_periodic import solve_forward
-        nominal=compute_operating_point(dict(p,coupling_config=dict(enabled=False),_acf_predesign=True))
-        return solve_forward(p,nominal)
+        nominal=_projected_operating_point(dict(p,coupling_config=dict(enabled=False),_acf_predesign=True))
+        return solve_forward(p, nominal, _resolved_rails=nominal.get('outputs', []))
     if p.get('coupling_config', {}).get('enabled', False) and p['topology'] != TOPO_ACFFORWARD:
         # Obtain design estimates without recursively entering the circuit
         # solver.  Its solved currents, not nominal power weights, then feed
         # every waveform, loss and stress consumer.
         from coupled_flyback import solve_coupled_flyback
         from flyback_clamp import attach_clamp
-        nominal = dict(p, coupling_config=dict(enabled=False))
+        nominal = _projected_operating_point(dict(p, coupling_config=dict(enabled=False)))
         if p['topology']==TOPO_QRFLYBACK:
             from qr_coupled import solve_coupled_qr
-            solved = solve_coupled_qr(p, compute_operating_point(nominal))
+            solved = solve_coupled_qr(p, nominal, _resolved_rails=nominal.get('outputs', []))
         else:
-            solved = solve_coupled_flyback(p, compute_operating_point(nominal))
+            solved = solve_coupled_flyback(p, nominal, _resolved_rails=nominal.get('outputs', []))
+        # Any analytic residuals in the seed concern only its idealized
+        # shared triangle. The coupled solver owns its own charge check.
+        solved.pop('nominal_balance', None)
         clamp_params = dict(p,K=1.) if solved.get('coupled_model',{}).get('ideal_fallback') else p
         return attach_clamp(solved, clamp_params)
     from isolated_outputs import output_specs, compute_isolated_op
-    output_specs(p)
     if p.get('outputs') or p.get('feedback_mode','SSR')!='SSR':
+        # compute_isolated_op validates the rails and resolves turns together.
         op = compute_isolated_op(p)
-    elif p['topology'] == TOPO_QRFLYBACK:
-        op = compute_qrflyback_op(p)
-    elif p['topology'] == TOPO_ACFFORWARD:
-        from active_clamp import compute_forward_op
-        op = compute_forward_op(p)
     else:
-        op = compute_nonllc_op(p)
+        output_specs(p)  # validate empty/legacy rail and feedback settings
+        if p['topology'] == TOPO_QRFLYBACK:
+            op = compute_qrflyback_op(p)
+        elif p['topology'] == TOPO_ACFFORWARD:
+            from active_clamp import compute_forward_op
+            op = compute_forward_op(p)
+        else:
+            op = compute_nonllc_op(p)
     from voltage_nodes import attach_nodes
     if op.get('outputs'):
-        from isolated_outputs import selected_params
-        attach_nodes(op,selected_params(p))
+        from isolated_outputs import feedback_view
+        attach_nodes(op,feedback_view(p,op['outputs'],op.get('output_turns')))
     else:attach_nodes(op,p)
     from flyback_clamp import attach_clamp
     return attach_clamp(op, p)

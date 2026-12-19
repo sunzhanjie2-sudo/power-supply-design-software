@@ -6,6 +6,7 @@ modules are deliberately reused rather than translated into another language.
 from __future__ import annotations
 
 import copy
+from functools import lru_cache
 from datetime import datetime, timezone
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
@@ -20,6 +21,7 @@ from typing import Any, Callable, Literal
 
 from . import CONTRACT_VERSION, MODEL_VERSION
 from .contracts import content_hash, json_value
+from .snapshot_copy import snapshot_copy
 
 Analysis = Literal['selected', 'endpoints']
 CancelCallback = Callable[[], bool]
@@ -41,7 +43,9 @@ def _parameters(spec):
     from .catalog import parameter_catalog
     from power_stage import validate_design_inputs
     try:
-        p = copy.deepcopy(load_spec(copy.deepcopy(spec)))
+        # load_spec builds on private defaults. Detach user-supplied nested
+        # values at entry, before decoding any optional model configuration.
+        p = load_spec(snapshot_copy(spec))
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError) as exc:
         raise SpecValidationError([dict(field='$', code='decode', message=str(exc))]) from exc
     issues = []
@@ -92,6 +96,16 @@ def validate_spec(spec: dict[str, Any]) -> dict[str, Any]:
         return dict(ok=False, spec=None, issues=exc.issues, scope='input-validation-only')
 
 
+@lru_cache(maxsize=6)
+def _runtime_version(name):
+    """Installed dependencies are fixed for this interpreter's lifetime.
+
+    Store only successful lookups. Missing metadata is retried, and each
+    snapshot owns its own package map. Never cache user files or evidence.
+    """
+    return version(name)
+
+
 def _provenance(spec):
     from capacitor_impedance import active_curve
     root = Path(__file__).resolve().parents[1]
@@ -107,12 +121,21 @@ def _provenance(spec):
              'mos_manual.py', 'device_curve_sources.py', 'config_io.py', 'component_management.py',
              'parasitics.py', 'parasitic_ringing.py', 'switching_stress.py', 'examples/40W_CCM_FLYBACK.json')
     paths = [root / name for name in names] + sorted((root / 'design_engine').glob('*.py'))
-    sources = {path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-               for path in paths if path.is_file()}
+    sources = {}
+    for path in paths:
+        try:
+            data = path.read_bytes()
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            continue  # Frozen builds may omit all source files.
+        except PermissionError:
+            if path.is_dir():
+                continue  # Windows reports directory reads as access denied.
+            raise
+        sources[path.relative_to(root).as_posix()] = hashlib.sha256(data).hexdigest()
     packages = {}
     for name in ('numpy', 'scipy', 'control', 'matplotlib', 'python-docx', 'openpyxl'):
         try:
-            packages[name] = version(name)
+            packages[name] = _runtime_version(name)
         except PackageNotFoundError:
             packages[name] = None
     curves = {key: content_hash(json_value(spec[key])) for key in
@@ -127,7 +150,7 @@ def _provenance(spec):
                 curves[f'{label}.{index}'] = content_hash(json_value(curve))
     return dict(model_version=MODEL_VERSION,
                 code_fingerprint=content_hash(sources) if sources else None,
-                source_complete=all((root/name).is_file() for name in names),
+                source_complete=all(name in sources for name in names),
                 source_hashes=sources, python=platform.python_version(), packages=packages,
                 curve_hashes=curves, provenance_scope='available-source-files; not a physical accuracy certificate')
 
@@ -141,30 +164,42 @@ def prepare_endpoint_bundle(parameters: dict[str, Any], *, cancelled: CancelCall
     Exporters receive this completed bundle and must not redesign the hardware.
     """
     from input_voltage_range import calculate_input_endpoints
-    from calculation_scheduler import calculate_report_efficiency_curve, CalculationCancelled
+    from calculation_scheduler import CalculationCancelled
     cancel = cancelled if cancelled is not None else lambda: False
-    bundle = calculate_input_endpoints(copy.deepcopy(parameters), include_loop=include_loop,
+    # calculate_input_endpoints detaches the entire input at its boundary.
+    bundle = calculate_input_endpoints(parameters, include_loop=include_loop,
         include_cross_regulation=include_cross_regulation, cancelled=cancel, progress=progress)
     if include_efficiency:
-        from calculation_scheduler import parameter_signature
-        from mos_manual import distinct_endpoints
-        efficiency_curves = {}
-        for case in bundle['cases']:
-            if cancel():
-                raise CalculationCancelled()
-            if case.get('result') is not None and not case.get('error'):
-                electrical = dict(case['p'])
-                if not distinct_endpoints(electrical):
-                    electrical.pop('input_voltage_case', None)
-                coupled = bool(case['result']['op'].get('coupled_model'))
-                key = (parameter_signature(electrical), coupled)
-                if key not in efficiency_curves:
-                    efficiency_curves[key] = calculate_report_efficiency_curve(
-                        dict(p=case['p'], coupled=coupled), cancel)
-                case['efficiency_curve'] = copy.deepcopy(efficiency_curves[key])
+        _prepare_efficiency(bundle, cancel)
     if cancel():
         raise CalculationCancelled()
     return bundle
+
+
+def _prepare_efficiency(bundle, cancel, case_id=None):
+    """Use the same load grid and fixed hardware for eager and deferred scans."""
+    from calculation_scheduler import calculate_report_efficiency_curve, CalculationCancelled
+    from calculation_scheduler import parameter_signature
+    from mos_manual import distinct_endpoints
+    efficiency_curves = {}
+    for case in bundle['cases']:
+        if cancel():
+            raise CalculationCancelled()
+        if case.get('result') is not None and not case.get('error'):
+            electrical = dict(case['p'])
+            if not distinct_endpoints(electrical):
+                electrical.pop('input_voltage_case', None)
+            coupled = bool(case['result']['op'].get('coupled_model'))
+            key = (parameter_signature(electrical), coupled)
+            if case.get('efficiency_curve') is not None:
+                efficiency_curves[key] = case['efficiency_curve']
+                continue
+            if case_id is not None and case['id'] != case_id:
+                continue
+            if key not in efficiency_curves:
+                efficiency_curves[key] = calculate_report_efficiency_curve(
+                    dict(p=case['p'], coupled=coupled), cancel)
+            case['efficiency_curve'] = copy.deepcopy(efficiency_curves[key])
 
 
 def _public_result(value, include_waveforms):
@@ -189,15 +224,30 @@ class DesignRun:
     """
     def __init__(self, spec: dict[str, Any], bundle: dict[str, Any],
                  analysis: Analysis, options: dict[str, bool]):
-        self._spec = copy.deepcopy(spec)
-        self._bundle = copy.deepcopy(bundle)
+        self._spec = snapshot_copy(spec)
+        self._bundle = snapshot_copy(bundle)
         self._analysis = analysis
         self._options = dict(options)
         self._created = datetime.now(timezone.utc).isoformat()
         self._provenance = _provenance(self._spec)
 
     def runtime_bundle(self) -> dict[str, Any]:
-        return copy.deepcopy(self._bundle)
+        return snapshot_copy(self._bundle)
+
+    def with_efficiency(self, *, cancelled=None, case_id=None):
+        """Return a new prepared snapshot, retaining the original on cancellation."""
+        if self._options['include_efficiency']:
+            return self
+        from input_voltage_range import _cancellation_scope
+        cancel = cancelled if cancelled is not None else lambda: False
+        with _cancellation_scope(cancel):
+            prepared = copy.copy(self)
+            prepared._bundle = self.runtime_bundle()
+            _prepare_efficiency(prepared._bundle, cancel, case_id)
+            complete = all(c.get('error') or c.get('result') is None or c.get('efficiency_curve') is not None
+                           for c in prepared._bundle['cases'])
+            prepared._options = dict(self._options, include_efficiency=complete)
+        return prepared
 
     def report_preview(self):
         """Bounded measurements and waveform samples for a live report view."""
@@ -488,7 +538,7 @@ def calculate_parameters(parameters: dict[str, Any], *, analysis: Analysis = 'se
     from .calculation import build_snapshot
     options = dict(include_loop=include_loop, include_cross_regulation=include_cross_regulation if analysis == 'endpoints' else False,
                    include_efficiency=include_efficiency)
-    p = copy.deepcopy(parameters)
+    p = snapshot_copy(parameters)
     with _cancellation_scope(cancelled):
         if analysis == 'endpoints':
             bundle = prepare_endpoint_bundle(p, cancelled=cancelled, progress=progress, **options)

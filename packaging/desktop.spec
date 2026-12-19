@@ -2,7 +2,7 @@
 from pathlib import Path
 import sys
 sys.path.insert(0, SPECPATH)
-from bundle_common import ROOT, DATA, EXCLUDES, windows_version
+from bundle_common import ROOT, DATA, EXCLUDES, KERNEL_BINARIES, windows_version
 import gmsh
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 field_data = [(str(ROOT/'transformer_field_runtime'/name), 'transformer_field_runtime')
@@ -14,7 +14,7 @@ field_data += [(str(ROOT/'resources/transformer_preview'), 'resources/transforme
 field_data += [(str(ROOT/'resources/core_shapes'), 'resources/core_shapes')]
 field_data += [(str(ROOT/'transformer_field_runtime/THIRD_PARTY'), 'transformer_field_runtime/THIRD_PARTY')]
 a = Analysis([str(ROOT/'desktop_entry.py')],pathex=[str(ROOT)],
-    binaries=[(str(gmsh.libpath), '.')],datas=DATA+field_data+[
+    binaries=KERNEL_BINARIES+[(str(gmsh.libpath), '.')],datas=DATA+field_data+[
         (str(ROOT/'resources/help/operations'), 'resources/help/operations')],
     hiddenimports=['matplotlib.backends.backend_tkagg','matplotlib.backends.backend_agg','matplotlib.backends.backend_svg',
                    'scipy.signal','control','docx','field_worker','transformer_preview_host','cot_ui_schema',

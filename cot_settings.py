@@ -15,7 +15,7 @@ CONFIG_DEFAULTS = dict(model='cadence_pi', controller_reference='generic',
                        balance_gain_v_per_a=0., balance_bandwidth_hz=10000., balance_max_duty=.05,
                        phase_limit_A=0., limit_delay_s=20e-9, fault_mode='cycle',fault_delay_s=.0002,
                        hiccup_s=.002,uvlo_on_V=0.,uvlo_off_V=0.,ovp_V=0.,dead_time_s=0.,
-                       light_load='forced',source_resistance_ohm=0.,source_inductance_H=0.,
+                       light_load='forced',shed_below_A=0.,restore_above_A=0.,source_resistance_ohm=0.,source_inductance_H=0.,
                        source_rise_s=0.,
                        prebias_V=0.,shutdown_s=0.,load_mode='resistance',load_rise_s=1e-6,
                        body_diode_V=.7,body_qrr_C=0.,vcc_uvlo_V=0.,phase_imbalance_limit_pct=10.)
@@ -56,6 +56,11 @@ def configuration(p):
     if cfg['uvlo_off_V']>cfg['uvlo_on_V']:
         raise ValueError('UVLO 关断阈值不可高于启动阈值')
     count = int(p.get('buck_phases',1))
+    if cfg['shed_below_A'] or cfg['restore_above_A']:
+        if count<2 or cfg['light_load']!='diode_emulation':
+            raise ValueError('动态减相需要多相 Buck，并将轻载运行方式设为二极管仿真')
+        if not 0<cfg['shed_below_A']<cfg['restore_above_A'] or cfg['current_filter_hz']<=0:
+            raise ValueError('动态减相需要 0 < 减相电流 < 恢复电流，且总电流滤波带宽大于零')
     rows = cfg.get('phase_parameters')
     if rows is None:
         rows = [{} for _ in range(count)]

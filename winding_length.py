@@ -2,7 +2,7 @@
 
 import math
 
-from core_shape_catalog import get_core_shape
+from core_shape_catalog import winding_dimensions
 from transformer_preview_scene import nominal_winding_window, resolve_winding_placement
 from winding_layout import assess_winding_window, iter_bundle_records
 
@@ -114,7 +114,7 @@ def resolve_winding_lengths(core_name, core, windings, winding_config=None):
     Explicit terminal leads are accounted for separately from mean turn length.
     """
     try:
-        shape = get_core_shape(core_name) or {}
+        shape = winding_dimensions(core_name)
     except (OSError, ValueError):
         shape = {}
     cfg, estimated_window = nominal_winding_window(winding_config or {}, shape)

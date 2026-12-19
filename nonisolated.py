@@ -31,6 +31,9 @@ PROFILES={1:dict(name='TPS40200 参考 · Buck 电压模式',topology='BUCK',mod
           3:dict(name='LM5022 参考 · Boost 峰值电流',topology='BOOST',mode='Peak Current Mode',ref=1.25,offset=1.4,scale=1/3,vmin=6.,vmax=60.)}
 SETTINGS={
  'niso_profile':(0.,0.,3.,'Buck/Boost 控制器原型，0=未启用',''),
+ 'niso_pin_behavior':(0.,0.,1.,'控制器引脚与保护',''),
+ 'niso_uvlo_top_k':(36.,.01,10000.,'LM5022 母线到 UVLO 上臂','kΩ'),
+ 'niso_uvlo_bottom_k':(10.,.01,10000.,'LM5022 UVLO 下臂','kΩ'),
  'niso_ramp_ratio':(.1,.001,1.,'Buck 电压模式：斜坡幅值 / 输入电压',''),
  'niso_ith_gain':(.05,.001,1.,'LTC3864 参考：ITH 至 CS 等效指令增益（可配置近似）','V/V'),
  'niso_lm_cs_resistor':(0.,0.,10000.,'LM5022 外部 CS 滤波串阻（影响斜坡）','Ω'),
@@ -80,6 +83,7 @@ def reference_settings(number,current):
     from spice_export import normalize_settings
     result=normalize_settings(current)
     reference=preset(number)
+    result['niso_pin_behavior']=1.
     result.update({key:reference[key] for key in REFERENCE_KEYS})
     return normalize_settings(result)
 

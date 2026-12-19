@@ -18,6 +18,8 @@ Tools (all take/return JSON strings):
     load_transient(spec,di) load-step ΔV estimate (ESR + capacitive terms)
     autotune_loop(spec,fc,pm) K-factor compensator design (BUCK)
     list_parameters()       parameter names/defaults for building a spec
+    evaluate_variants(spec_json,variants_json)  SI parameter discovery and batch comparison
+    design_compensation(spec_json,targets_json)  preferred RC values and discrete corner checks
 """
 
 import json
@@ -26,6 +28,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from runtime_resources import configure_numeric_threads
+configure_numeric_threads()
+
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 import design_api  # noqa: E402
@@ -33,7 +38,7 @@ import design_api  # noqa: E402
 mcp = FastMCP("psu-designer")
 
 _SPEC_HINT = ("spec keys follow the GUI defaults (DEFAULT_PARAMS): topology "
-              "{'BUCK','BOOST','BUCK-BOOST','FLYBACK','QR-FLYBACK','ACF-FORWARD'}, V_in, V_out, "
+              "{'BUCK','BOOST','BUCK-BOOST','FLYBACK','QR-FLYBACK','ACF-FORWARD','LLC'}, V_in, V_out, "
               "P_out, f_sw, L, C_out, Rc, N (flyback), Rds_on, Vf_diode, "
               "pm_target ...  SI values or {'v': x, 'u': 'k'} objects.")
 
@@ -117,6 +122,64 @@ def parameter_schema() -> str:
 
 
 @mcp.tool()
+def evaluate_variants(spec_json: str, variants_json: str = '[]') -> str:
+    """List editable SI paths for this spec, or compare a baseline and up to 32 designs.
+
+    First omit variants_json to discover paths and units. Then pass a JSON
+    array such as [{"id":"q1","changes":{"Rds_on":0.045}}]. Indices start at
+    zero. Use absolute values. Each variant starts from the original spec.
+    Check results[].cases at both input endpoints, including review and undefined.
+    ok means solved only. No cross-regulation scan, simulation or final acceptance.
+    """
+    try:
+        value = design_api.evaluate_variants(json.loads(spec_json), json.loads(variants_json))
+    except ValueError as exc:
+        value = dict(ok=False, error='invalid_json', message=str(exc))
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+@mcp.tool()
+def select_components(spec_json: str, plan_json: str = '') -> str:
+    """Find capacitor slots and catalog parts, then compare at most 32 combinations.
+
+    Omit plan_json for discovery. Example plan:
+    {"capacitors":{"C_O1A":["EEUFR1H221","EEUFR1H471"]},
+     "parameters":{"Rs_on":[4.7,6.8]},"objective":"ripple_V"}.
+    Use exact slots and model keys from discovery. All resistances in ohms.
+    Inspect acceptance, exclusions and rejected rows. 'keep' retains the
+    baseline, 'review' has no winner. No files written or simulations run.
+    """
+    try:
+        plan = json.loads(plan_json) if plan_json else None
+        if plan_json and not isinstance(plan,dict):
+            raise ValueError('选型计划需要 JSON 对象')
+        value = design_api.select_components(json.loads(spec_json), plan)
+    except ValueError as exc:
+        value = dict(ok=False, error='invalid_json', message=str(exc))
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+@mcp.tool()
+def design_compensation(spec_json: str, targets_json: str = '{}') -> str:
+    """Select physical compensator parts for conventional type II/III feedback.
+
+    Optional target keys: fc_Hz, pm_deg, transient_V, band_pct, r_pct, c_pct,
+    gain_pct (reference CTR or gm). For TL431 add opto={"model":"VO617A",
+    "temp_C":25,"cold_C":0,"hot_C":75,"pullup_V":10,"vce_V":5,"r_bias_ohm":1000}
+    to search with conditional LED bias and temperature. Verify the assumed
+    collector working voltage and reference CTR. Check status, selection.cases, selection.corners,
+    notes and excluded. Only merge updates into a copy on status selected.
+    Discrete compensation corners do not imply full engineering acceptance.
+    No file writes. PSR, COT and LLC use separate tuning methods.
+    """
+    try:
+        value = design_api.design_compensation(json.loads(spec_json), json.loads(targets_json))
+    except ValueError as exc:
+        value = dict(ok=False, error='invalid_json', message=str(exc))
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+@mcp.tool()
 def design_snapshot(spec_json: str, analysis: str = 'selected') -> str:
     """Versioned strict-JSON snapshot. analysis: selected or endpoints.
 
@@ -134,4 +197,11 @@ def design_snapshot(spec_json: str, analysis: str = 'selected') -> str:
 
 
 if __name__ == '__main__':
+    if sys.platform == 'win32':
+        # Native BLAS/ARPACK initializers can block after the stdio reader
+        # starts. Load the libraries used by the solver and tolerance catalog
+        # before opening the transport, without running any design.
+        import scipy.integrate
+        import scipy.signal
+        import scipy.stats
     mcp.run()

@@ -186,6 +186,10 @@ def _summary_html(snapshot, evidence_columns, coverage, *, lead=''):
     keys = endpoint_ids(evidence_columns)
     occurrences = sum(item['cases'][key]['status']=='review' for item in snapshot['rows'] for key in keys)
     scope = '固定输入' if len(keys) == 1 else f'两端合计 {occurrences} 项次超限'
+    if summary.get('blockers'):
+        scope='稳态读数仅供试算'
+    elif summary.get('boundary_issue'):
+        scope='容差超限 · '+_text(summary['boundary_issue'])
     groups = ''.join(
         _pill(group['summary']['state'],group['title']+' · '+group['summary']['label'])
         for group in snapshot['groups'])
@@ -195,7 +199,7 @@ def _summary_html(snapshot, evidence_columns, coverage, *, lead=''):
     notes = ''.join(f'<p class="muted">{_text(note)}</p>' for note in
                     (*snapshot['evidence_notes'],missing_evidence_note(snapshot)) if note)
     return ('<section class="panel" id="review"><div class="section-heading"><h2>评审结论</h2>'
-            f'<span class="pills">{groups}</span></div>{lead}<p class="summary-line">{_pill(summary["state"])} '
+            f'<span class="pills">{groups}</span></div>{lead}<p class="summary-line">{_pill(summary["state"],summary["label"])} '
             f'{len(snapshot["rows"])} 项独立指标 · {scope}</p>'
             + _risk_map(snapshot, evidence_columns)
             + _table(SUMMARY_HEADERS,[row for _,row in failed],first_links=[key for key,_ in failed],compact=True)
@@ -417,6 +421,8 @@ def _write_html_page(path, *, title, navigation, body, labels, views, context=''
 
 def export_input_range_html(path, range_result, *, compensation_state=None, mos_real_time=False, tolerance_result=None,
                             progress=None):
+    if tolerance_result is not None:
+        range_result=dict(range_result,tolerance_result=tolerance_result)
     base = range_result['base_spec']
     snapshot = acceptance_snapshot(base,range_result)
     columns, _ = acceptance_columns(snapshot,range_result)

@@ -14,8 +14,8 @@ DEFAULTS = dict(psr_Na=0.,psr_aux_target=9.,psr_RfbH=47e3,psr_RfbL=0.,
 def design_psr(p,op,transformer=None):
     if p.get('feedback_mode','SSR')!='PSR-MP6005': return None
     if op['topology']!='FLYBACK': raise ValueError('MP6005 PSR 仅用于固定频率反激')
-    from isolated_outputs import selected_params
-    q = selected_params(p)
+    from isolated_outputs import feedback_view
+    q = feedback_view(p)
     v = {k:float(p.get(k,x)) for k,x in DEFAULTS.items()}
     for k,x in v.items():
         if not math.isfinite(x) or x<0: raise ValueError(f'{k} 必须为有限非负值')

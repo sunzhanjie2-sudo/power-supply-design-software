@@ -60,7 +60,7 @@ def primary_mos_role(p):
 def controller_reference(p):
     """A selected IC reference, never an invented pin-level circuit."""
     if p.get('topology') == 'LLC':
-        from llc_ui import llc_controller_reference
+        from llc_symbols import llc_controller_reference
         return llc_controller_reference(p)
     from cot_settings import active
     if active(p):
@@ -143,14 +143,14 @@ def blocking_ref(ref):
     return ref in ('D_IN', 'D_OUT') or ref.startswith('D_B') and ref[3:].isdigit()
 
 
-def component_registry(p, res=None):
+def component_registry(p, res=None, *, _rails=None):
     """Active physical/reference designators only; no solve, no virtual loads.
 
     Retired topology/output drafts are kept in saved items but not displayed or
     checked. Multi-output capacitors/rectifiers have independent identities.
     """
     if p.get('topology') == 'LLC':
-        from llc_ui import llc_component_rows
+        from llc_symbols import llc_component_rows
         return [row for row in llc_component_rows(p) if row['kind'] != 'load']
     rows = []
     from cot_settings import active
@@ -187,7 +187,7 @@ def component_registry(p, res=None):
     multi_refs = bool(isolated and (p.get('outputs') or p.get('feedback_mode') == 'PSR-MP6005'))
     if multi_refs:
         from isolated_outputs import output_specs
-        rails = output_specs(p) or [dict(p, id=1)]
+        rails = _rails if _rails is not None else output_specs(p) or [dict(p, id=1)]
     else:
         rails = [dict(p, id=1)]
     for rail in rails:
@@ -413,14 +413,17 @@ def stress_map(p, res):
     return data
 
 
-def evaluate_components(p, res=None):
+def evaluate_components(p, res=None, *, checks_only=False, _rails=None):
+    """Resolve the same stress checks, optionally skipping display-only fields."""
     config = normalize_management(p.get('component_management'))
     data = stress_map(p, res) if res else {}
     rows, checks = [], []
-    for component in component_registry(p, res):
+    # res adds topology drawing labels only. Electrical data comes from
+    # stress_map above in both paths, including per-designator ratings.
+    for component in component_registry(p, None if checks_only else res, _rails=_rails):
         ref, kind = component['ref'], component['kind']
         item = config['items'].get(ref, {})
-        row = dict(component, **{key:copy.deepcopy(item.get(key)) for key in (*TEXT_FIELDS, *RATING_FIELDS, 'capacitor_type')})
+        row = {} if checks_only else dict(component, **{key:copy.deepcopy(item.get(key)) for key in (*TEXT_FIELDS, *RATING_FIELDS, 'capacitor_type')})
         if blocking_ref(ref):
             row['reverse_test_V'] = item.get('reverse_test_V')
             if res and row['reverse_test_V'] is not None:
@@ -468,6 +471,9 @@ def evaluate_components(p, res=None):
         if kind in ('mos', 'diode') and item.get('current_peak_A') is not None:
             check('current_peak', kind+'_current_peak', 'current_peak_A', 'A',
                   note='填写适用温度、脉宽、占空比和重复频率的峰值限值。单次浪涌额定不适用于此项。')
+        checks.extend(row_checks)
+        if checks_only:
+            continue
         missing = [label for key,label in [('manufacturer','厂家'),('model','型号'),('package','封装')] if not item.get(key)]
         row['identity_missing'] = missing
         row['checks'] = row_checks
@@ -476,7 +482,8 @@ def evaluate_components(p, res=None):
                         'pass' if row_checks else 'na')
         row['status'] = STATUS[row['state']]
         rows.append(row)
-        checks.extend(row_checks)
+    if checks_only:
+        return dict(checks=checks)
     active = {r['ref'] for r in rows}
     from model_credibility import grades
     grades(p, rows, config['items'])
