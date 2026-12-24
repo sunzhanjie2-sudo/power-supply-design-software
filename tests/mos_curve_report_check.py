@@ -23,12 +23,13 @@ from power_charts import draw_power_switching
 
 
 def run():
-    folder=ROOT/'_tmp_mos_curve_qa';folder.mkdir(exist_ok=True)
+    folder=ROOT/'artifacts'/'mos-curve-qa';folder.mkdir(parents=True,exist_ok=True)
     p=load_spec(json.loads((ROOT/'examples/40W_CCM_FLYBACK.json').read_text(encoding='utf-8')))
     curve=read_curve_candidates(ROOT/'examples/MOS_CURVE_DEMO_OUTPUT_FAMILY.csv')[0]
     curve['name']='格式验证示例（非真实器件）'
     curve['conditions']='Tj=25 °C；固定 Vds=2 V 切片；仅用于导出验证'
-    p.update(V_in_min=20.,V_in_max=40.,mos_miller_mode='curve',mos_miller_curve=curve,mos_curve_vds=2.)
+    p.update(V_in_min=20.,V_in_max=40.,mos_miller_mode='curve',mos_miller_curve=curve,mos_curve_vds=2.,
+             device_curve_settings={'mode':'fixed','overrides':{'Q1:transfer':'curve'}})
     bundle=calculate_input_endpoints(p,include_loop=False,include_cross_regulation=False)
     doc=new_document('MOS 曲线查值工作点核算','20 V 与 40 V 输入端点','MOS 开关工作点')
     gates=[]
@@ -47,6 +48,9 @@ def run():
         case['efficiency_curve']=dict(fracs=[1.],etas=[result['eta']],modes=[result['op']['mode']],failures=[])
     assert gates[0]['Vgp_on']!=gates[1]['Vgp_on'] and gates[0]['Vgp_off']!=gates[1]['Vgp_off']
     doc.save(folder/'MOS曲线查值核算验证.docx')
+    filename='MOS_CURVE_DEMO_OUTPUT_FAMILY.csv'
+    sources=[item.text for item in doc.paragraphs if filename in item.text]
+    assert len(sources)==2 and all(curve['import_file']['sha256'] in item for item in sources)
     assert len(doc.element.xpath('.//m:oMath'))==10
     exported=export_input_range_xlsx(folder/'MOS曲线查值_双端点验证.xlsx',bundle)
     with ZipFile(folder/'MOS曲线查值_双端点验证.xlsx') as z:
@@ -55,10 +59,16 @@ def run():
         sheet=ET.fromstring(z.read(f'xl/worksheets/sheet{names.index("03 功率级与开关波形")+1}.xml'))
         text=''.join(sheet.itertext())
         assert text.count('计算平台电压')==2 and '曲线查值' in text
-        assert text.count('MOS_CURVE_DEMO_OUTPUT_FAMILY.csv')==2 and curve['import_file']['sha256'] in text
+        # Identical provenance spans both endpoint columns in the workbook.
+        cells={cell.get('r'):''.join(cell.itertext()) for cell in sheet.findall('.//{*}c')}
+        origin,=[addr for addr,t in cells.items() if filename in t]
+        assert curve['import_file']['sha256'] in cells[origin]
+        assert origin+':Q'+origin[1:] in {m.get('ref') for m in sheet.findall('.//{*}mergeCell')}
         assert '2 V' in text and '固定' in text
-        for gate in gates:
-            assert any(value(gate['Vgp_on'],'V').split(' ')[0] in t for t in sheet.itertext())
+        for col,gate in zip(('E','N'),gates):
+            row,=[int(addr[1:]) for addr,t in cells.items() if t=='计算平台电压' and addr.startswith(col)]
+            for offset,key in enumerate(('Vgp_on','Vgp_off'),1):
+                assert cells[col+str(row+offset)]==value(gate[key],'V').split(' ')[0]
     (folder/'endpoints.json').write_text(json.dumps(gates,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf-8')
     print(json.dumps(exported,ensure_ascii=False),flush=True)
 

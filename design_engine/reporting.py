@@ -25,6 +25,9 @@ def _design_checks(p, res):
 def report_for_result(p, res, user_spec=None, range_snapshot=None):
     """Serialize an already calculated snapshot without redesigning hardware."""
     user_spec = copy.deepcopy(user_spec if user_spec is not None else p)
+    if res.get('lut_projection'):
+        from device_lut_models import projected
+        p=projected(p,res)
 
     op, wf = res['op'], res['wf']
     md = res.get('mag') or {}
@@ -176,4 +179,6 @@ def report_for_result(p, res, user_spec=None, range_snapshot=None):
             min=user_spec['V_in_min'], max=user_spec['V_in_max'],
             selected=user_spec['input_voltage_case'], V_in=p['V_in'],
             hardware_reference='Vinmin', hardware=range_snapshot['hardware'])
+    if res.get('device_lut_usage'):
+        report['device_lut_usage']=copy.deepcopy(res['device_lut_usage'])
     return report

@@ -9,7 +9,50 @@
 #define API extern "C" __attribute__((visibility("default")))
 #endif
 
-API int power_kernel_abi() { return 11; }
+API int power_kernel_abi() { return 12; }
+
+// Rectilinear grid, last index fastest. All coordinates have been checked
+// against the measured domain. A singleton or exact match costs one sample.
+API int device_lookup(int dims, int count, const int* sizes, const double* axes,
+                      const double* data, const double* queries, double* result) {
+    if (dims<1 || dims>6 || count<1 || count>65536) return -1;
+    int stride[6], base[6], n=1, offset=0;
+    for (int d=dims-1; d>=0; --d) {
+        if (sizes[d]<1 || sizes[d]>100000/n) return -1;
+        stride[d]=n; n*=sizes[d];
+    }
+    for (int d=0; d<dims; ++d) { base[d]=offset; offset+=sizes[d]; }
+    for (int k=0; k<count; ++k) {
+        int indices[64]={0}, terms=1;
+        double weights[64]={1.};
+        for (int d=0; d<dims; ++d) {
+            const double* axis=axes+base[d];
+            const double x=queries[k*dims+d];
+            int l=0, h=sizes[d]-1;
+            if (!(x>=axis[0] && x<=axis[h])) return -2;
+            while (l<h) {
+                int mid=(l+h)/2;
+                if (axis[mid]<x) l=mid+1; else h=mid;
+            }
+            if (axis[l]==x) {
+                for (int j=0; j<terms; ++j) indices[j]+=l*stride[d];
+                continue;
+            }
+            const double a=(x-axis[l-1])/(axis[l]-axis[l-1]);
+            for (int j=0; j<terms; ++j) {
+                indices[j]+=(l-1)*stride[d];
+                indices[j+terms]=indices[j]+stride[d];
+                weights[j+terms]=weights[j]*a;
+                weights[j]*=1.-a;
+            }
+            terms*=2;
+        }
+        double y=0.;
+        for (int j=0; j<terms; ++j) y+=weights[j]*data[indices[j]];
+        result[k]=y;
+    }
+    return 0;
+}
 
 namespace {
 constexpr int max_size = 64;

@@ -39,7 +39,8 @@ class ModelPrecisionUI(unittest.TestCase):
 
     def setUp(self):
         self.errors.clear()
-        self.app.load_isolated_example('24W_BUCK_VM_TPS40200.json')
+        # Preserve coverage of an existing, unbound file and its first import.
+        self.app._apply_config(json.loads((ROOT/'examples/24W_BUCK_VM_TPS40200.json').read_bytes()))
         self.assertTrue(self.app.update_all(), self.app.status_var.get())
         self.hub.reset()
         self.app._show_precision_page('grades')
@@ -48,6 +49,44 @@ class ModelPrecisionUI(unittest.TestCase):
     def tearDown(self):
         self.root.update()
         self.assertFalse(self.errors)
+
+    def test_example_mode_buttons_and_roundtrip(self):
+        a = self.app
+        for filename in ('24W_BUCK_VM_TPS40200.json','24W_BUCK_CAP_IMPEDANCE.json',
+                         '300W_LLC_HALF_HHC.json','90W_QR_L6565_252_442V_REFERENCE.json',
+                         '96W_BUCK_COT_4PH.json'):
+            with self.subTest(filename=filename), patch('tkinter.messagebox.showerror', side_effect=AssertionError):
+                a.load_isolated_example(filename)
+                self.assertEqual(a._example_mode.get(),'multi')
+                self.assertFalse(a._legacy_curve_choices.winfo_manager())
+                original = json.loads(json.dumps(a._device_luts))
+                values = {}
+                for mode in ('multi','fixed','curve','multi'):
+                    a._example_buttons[mode].invoke()
+                    self.root.update()
+                    self.assertEqual(a._example_mode.get(),mode)
+                    saved = json.loads(json.dumps(a._config_dict()))
+                    a._apply_config(saved)
+                    self.assertTrue(a.update_all(), a.status_var.get())
+                    self.assertEqual(a._example_mode.get(),mode)
+                    if 'QR_L6565' in filename:
+                        from qr_example_evidence import matching
+                        self.assertIsNotNone(matching(dict(a.get_params(), **a._rcd_parameters())))
+                    res = a._last['res']
+                    rows = res.get('device_lut_usage',[])
+                    self.assertEqual(len(rows),0 if mode=='fixed' else len(original))
+                    self.assertTrue(all(u['mode']==mode for u in rows))
+                    if 'CAP_IMPEDANCE' in filename:
+                        from capacitor_impedance import active_curve
+                        self.assertEqual(bool(active_curve(saved['output_capacitors'][0])),mode!='fixed')
+                    if mode in values:
+                        self.assertAlmostEqual(res['eta'],values[mode],places=10)
+                    values[mode] = res['eta']
+                self.assertEqual(len(set(values.values())),3)
+                self.assertEqual(a._device_luts,original)
+        a._apply_config(json.loads((ROOT/'examples/24W_BUCK_VM_TPS40200.json').read_bytes()))
+        self.assertEqual(a._example_mode.get(),'')
+        self.assertEqual(a._legacy_curve_choices.winfo_manager(),'pack')
 
     def test_designator_links_and_filters(self):
         a, h = self.app, self.hub
@@ -81,6 +120,88 @@ class ModelPrecisionUI(unittest.TestCase):
         self.assertFalse(h.rows)
         self.assertFalse(h.tree.get_children())
         self.assertTrue(h.actions['grade'].instate(['disabled']))
+
+    def test_published_usage_is_separate_from_evidence_and_pending_inputs(self):
+        a,h = self.app,self.hub
+        a.load_isolated_example('90W_QR_L6565_252_442V_REFERENCE.json')
+        self.assertTrue(a.update_all(),a.status_var.get())
+        summary = a._param_summary_vars['curves']
+        self.assertIn('本次计算采用多维特性',summary.get())
+        self.assertIn('252 V',summary.get())
+        lines = dict(a._usage_panel.current[1])
+        self.assertIn('第 3 档',summary.get())
+        self.assertIn('75 °C',lines['导通电阻'])
+        section = a._param_sections['curves']
+        a._folded_sections.add(section)
+        a._filter_params()
+        self.assertIn('多维特性',section._section_header.cget('text'))
+        a._folded_sections.discard(section)
+        a._filter_params()
+        self.assertIn('转移曲线',lines['Q1 驱动'])
+        self.assertIn('固定 RLC',lines['输入输出电容'])
+        self.assertIn('曲线',h.rows['Q1']['mode'])
+        self.assertIn('等效',h.rows['Q1']['usage'])
+        h.focus_ref('C_IN1')
+        self.assertIn('ESR',h.detail.cget('text'))
+        self.assertIn('固定 RLC',h.detail.cget('text'))
+        h.toggle(5)
+        self.assertEqual(dict(a._usage_panel.current[1]),lines)
+        self.assertIn('多维特性',summary.get())
+        h.reset()
+        a._example_buttons['curve'].invoke()
+        a._snapshot_valid = False
+        a._sync_device_curve_controls()
+        self.assertIn('已选单工况曲线',summary.get())
+        self.assertNotIn('本次计算',summary.get())
+        self.assertFalse(a._usage_panel.current[1])
+        self.assertNotIn('ESR',h.detail.cget('text'))
+        self.assertNotIn('本次查表',a._lut_button.cget('text'))
+        a.params['input_voltage_case'].set('max')
+        self.assertTrue(a.update_all(),a.status_var.get())
+        self.assertIn('442 V',summary.get())
+        self.assertIn('25 °C',dict(a._usage_panel.current[1])['导通电阻'])
+        self.assertIn('单工况曲线',h.rows['D_O1']['mode'])
+        a._example_buttons['fixed'].invoke()
+        self.assertTrue(a.update_all(),a.status_var.get())
+        self.assertIn('本次计算采用固定参数',summary.get())
+        self.assertNotIn('多维表',str(a._usage_panel.current[1]))
+        self.assertEqual(h.rows['D_O1']['mode'],'固定压降')
+        a._show_calculation_error(ValueError('test'))
+        self.assertFalse(a._usage_panel.current[1])
+        self.assertNotIn('442 V',summary.get())
+        self.assertNotIn('本次查表',a._lut_button.cget('text'))
+
+    def test_grid_preview_apply_save_and_revert(self):
+        from device_lut import build,library
+        a, h = self.app, self.hub
+        h.focus_ref('Q1')
+        original = a._last['res']['eta']
+        window = a._open_device_luts()
+        self.root.update()
+        self.assertEqual(window.key,'Q1:rds')
+        t=build('rds',[[75,10,0,50],[75,10,10,65]],model=window.bom['model'],
+                manufacturer=window.bom['manufacturer'],source='合成示例',version='1',evidence='test')
+        window.stage(t)
+        self.assertIn('试查',window.value.cget('text'))
+        self.assertFalse(a._device_luts)
+        with patch('tkinter.messagebox.showerror',side_effect=AssertionError):
+            window.apply()
+        self.assertEqual(list(library('rds',window.bom['model'])),[t])
+        window.close()
+        saved = json.loads(json.dumps(a._config_dict(),ensure_ascii=False))
+        a._apply_config(saved)
+        self.assertTrue(a.update_all(),a.status_var.get())
+        self.assertNotEqual(original,a._last['res']['eta'])
+        self.assertIn('多维表',h.rows['Q1']['mode'])
+        self.assertEqual(h.rows['Q1']['level'],1)
+        h.focus_ref('Q1')
+        self.assertNotEqual(h.open('model'),None)
+        window=self.root.grab_current()
+        window.deactivate()
+        window.close()
+        self.assertTrue(a.update_all(),a.status_var.get())
+        self.assertEqual(original,a._last['res']['eta'])
+        self.assertEqual(a._config_dict()['device_luts']['Q1:rds']['table'],t)
 
     def test_grade_save_clear_and_persistence(self):
         a, h = self.app, self.hub

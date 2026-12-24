@@ -150,9 +150,14 @@ class MagneticTests(unittest.TestCase):
                 self.assertNotIn('inductor',res['mag'])
                 self.assertTrue(all(len(row)==2 for row in _hardware_rows(res)))
                 self.assertTrue(any('集成' in s['title'] for s in build_report(case['p'],res)['sections']))
-                net=project_files(case['p'],res['op'])['llc_stage.inc']
+                exported=project_files(case['p'],res['op'])
+                net=exported['llc_stage.inc']+exported['llc_power.inc']
                 self.assertIn(b'KT1W LR LST1 {KT1}',net)
                 self.assertNotIn(b'{LMVAL}',net)
+                self.assertIn(b'!KT1W LR LST1 {KT1}',exported['LLC.asc'])
+                self.assertEqual(exported['LLC.asc'].count(b'SYMBOL ind2 '),2)
+                self.assertNotIn('LLC_IdealT1.asy',exported)
+                self.assertNotIn(b'{LRVAL}',exported['LLC.asc'])
 
     def test_field_export_and_winding_stack(self):
         from design_engine.service import calculate

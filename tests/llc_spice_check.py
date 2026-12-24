@@ -1,5 +1,7 @@
+from collections import Counter
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -26,6 +28,32 @@ def example(bridge='half',mode='Voltage Mode'):
 
 
 class LLCSwitchedProject(unittest.TestCase):
+    @unittest.skipUnless(find_ltspice(),'LTspice not installed')
+    def test_native_asc_pins_values_and_magnetic_polarity_match_cir(self):
+        def cards(text):
+            return Counter(' '.join(line.lower().split()) for line in text.splitlines()
+                           if line and line[0] not in '*.;')
+
+        for bridge in ('half','full'):
+            for integrated in (False,True):
+                mode = 'Voltage Mode' if bridge=='full' else 'Hybrid Hysteretic'
+                p = dict(example(bridge,mode),llc_ki=1200.,llc_diode_cj=70e-12,
+                         d_out_enable=True,Vf_dout=.3,d_in_enable=True,Vf_din=.4,
+                         input_capacitors=[dict(C=10e-6,ESR=.1)]*5,
+                         output_capacitors=[dict(C=47e-6,ESR=.02)]*6)
+                if integrated:
+                    p['llc_magnetic_config'] = {'mode':'integrated','source':'target'}
+                with self.subTest(bridge=bridge,integrated=integrated), tempfile.TemporaryDirectory() as tmp:
+                    folder = Path(tmp)
+                    files = write_project(folder,p,{'frequency_Hz':100e3},load_step=integrated)['files']
+                    subprocess.run([find_ltspice(),'-netlist',str(folder/'LLC.asc')], cwd=folder,
+                                   timeout=30,check=True,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                    native = (folder/'LLC.net').read_text(encoding='utf-8-sig',errors='replace')
+                    self.assertEqual(cards(native), cards(files['llc_power.inc'].decode('ascii')))
+                    self.assertEqual(native.lower().count('.tran '),1)
+                    self.assertEqual(native.lower().count('.include llc_stage.inc'),1)
+                    self.assertNotIn('.save ',files['llc_stage.inc'].decode('ascii'))
+
     def test_output_bridge_charge_sets_open_rectifier_voltage_slope(self):
         p = dict(example(), llc_diode_cj=70e-12)
         model = Tank(p, include_rectifier_charge=True)
@@ -66,7 +94,7 @@ class LLCSwitchedProject(unittest.TestCase):
                     p['llc_ki']=1e7 if mode=='Voltage Mode' else 1200.
                     p.update(d_out_enable=True,Vf_dout=.25)
                     files=project_files(p,{'frequency_Hz':96e3,'hhc_threshold_V':2.8})
-                    stage = files['llc_stage.inc'].decode('ascii')
+                    stage = (files['llc_stage.inc'] + files['llc_power.inc']).decode('ascii')
                     meta = json.loads(files['manifest.json'])
                     self.assertIn('NTR='+('4' if bridge=='half' else '8'),stage)
                     self.assertIn('DBLOCKOUT cap out DREVOUT',stage)
@@ -77,10 +105,18 @@ class LLCSwitchedProject(unittest.TestCase):
                     self.assertEqual(len(meta['switch_probes']),2 if bridge=='half' else 4)
                     self.assertIn('idtmod(' if mode=='Voltage Mode' else 'APHASE ',stage)
                     self.assertIn(b'!.include llc_stage.inc',files['LLC.asc'])
+                    self.assertNotIn(b'llc_power.inc',files['LLC.asc'])
+                    self.assertIn(b'.include llc_power.inc',files['Flyback.cir'])
+                    self.assertNotIn(b'\nDR1 ',files['llc_stage.inc'])
+                    self.assertEqual(files['LLC.asc'].count(b'SYMBOL sw '),len(meta['switch_probes']))
+                    self.assertIn(b'SYMATTR InstName DBLOCKOUT',files['LLC.asc'])
+                    self.assertIn(b'SYMBOL LLC_IdealT1 ',files['LLC.asc'])
+                    self.assertIn('LLC_IdealT1.asy',files)
                     command = b'.tran 0 {TSTOP} 0 {TMAX} uic'
                     self.assertIn(b'!'+command, files['LLC.asc'])
                     self.assertIn(command, files['Flyback.cir'].splitlines())
                     self.assertNotIn(command, files['llc_stage.inc'].splitlines())
+                    self.assertNotIn(command, files['llc_power.inc'].splitlines())
 
     def test_boundary_profiles_distinguish_load_step_and_small_signal_injection(self):
         p = dict(example(),llc_ki=1e7)

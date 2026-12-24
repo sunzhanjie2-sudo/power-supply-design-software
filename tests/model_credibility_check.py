@@ -15,6 +15,7 @@ from design_engine.specification import load_spec
 from engineering_acceptance import input_fingerprint, report_snapshot
 from model_credibility import bind, check_vendor_file, normalize_evidence, _grade
 from web_app.metadata import read_example
+from example_models import select
 
 
 def grade(p, ref='Q1'):
@@ -49,7 +50,7 @@ class EvidenceTests(unittest.TestCase):
     def test_only_active_miller_parameters_are_traced(self):
         from mos_manual import normalize_events
         from tools.qualify_qr_startup import menu_spec, PUBLIC_QR
-        p = menu_spec(PUBLIC_QR)
+        p = load_spec(select(menu_spec(PUBLIC_QR), 'fixed'))
         p['mos_manual_events'] = normalize_events({},p)
         p['Vgp_on'] = 4.4
         self.assertEqual(grade(p)['level'],2)
@@ -64,11 +65,21 @@ class EvidenceTests(unittest.TestCase):
         directory = patch('vendor_library.directory',return_value=Path(isolated.name))
         directory.start()
         self.addCleanup(directory.stop)
-        self.p = load_spec(read_example('24W_BUCK_VM_TPS40200.json'))
+        self.p = load_spec(select(read_example('24W_BUCK_VM_TPS40200.json'), 'fixed'))
         self.item = self.p['component_management']['items']['Q1']
         self.record = dict(kind='identified', source='DPT-A', record='fit-A',
                            scope='20–30 V 25°C', validation='DPT-B', metric='Eon 25V 1A',
                            error_pct=4., limit_pct=5.)
+
+    def test_preset_uses_only_active_evidence(self):
+        # A traceable surface replaces Rds_on for the conduction term.
+        # Enabling it neither grants a vendor grade nor retains manual evidence.
+        for mode in ('curve', 'multi'):
+            p = load_spec(select(self.p, mode))
+            self.assertEqual(grade(p)['level'], 2)
+            self.assertEqual(grade(dict(p, Rds_on=2*p['Rds_on']))['level'], 2)
+            p['component_management']['items']['Q1']['model_evidence'] = bind(self.p,'Q1',self.record)
+            self.assertEqual(grade(p)['level'], 1)
 
     def test_binding_and_grade(self):
         p, item = self.p, self.item

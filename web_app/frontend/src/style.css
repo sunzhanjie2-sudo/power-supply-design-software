@@ -574,6 +574,35 @@ a {
   box-shadow: 0 1px 4px #203d6320;
   font-weight: 650;
 }
+.preset-switch button {
+  font-size: .87em;
+  white-space: normal;
+  color: #35506a;
+}
+.preset-switch button.active {
+  color: #fff;
+  background: #1155a6;
+}
+.model-usage {
+  margin: 10px 0 14px;
+  font-size: .87em;
+  color: #184566;
+  line-height: 1.6;
+}
+.model-usage strong {
+  color: #00665d;
+}
+.model-usage dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin: 7px 0 0;
+  background: #f1f6fd;
+  border-radius: 6px;
+  padding: 6px 10px;
+  gap: 4px 12px;
+}
+.model-usage dt { color: #526b86; }
+.model-usage dd { margin: 0; overflow-wrap: anywhere; }
 .curve-row {
   padding: 12px 0;
   border-bottom: 1px solid #eef2f6;

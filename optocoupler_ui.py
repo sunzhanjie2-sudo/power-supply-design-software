@@ -94,7 +94,7 @@ class ModelEditor:
             '集电极电压取控制器工作点，原边上拉电源须按实际电路填写。每行共用标称温度下的 LED 串联电阻。'
             '并联电阻填 0 表示不装。独立偏置网络按稳压后的电压计算。\n'
             'CSV 首行用 temp_C,if_mA,ctr_ratio,vf_V。每行填温度、电流、相对参考 CTR 的倍数及正向压降。'
-            '各温度至少三个电流点，须在同一个 VCE 下测量。'))
+            '多维表在 temp_C 后加 vce_V。各电压组用相同温度和电流点，每温度至少三个电流点。'))
         self.help.pack(fill='x')
         def resize(event):
             for label in (self.status, self.help):

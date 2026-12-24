@@ -122,9 +122,9 @@ def available(part):
         return False
 
 
-def candidates(name, path):
+def candidates(name, path, *, pin_count=None):
     """Read a single card or an archive in memory. Never extract user paths."""
-    part = _standard()[name]
+    pin_count = len(_standard()[name]['pins']) if pin_count is None else pin_count
     path = Path(path)
     if path.stat().st_size > 64 * 1024 * 1024:
         raise ValueError('文件过大，请单独选择模型库。')
@@ -134,7 +134,7 @@ def candidates(name, path):
         except ValueError:
             return
         for sub, (count, kind) in definitions.items():
-            if count == len(part['pins']):
+            if count == pin_count:
                 yield filename, sub, kind, data
     if zipfile.is_zipfile(path):
         with zipfile.ZipFile(path) as z:

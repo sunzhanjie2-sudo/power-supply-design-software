@@ -144,6 +144,9 @@ const selected = computed(
 const display = computed(
   () => result.value?.display.find((c) => c.id === activeCase.value) || null,
 );
+const modelUsage = computed<{heading: string; lines: [string, string][]} | null>(() =>
+  dirty.value || busy.value || changingModel.value ? null : display.value?.model_usage ?? null,
+);
 const loadStep = computed<LoadStep | undefined>(() => display.value?.load_step);
 const loadStepRows = computed(() => {
   const step = loadStep.value;
@@ -439,6 +442,8 @@ function storedCurve(target: CurveTarget | null) {
 }
 function sourceForTarget(target: string) {
   const p = spec.value;
+  const vf = p.device_luts?.[target + ':vf'];
+  if (!meta.value?.native && vf?.enabled) return vf.preset === 'curve' ? 'slice' : 'lut';
   const settings = p.device_curve_settings;
   if (settings?.mode) return settings.overrides?.[target] || settings.mode;
   if (target === 'Q1:transfer') {
@@ -643,7 +648,26 @@ function setFeedbackMode(value: string) {
     spec.value.coupling_config.enabled = false;
   touch();
 }
+const changingModel = ref(false);
+async function selectModelPreset(mode: string) {
+  if (changingModel.value || meta.value?.native) return;
+  const start = revision.value;
+  changingModel.value = true;
+  try {
+    const next = await post<Spec>('/config/models/' + mode, { spec: spec.value });
+    if (start !== revision.value) return;
+    spec.value = next;
+    touch();
+    await refreshPreview();
+  } catch (e: any) {
+    if (start === revision.value) error.value = e.message;
+  } finally {
+    changingModel.value = false;
+  }
+}
 function setGlobalMode(value: string) {
+  for (const [key, entry] of Object.entries<Spec>(spec.value.device_luts ?? {}))
+    if (/^[QD]/.test(key)) entry.enabled = false;
   spec.value.device_curve_settings = {
     mode: value,
     overrides: clone(spec.value.device_curve_settings?.overrides || {}),
@@ -652,8 +676,10 @@ function setGlobalMode(value: string) {
 }
 function setSource(target: string, value: string) {
   const settings = explicitSources();
+  const vf = spec.value.device_luts?.[target + ':vf'];
+  if (vf) vf.enabled = value === 'table';
   settings.overrides ||= {};
-  if (value === "global") delete settings.overrides[target];
+  if (value === "global" || value === "table") delete settings.overrides[target];
   else settings.overrides[target] = value;
   spec.value.device_curve_settings = settings;
   touch();
@@ -762,9 +788,12 @@ async function selectExample() {
     const name=example.value,title=meta.value?.examples[name] || '电源设计';
     if(meta.value?.native) await loadConfig(await request<Spec>('/examples/'+name),title);
     else {
-      const data=await getBlob('/examples/'+encodeURIComponent(name)+'/source');
+      const [data, prepared] = await Promise.all([
+        getBlob('/examples/'+encodeURIComponent(name)+'/source'),
+        request<Spec>('/examples/'+encodeURIComponent(name)),
+      ]);
       const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await data.arrayBuffer());
-      await loadConfig(JSON.parse(text.replace(/^\uFEFF/,'')),title,{name,text});
+      await loadConfig(prepared,title,{name,text});
     }
   } catch (e: any) {
     error.value = e.message;
@@ -843,7 +872,8 @@ async function poll(generation: number) {
     job.value = status;
     message.value = status.message || status.error?.message || "计算中…";
     if (status.state === "succeeded") {
-      const snapshot = await request<Snapshot>(`/jobs/${status.id}/result`);
+      const view = !meta.value?.native && spec.value.outputs?.length ? '?dashboard=true' : '';
+      const snapshot = await request<Snapshot>(`/jobs/${status.id}/result${view}`);
       if (generation !== revision.value) return;
       result.value = snapshot;
       busy.value = false;
@@ -1266,9 +1296,32 @@ onBeforeUnmount(() => {
                 ><Icon name="chevron" :size="14" />
               </summary>
               <div class="section-content">
+                <template v-if="!meta?.native && preview?.example_models">
+                  <div class="mode-switch preset-switch" role="group" aria-label="示例计算档位">
+                    <button v-for="(label, key) in preview.example_models.choices" :key="key"
+                            type="button" :disabled="changingModel"
+                            :class="{active: preview.example_models.mode === key}"
+                            :aria-pressed="preview.example_models.mode === key"
+                            @click="selectModelPreset(String(key))">{{ label }}</button>
+                  </div>
+                </template>
+                <div v-if="!meta?.native" class="model-usage" aria-live="polite">
+                  <template v-if="modelUsage">
+                    <strong>{{ modelUsage.heading }}</strong>
+                    <dl>
+                      <template v-for="[label, text] in modelUsage.lines" :key="label">
+                        <dt>{{ label }}</dt><dd>{{ text }}</dd>
+                      </template>
+                    </dl>
+                  </template>
+                  <template v-else>
+                    <strong>{{ changingModel ? '正在切换档位' : busy ? '正在计算' : display?.error && !dirty ? '当前工况未完成' : '待重新计算' }}</strong>
+                    <p v-if="preview?.example_models && !changingModel" class="hint">已选{{ preview.example_models.choices[preview.example_models.mode] || '逐项配置' }}。{{ preview.example_models.note }}</p>
+                  </template>
+                </div>
                 <CapacitorModels :spec="spec" :multi="multi && isolated" @change="editCapacitorModel" />
                 <h5 class="subsection-heading">MOS 与二极管</h5>
-                <div class="mode-switch">
+                <div v-if="!preview?.example_models" class="mode-switch">
                   <button
                     :class="{
                       active:
@@ -1287,7 +1340,7 @@ onBeforeUnmount(() => {
                     曲线模型
                   </button>
                 </div>
-                <p class="hint">默认模型用于 MOS 和二极管，各项可单独选择。</p>
+                <p class="hint">{{ preview?.example_models ? '以下各项可单独调整。重新选档可恢复统一设置。' : '默认模型用于 MOS 和二极管，各项可单独选择。' }}</p>
                 <div
                   v-for="target in curveTargets"
                   :key="target.target"
@@ -1306,6 +1359,7 @@ onBeforeUnmount(() => {
                           : ''
                       "
                       >{{
+                        target.source === "lut" ? "多维特性" : target.source === "slice" ? "单工况曲线" :
                         target.source === "curve"
                           ? target.loaded
                             ? "已启用"
@@ -1319,7 +1373,7 @@ onBeforeUnmount(() => {
                   <div class="curve-actions">
                     <select
                       :value="
-                        spec.device_curve_settings?.overrides?.[
+                        ['lut','slice'].includes(target.source) ? 'table' : spec.device_curve_settings?.overrides?.[
                           target.target
                         ] || 'global'
                       "
@@ -1333,6 +1387,7 @@ onBeforeUnmount(() => {
                         )
                       "
                     >
+                      <option v-if="!meta?.native && spec.device_luts?.[target.target + ':vf']" value="table">已存导通特性</option>
                       <option value="global">跟随默认模型</option>
                       <option value="fixed">固定参数模型</option>
                       <option value="curve">曲线模型</option>

@@ -1,0 +1,859 @@
+{
+  "BSC500N20NS3GATMA1": {
+    "mos_charge_curve": {
+      "schema": "power-design.mos-gate-charge.v1",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          2e-09,
+          1.75
+        ],
+        [
+          4e-09,
+          3.42
+        ],
+        [
+          5.2e-09,
+          4.4
+        ],
+        [
+          7.25e-09,
+          4.4
+        ],
+        [
+          1e-08,
+          6.5
+        ],
+        [
+          1.4900000000000001e-08,
+          10.0
+        ]
+      ],
+      "Qgs_ref_C": 5.2e-09,
+      "Qplateau_end_C": 7.25e-09,
+      "allow_extrapolation": true,
+      "Id_test_A": 12.0,
+      "Vds_test_V": 100.0,
+      "Tj_C": 25.0,
+      "name": "BSC500N20NS3GATMA1 · 栅电荷图读",
+      "conditions": "图 14，100 V 曲线。根据典型曲线分段估读，使用电流、电压幅值。",
+      "source": {
+        "filename": "https://www.infineon.cn/assets/row/public/documents/24/49/infineon-bsc500n20ns3-g-datasheet-cn.pdf",
+        "page": "9"
+      },
+      "reviewed": false
+    },
+    "mos_miller_curve": {
+      "name": "BSC500N20NS3GATMA1 · LTspice 直流转移特性",
+      "conditions": "原厂模型，25 °C，|Vds| = 5 V，栅压步长 0.05 V。以 3 V 为近零电流点，取电压电流幅值。",
+      "source": {
+        "filename": "https://www.infineon.com/assets/row/public/documents/24/50/infineon-powermosfet-optimos-pspice-200v-n-channel-simulationmodels-en.zip",
+        "sha256": "98ae8acd47b7a1f71f62a5ffe5f8764513dd85352cd0c5a047059ff24e53a743"
+      },
+      "Tj_C": 25.0,
+      "Vds_test_V": 5.0,
+      "schema": "power-design.mos-miller-curve.v1",
+      "kind": "transfer",
+      "x_scale": "linear",
+      "y_scale": "linear",
+      "allow_extrapolation": true,
+      "points": [
+        [
+          3.0,
+          0.0
+        ],
+        [
+          3.05,
+          0.000107672679669
+        ],
+        [
+          3.1,
+          0.000180011110917
+        ],
+        [
+          3.15,
+          0.000306744012777
+        ],
+        [
+          3.2,
+          0.000531579775382
+        ],
+        [
+          3.25,
+          0.000934772834872
+        ],
+        [
+          3.3,
+          0.00166425901336
+        ],
+        [
+          3.35,
+          0.00299326201687
+        ],
+        [
+          3.4,
+          0.00542637103347
+        ],
+        [
+          3.45,
+          0.00989340238052
+        ],
+        [
+          3.5,
+          0.0181001368971
+        ],
+        [
+          3.55,
+          0.0331544912712
+        ],
+        [
+          3.6,
+          0.0606658319238
+        ],
+        [
+          3.65,
+          0.110634754033
+        ],
+        [
+          3.7,
+          0.200617121115
+        ],
+        [
+          3.75,
+          0.360846992596
+        ],
+        [
+          3.8,
+          0.642176866998
+        ],
+        [
+          3.85,
+          1.05704509899
+        ],
+        [
+          3.9,
+          1.55994620518
+        ],
+        [
+          3.95,
+          2.14057561362
+        ],
+        [
+          4.0,
+          2.78747993563
+        ],
+        [
+          4.05,
+          3.49076598851
+        ],
+        [
+          4.1,
+          4.26586356981
+        ],
+        [
+          4.15,
+          5.11773935591
+        ],
+        [
+          4.2,
+          6.04615488798
+        ],
+        [
+          4.25,
+          7.05086503656
+        ],
+        [
+          4.3,
+          8.1316162502
+        ],
+        [
+          4.35,
+          9.28814450653
+        ],
+        [
+          4.4,
+          10.5201728861
+        ],
+        [
+          4.45,
+          11.8274087501
+        ],
+        [
+          4.5,
+          13.2095404414
+        ],
+        [
+          4.55,
+          14.6662334185
+        ],
+        [
+          4.6,
+          16.1971257625
+        ],
+        [
+          4.65,
+          17.8018229043
+        ],
+        [
+          4.7,
+          19.4798914592
+        ],
+        [
+          4.75,
+          21.2308519641
+        ],
+        [
+          4.8,
+          23.0541702952
+        ],
+        [
+          4.85,
+          24.9492474687
+        ],
+        [
+          4.9,
+          26.9154074053
+        ],
+        [
+          4.95,
+          28.9518821592
+        ],
+        [
+          5.0,
+          31.0577938873
+        ]
+      ]
+    }
+  },
+  "DMP6023LE-13": {
+    "mos_charge_curve": {
+      "schema": "power-design.mos-gate-charge.v1",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          4.500000000000001e-09,
+          2.0
+        ],
+        [
+          7.1e-09,
+          3.15
+        ],
+        [
+          1.97e-08,
+          3.15
+        ],
+        [
+          3.3000000000000004e-08,
+          5.95
+        ],
+        [
+          5.3100000000000006e-08,
+          10.0
+        ]
+      ],
+      "Qgs_ref_C": 7.1e-09,
+      "Qplateau_end_C": 1.97e-08,
+      "allow_extrapolation": true,
+      "Id_test_A": 5.0,
+      "Vds_test_V": 30.0,
+      "Tj_C": 25.0,
+      "name": "DMP6023LE-13 · 栅电荷图读",
+      "conditions": "图 11，P 沟道。根据典型曲线分段估读，使用电流、电压幅值。",
+      "source": {
+        "filename": "https://www.diodes.com/datasheet/download/DMP6023LE.pdf",
+        "page": "4"
+      },
+      "reviewed": false
+    },
+    "mos_miller_curve": {
+      "name": "DMP6023LE-13 · LTspice 直流转移特性",
+      "conditions": "原厂模型，25 °C，|Vds| = 10 V，栅压步长 0.05 V。以 2.4 V 为近零电流点，取电压电流幅值。",
+      "source": {
+        "filename": "https://www.diodes.com/spice/download/2345/DMP6023LE.spice.txt",
+        "sha256": "c2beebd9c222c03f62c5d5221c0be34bfdbf24371d78535897411482aace1adf"
+      },
+      "Tj_C": 25.0,
+      "Vds_test_V": 10.0,
+      "schema": "power-design.mos-miller-curve.v1",
+      "kind": "transfer",
+      "x_scale": "linear",
+      "y_scale": "linear",
+      "allow_extrapolation": true,
+      "points": [
+        [
+          2.4,
+          0.0
+        ],
+        [
+          2.45,
+          0.0236284307891
+        ],
+        [
+          2.5,
+          0.233843386785
+        ],
+        [
+          2.55,
+          0.740268338294
+        ],
+        [
+          2.6,
+          1.65797619006
+        ],
+        [
+          2.65,
+          3.11581630724
+        ],
+        [
+          2.7,
+          5.1169102412
+        ],
+        [
+          2.75,
+          7.61643064843
+        ],
+        [
+          2.8,
+          10.5831131837
+        ],
+        [
+          2.85,
+          13.9804976742
+        ],
+        [
+          2.9,
+          17.7705591581
+        ],
+        [
+          2.95,
+          21.9156361061
+        ],
+        [
+          3.0,
+          26.379416899
+        ]
+      ]
+    }
+  },
+  "CSD17577Q3A": {
+    "mos_charge_curve": {
+      "schema": "power-design.mos-gate-charge.v1",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          2.5e-09,
+          1.4
+        ],
+        [
+          4e-09,
+          2.05
+        ],
+        [
+          5.1e-09,
+          2.42
+        ],
+        [
+          5.900000000000001e-09,
+          2.55
+        ],
+        [
+          7.700000000000001e-09,
+          2.67
+        ],
+        [
+          9.1e-09,
+          3.0
+        ],
+        [
+          1.32e-08,
+          4.5
+        ],
+        [
+          2.8000000000000003e-08,
+          10.0
+        ]
+      ],
+      "Qgs_ref_C": 5.900000000000001e-09,
+      "Qplateau_end_C": 7.700000000000001e-09,
+      "allow_extrapolation": true,
+      "Id_test_A": 16.0,
+      "Vds_test_V": 15.0,
+      "Tj_C": 25.0,
+      "name": "CSD17577Q3A · 栅电荷图读",
+      "conditions": "图 4。根据典型曲线分段估读，使用电流、电压幅值。",
+      "source": {
+        "filename": "https://www.ti.com/lit/ds/symlink/csd17577q3a.pdf",
+        "page": "5"
+      },
+      "reviewed": false
+    },
+    "mos_miller_curve": {
+      "name": "CSD17577Q3A · LTspice 直流转移特性",
+      "conditions": "原厂模型，25 °C，|Vds| = 10 V，栅压步长 0.05 V。以 1.4 V 为近零电流点，取电压电流幅值。",
+      "source": {
+        "filename": "https://www.ti.com/lit/zip/slpm139",
+        "sha256": "c9005c860dcb55e2d24b8a3df9c2d2bde20bde9a5062cfae4e299d58003b682f"
+      },
+      "Tj_C": 25.0,
+      "Vds_test_V": 10.0,
+      "schema": "power-design.mos-miller-curve.v1",
+      "kind": "transfer",
+      "x_scale": "linear",
+      "y_scale": "linear",
+      "allow_extrapolation": true,
+      "points": [
+        [
+          1.4,
+          0.0
+        ],
+        [
+          1.45,
+          0.00111202583867
+        ],
+        [
+          1.5,
+          0.00185473190686
+        ],
+        [
+          1.55,
+          0.00300688866628
+        ],
+        [
+          1.6,
+          0.00474534843488
+        ],
+        [
+          1.65,
+          0.00731031310715
+        ],
+        [
+          1.7,
+          0.0110323116332
+        ],
+        [
+          1.75,
+          0.0163728092593
+        ],
+        [
+          1.8,
+          0.023983465815
+        ],
+        [
+          1.85,
+          0.0347919446594
+        ],
+        [
+          1.9,
+          0.0501272038691
+        ],
+        [
+          1.95,
+          0.071905142142
+        ],
+        [
+          2.0,
+          0.102907841852
+        ],
+        [
+          2.05,
+          0.147208754897
+        ],
+        [
+          2.1,
+          0.210824445983
+        ],
+        [
+          2.15,
+          0.302711266912
+        ],
+        [
+          2.2,
+          0.436265036215
+        ],
+        [
+          2.25,
+          0.631496246187
+        ],
+        [
+          2.3,
+          0.917978120642
+        ],
+        [
+          2.35,
+          1.33838779192
+        ],
+        [
+          2.4,
+          1.95186108854
+        ],
+        [
+          2.45,
+          2.83549464551
+        ],
+        [
+          2.5,
+          4.08164850775
+        ],
+        [
+          2.55,
+          5.78927337253
+        ],
+        [
+          2.6,
+          8.05007005872
+        ],
+        [
+          2.65,
+          10.9337614874
+        ],
+        [
+          2.7,
+          14.4781449416
+        ],
+        [
+          2.75,
+          18.6872094934
+        ],
+        [
+          2.8,
+          23.5364249312
+        ],
+        [
+          2.85,
+          28.9816681345
+        ],
+        [
+          2.9,
+          34.9682846708
+        ],
+        [
+          2.95,
+          41.438282915
+        ],
+        [
+          3.0,
+          48.3351373369
+        ]
+      ]
+    }
+  },
+  "STP15N95K5": {
+    "mos_charge_curve": {
+      "schema": "power-design.mos-gate-charge.v1",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          2.67e-09,
+          4.0
+        ],
+        [
+          5.2e-09,
+          7.5
+        ],
+        [
+          2.69e-08,
+          7.5
+        ],
+        [
+          2.99e-08,
+          10.0
+        ],
+        [
+          3.25e-08,
+          12.0
+        ]
+      ],
+      "Qgs_ref_C": 5.2e-09,
+      "Qplateau_end_C": 2.69e-08,
+      "allow_extrapolation": true,
+      "Id_test_A": 12.0,
+      "Vds_test_V": 760.0,
+      "Tj_C": 25.0,
+      "name": "STP15N95K5 · 栅电荷图读",
+      "conditions": "DocID025280 Rev 2 图 10。根据典型曲线分段估读，使用电流、电压幅值。",
+      "source": {
+        "filename": "https://www.st.com/resource/en/datasheet/stp15n95k5.pdf",
+        "page": "7"
+      },
+      "reviewed": false
+    },
+    "mos_miller_curve": {
+      "name": "STP15N95K5 · 转移特性图读",
+      "conditions": "图 9。25 °C 典型曲线分段估读，近零电流取图中起点。",
+      "source": {
+        "filename": "https://www.st.com/resource/en/datasheet/stp15n95k5.pdf",
+        "page": 7
+      },
+      "Tj_C": 25.0,
+      "Vds_test_V": 20.0,
+      "schema": "power-design.mos-miller-curve.v1",
+      "kind": "transfer",
+      "x_scale": "linear",
+      "y_scale": "linear",
+      "allow_extrapolation": true,
+      "points": [
+        [
+          5.0,
+          0.0
+        ],
+        [
+          5.5,
+          0.35
+        ],
+        [
+          6.0,
+          1.2
+        ],
+        [
+          6.5,
+          3.2
+        ],
+        [
+          7.0,
+          6.1
+        ],
+        [
+          7.5,
+          10.0
+        ],
+        [
+          8.0,
+          14.8
+        ],
+        [
+          8.5,
+          19.6
+        ],
+        [
+          9.0,
+          23.0
+        ],
+        [
+          9.5,
+          25.0
+        ],
+        [
+          10.0,
+          26.0
+        ]
+      ]
+    }
+  },
+  "STP80N340K6": {
+    "mos_charge_curve": {
+      "schema": "power-design.mos-gate-charge.v1",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          3.3e-09,
+          3.5
+        ],
+        [
+          4.500000000000001e-09,
+          4.9
+        ],
+        [
+          5.1e-09,
+          5.4
+        ],
+        [
+          1.06e-08,
+          5.45
+        ],
+        [
+          1.4000000000000001e-08,
+          7.55
+        ],
+        [
+          1.78e-08,
+          10.0
+        ],
+        [
+          2e-08,
+          11.6
+        ]
+      ],
+      "Qgs_ref_C": 5.1e-09,
+      "Qplateau_end_C": 1.06e-08,
+      "allow_extrapolation": true,
+      "Id_test_A": 6.0,
+      "Vds_test_V": 640.0,
+      "Tj_C": 25.0,
+      "name": "STP80N340K6 · 栅电荷图读",
+      "conditions": "图 7。根据典型曲线分段估读，使用电流、电压幅值。",
+      "source": {
+        "filename": "https://www.st.com/resource/en/datasheet/stp80n340k6.pdf",
+        "page": "6"
+      },
+      "reviewed": false
+    },
+    "mos_miller_curve": {
+      "name": "STP80N340K6 · 转移特性图读",
+      "conditions": "图 4。25 °C 典型曲线分段估读，近零电流取图中起点。",
+      "source": {
+        "filename": "https://www.st.com/resource/en/datasheet/stp80n340k6.pdf",
+        "page": 5
+      },
+      "Tj_C": 25.0,
+      "Vds_test_V": 20.0,
+      "schema": "power-design.mos-miller-curve.v1",
+      "kind": "transfer",
+      "x_scale": "linear",
+      "y_scale": "linear",
+      "allow_extrapolation": true,
+      "points": [
+        [
+          4.4,
+          0.0
+        ],
+        [
+          4.7,
+          0.37
+        ],
+        [
+          4.9,
+          1.6
+        ],
+        [
+          5.2,
+          3.6
+        ],
+        [
+          5.5,
+          7.7
+        ],
+        [
+          5.75,
+          12.5
+        ],
+        [
+          6.0,
+          17.9
+        ],
+        [
+          6.3,
+          23.9
+        ],
+        [
+          6.5,
+          26.1
+        ],
+        [
+          7.0,
+          27.5
+        ]
+      ]
+    }
+  },
+  "SI7450DP-T1-GE3": {
+    "mos_charge_curve": {
+      "schema": "power-design.mos-gate-charge.v1",
+      "points": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          4.700000000000001e-09,
+          3.0
+        ],
+        [
+          7.500000000000001e-09,
+          4.65
+        ],
+        [
+          1.9500000000000003e-08,
+          4.65
+        ],
+        [
+          3.0000000000000004e-08,
+          8.5
+        ],
+        [
+          4.5000000000000006e-08,
+          14.1
+        ],
+        [
+          5.9000000000000006e-08,
+          19.2
+        ]
+      ],
+      "Qgs_ref_C": 7.500000000000001e-09,
+      "Qplateau_end_C": 1.9500000000000003e-08,
+      "allow_extrapolation": true,
+      "Id_test_A": 4.0,
+      "Vds_test_V": 100.0,
+      "Tj_C": 25.0,
+      "name": "SI7450DP-T1-GE3 · 栅电荷图读",
+      "conditions": "Rev. G 第 3 页 Gate Charge。根据典型曲线分段估读，使用电流、电压幅值。",
+      "source": {
+        "filename": "https://www.vishay.com/docs/71432/si7450dp.pdf",
+        "page": "3"
+      },
+      "reviewed": false
+    },
+    "mos_miller_curve": {
+      "name": "SI7450DP-T1-GE3 · 转移特性图读",
+      "conditions": "第 3 页 Transfer Characteristics，图中未另列 Vds。25 °C 典型曲线分段估读，近零电流取图中起点。",
+      "source": {
+        "filename": "https://www.vishay.com/docs/71432/si7450dp.pdf",
+        "page": 3
+      },
+      "Tj_C": 25.0,
+      "schema": "power-design.mos-miller-curve.v1",
+      "kind": "transfer",
+      "x_scale": "linear",
+      "y_scale": "linear",
+      "allow_extrapolation": true,
+      "points": [
+        [
+          4.0,
+          0.0
+        ],
+        [
+          4.2,
+          0.45
+        ],
+        [
+          4.5,
+          2.8
+        ],
+        [
+          4.8,
+          6.8
+        ],
+        [
+          5.0,
+          10.4
+        ],
+        [
+          5.2,
+          17.3
+        ],
+        [
+          5.4,
+          27.0
+        ],
+        [
+          5.65,
+          38.0
+        ]
+      ]
+    }
+  }
+}

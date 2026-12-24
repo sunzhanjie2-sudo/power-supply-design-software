@@ -309,6 +309,11 @@ class HeadlessChartChecks(unittest.TestCase):
         size = len(json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode('utf-8'))
         self.assertLess(size, 512*1024)
         print(f'\nDISPLAY_PAYLOAD 6_OUTPUT_ACF_FORWARD: {size} bytes', flush=True)
+        for endpoint, display in zip(data['cases'], data['display'], strict=True):
+            usage = display['model_usage']
+            self.assertIn('本次计算采用',usage['heading'])
+            self.assertIn('输入输出电容',dict(usage['lines']))
+            self.assertEqual(display['id'],endpoint['id'])
         self.assertEqual(len(data['display'][0]['magnetics']), 7)
         original_save = Figure.savefig
         inspected = set()

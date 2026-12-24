@@ -421,6 +421,8 @@ def export_design(path, bundle, *, document=None, save=True, chapter_level=1, in
         op=res['op']
         tag=_label(case)
         _heading(doc,tag+' 周期波形与损耗',chapter_level)
+        from device_curve_report import add_lut_report
+        add_lut_report(doc,res)
         figure(doc,_chart((7.1,5.1),lambda fig:draw_waveforms(fig.subplots(3,2).ravel(),op,res['wf'])),
                '周期波形与磁件电气量')
         table(doc,['损耗项','W'],[(k,_show(res[key])) for k,key in (
@@ -570,7 +572,11 @@ def export_xlsx(path, bundle):
             detail.cell(3,0,case.get('error','求解失败'))
             continue
         check_count+=len(result.get('checks',[]))
-        _xlsx_grid(detail,3,'工程核查',('项目','计算值','限值','单位','结论','备注'),[
+        row=3
+        if result.get('device_lut_usage'):
+            from device_curve_report import LUT_HEADERS,lut_rows
+            row=_xlsx_grid(detail,row,'实际使用的器件特性',LUT_HEADERS,list(lut_rows(result)),(2,2,2,2))
+        _xlsx_grid(detail,row,'工程核查',('项目','计算值','限值','单位','结论','备注'),[
             (check['name'],_scale(check['value']),_scale(check['limit']),check['unit'],
              _verdict([check['state']]),check['note'])
             for check in _report_checks(result)],(2,1,1,1,1,2))

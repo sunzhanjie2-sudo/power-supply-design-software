@@ -8,7 +8,7 @@ import re
 
 TRANSFER = 'Q1:transfer'
 CHARGE = 'Q1:charge'
-LABELS = {'fixed': '固定值', 'curve': '曲线', 'legacy': '旧跨导兼容'}
+LABELS = {'fixed': '固定值', 'curve': '曲线', 'legacy': '旧跨导兼容', 'lut':'多维表'}
 
 
 def validate_settings(data):
@@ -32,6 +32,8 @@ def validate_settings(data):
 
 
 def source_for(p, target):
+    if target.startswith('D') and p.get('device_luts',{}).get(target+':vf',{}).get('enabled'):
+        return 'lut'
     settings = validate_settings(p.get('device_curve_settings', {}))
     if settings:
         return settings['overrides'].get(target, settings['mode'])
@@ -64,6 +66,8 @@ def curve_for(p, target):
 
 def inferred_settings(p):
     """Freeze legacy behavior when the user first makes an explicit selection."""
+    if p.get('device_luts'):
+        p=dict(p,device_luts={})
     all_targets = [TRANSFER, CHARGE, 'D1', 'D2', 'D_IN', 'D_OUT'] + [
         f'D_{kind}{n}' for kind in 'OFB' for n in range(1, 7)]
     sources = {target: source_for(p, target) for target in all_targets}
@@ -83,7 +87,13 @@ def validate_requests(p):
 def effective_sources(p):
     settings = validate_settings(p.get('device_curve_settings', {}))
     if not settings:
-        return p
+        # An optional Vf table masks only that diode's previous XY curve.
+        # Preserve legacy auto/gfs detection for unrelated or disabled tables.
+        old = p.get('diode_curves', {})
+        masked = {ref for ref in old if p.get('device_luts',{}).get(ref+':vf',{}).get('enabled')}
+        if not masked:
+            return p
+        return dict(p, diode_curves={r:c for r,c in old.items() if r not in masked})
     validate_requests(p)
     result = dict(p)
     result['mos_miller_mode'] = {'fixed': 'manual', 'curve': 'curve', 'legacy': 'gfs'}[source_for(p, TRANSFER)]
@@ -95,6 +105,14 @@ def effective_sources(p):
 
 def source_summary(p):
     values = [source_for(p, row['target']) for row in targets(p)]
+    enabled=[v for k,v in p.get('device_luts',{}).items() if v['enabled'] and k.startswith(('Q','D'))]
+    active=len(enabled)
+    if active:
+        curves=sum(v.get('preset')=='curve' for v in enabled)
+        if curves:
+            other=f' · 多维表 {active-curves} 项' if active>curves else ''
+            return f'单工况曲线 {curves} 项 · 25 °C'+other
+        return f'多维表 {active} 项 · 其余项目沿用各自设置'
     if all(source == 'fixed' for source in values):
         return '固定值快速估算'
     if all(source == 'curve' for source in values):

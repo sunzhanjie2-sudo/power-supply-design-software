@@ -41,16 +41,54 @@ def _number(x, key):
 def read_curve(stream):
     """Read a relative CTR table. The resulting SI rows travel with the project."""
     table = csv.DictReader(stream, strict=True)
-    if table.fieldnames != ['temp_C', 'if_mA', 'ctr_ratio', 'vf_V']:
-        raise ValueError('CSV 首行应为 temp_C,if_mA,ctr_ratio,vf_V')
+    base=['temp_C', 'if_mA', 'ctr_ratio', 'vf_V']
+    multi=table.fieldnames==['temp_C','vce_V',*base[1:]]
+    if table.fieldnames != base and not multi:
+        raise ValueError('CSV 首行应为 temp_C,if_mA,ctr_ratio,vf_V，可在温度后加入 vce_V 列')
     rows = []
     for row in table:
         if None in row or None in row.values() or len(rows) >= 2048:
-            raise ValueError('曲线每行须有四列，最多 2048 行')
+            raise ValueError('曲线每行列数须与表头一致，最多 2048 行')
         rows.append([float(row['temp_C']), float(row['if_mA'])/1000.,
                      float(row['ctr_ratio']), float(row['vf_V'])])
-    _table(rows)
+        if multi:
+            rows[-1].insert(1,float(row['vce_V']))
+    _voltage_slice(rows,None)
     return rows
+
+
+def _voltage_slice(rows,vce):
+    """Interpolate IC/IF and LED drop at the selected VCE, before the log-current fit."""
+    if not isinstance(rows,list) or not rows or not isinstance(rows[0],(list,tuple)) or len(rows[0])!=5:
+        return _table(rows)
+    if not 3<=len(rows)<=2048:
+        raise ValueError('多维光耦表需要 3 至 2048 行数据')
+    groups={}
+    for row in rows:
+        if not isinstance(row,(list,tuple)) or len(row)!=5:
+            raise ValueError('光耦多维表需逐行提供 VCE')
+        t,v,i,ctr,vf=(_number(x,'曲线') for x in row)
+        if v<=0:
+            raise ValueError('光耦 VCE 必须为正')
+        groups.setdefault(v,[]).append([t,i,ctr,vf])
+    for data in groups.values():
+        data.sort()
+        _table(data)
+    axis=sorted(groups)
+    reference=[r[:2] for r in groups[axis[0]]]
+    if any([r[:2] for r in data]!=reference for data in groups.values()):
+        raise ValueError('各 VCE 组需覆盖相同的温度和电流点')
+    if vce is None:
+        return _table(groups[axis[0]])
+    if not axis[0]<=vce<=axis[-1]:
+        raise ValueError(f'VCE 超出表内范围 {axis[0]:g}～{axis[-1]:g} V')
+    lo=max(x for x in axis if x<=vce)
+    hi=min(x for x in axis if x>=vce)
+    if lo==hi:
+        return _table(groups[lo])
+    w=(vce-lo)/(hi-lo)
+    return _table([[a[0],a[1],a[2]+w*(b[2]-a[2]),a[3]+w*(b[3]-a[3])]
+                   for a,b in zip(groups[lo],groups[hi])])
 
 
 def _table(rows):
@@ -97,7 +135,7 @@ def settings(raw):
     else:
         if not isinstance(cfg.get('source'), str) or not cfg['source'].strip():
             raise ValueError('请标明光耦曲线来源')
-        table = _table(cfg.get('rows'))
+        table = _voltage_slice(cfg.get('rows'),cfg['vce_V'])
     if not table[0][0] <= cfg['cold_C'] <= cfg['temp_C'] <= cfg['hot_C'] <= table[-1][0]:
         raise ValueError(f"温度须在 {table[0][0]:g} 至 {table[-1][0]:g} ℃ 内，按低温、标称、高温排列")
     return cfg, table

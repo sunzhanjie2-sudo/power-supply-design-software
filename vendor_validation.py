@@ -166,6 +166,12 @@ def deck(p, case, generic, matches):
     signals = set()
     stage = files[key].decode('ascii')
     params = stage if llc else files['design_params.inc'].decode('ascii')
+    # New LLC projects keep the drawn power devices separate from shared controls.
+    # Flatten only this private validation deck so replacements occur exactly once.
+    if llc and 'llc_power.inc' in files:
+        stage += '\n'+files.pop('llc_power.inc').decode('ascii')
+        files['Flyback.cir'] = b''.join(line for line in files['Flyback.cir'].splitlines(True)
+                                        if line.strip() != b'.include llc_power.inc')
     stage, probes = _stages(p,stage,params,models,matches,llc=llc,cot=cot)
     files[key] = stage.encode('ascii')
     vin = float(case['voltage'])

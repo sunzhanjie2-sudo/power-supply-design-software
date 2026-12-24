@@ -40,7 +40,7 @@ def build():
         subprocess.run(cmd, cwd=stage, env=env, check=True)
         subprocess.run([sys.executable, '-c',
                         'import ctypes,sys; lib=ctypes.CDLL(sys.argv[1]); '
-                        'assert lib.power_kernel_abi()==11; lib.flyback_phase; lib.schur_response; '
+                        'assert lib.power_kernel_abi()==12; lib.device_lookup; lib.flyback_phase; lib.schur_response; '
                         'lib.transfer_response; lib.load_step_block; lib.flyback_end; '
                         'lib.step_extrema; lib.flyback_constraints; '
                         'lib.flyback_settle; lib.flyback_bracket; lib.forward_advance; lib.flyback_trial_current; '

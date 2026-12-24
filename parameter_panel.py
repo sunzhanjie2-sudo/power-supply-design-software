@@ -244,6 +244,7 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
         self._mos_charge_curve={}
         self._diode_curves={}
         self._device_curve_settings={}
+        self._device_luts={}
         self._curve_binding_busy=False
         self._param_display_vars, self._param_unit_vars = {}, {}
         self._param_auto_vars, self._param_auto_saved = {}, {}
@@ -899,7 +900,8 @@ class ParameterPanelUI(DeviceCurveUI, CustomCoreUI):
             else:
                 frame.pack_forget()
                 frame._section_summary.pack_forget()
-            frame._section_header.configure(text=('▼ ' if has_content else '▶ ') + frame._section_title,
+            suffix = '' if has_content else getattr(frame, '_collapsed_note', '')
+            frame._section_header.configure(text=('▼ ' if has_content else '▶ ') + frame._section_title + suffix,
                                             padding=(9, 6 if has_content else 4))
             if container_mapped:
                 container.pack_configure(pady=padding)

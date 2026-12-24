@@ -98,6 +98,8 @@ def apply_curve(spec, filename, content, target, index=0, x_multiplier=1., y_mul
         result.update(mos_charge_curve=curve, mos_charge_mode='curve')
     else:
         result.setdefault('diode_curves', {})[target] = curve
+        if target+':vf' in result.get('device_luts', {}):
+            result['device_luts'][target+':vf']['enabled'] = False
     settings = inferred_settings(p)
     settings['overrides'][target] = 'curve'
     result['device_curve_settings'] = settings

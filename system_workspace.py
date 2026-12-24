@@ -15,7 +15,8 @@ incoming = net.incoming
 
 
 def fresh_project(config=None):
-    spec = copy.deepcopy(config if config is not None else read_default_config())
+    from example_models import prepare
+    spec = copy.deepcopy(config) if config is not None else prepare(read_default_config())
     p = decode_config(spec)
     return dict(schema_version=SCHEMA, title='开关电源系统设计', revision='A',
                 sources=[dict(id='BUS-01', name='系统输入源', min=p.get('V_in_min', p.get('V_in', 30)),
@@ -24,6 +25,16 @@ def fresh_project(config=None):
                 connections=[dict(id='LINK-001', source=dict(kind='bus', id='BUS-01', output=1),
                                   target='PSU-01', mode='direct', vf=.3, enabled=True)],
                 activeUnit='PSU-01', layout={'nodes': {}})
+
+def architecture_example(filename):
+    """Only the example command enriches the electrical specs, never File > Open."""
+    from app_resources import resource_path
+    from example_models import prepare
+    project = load_project(resource_path('examples/' + filename))
+    for unit in project['units']:
+        unit['spec'] = prepare(unit['spec'], demonstration=filename=='SYSTEM_PCS_DAB_AUX.json')
+    return project
+
 
 def single_design(config,title):
     """A detached unit. Its virtual source represents demand, not qualified hardware."""

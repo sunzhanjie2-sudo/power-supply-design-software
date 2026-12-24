@@ -59,7 +59,7 @@ def worker_main(inbox, outbox, generation, operation_cancellations, folder):
                 try:
                     if cancelled():
                         raise CalculationCancelled()
-                    result = present(run)
+                    result = present(run, dashboard=False)
                     current, current_id = run, identity
                     current_config=command['spec']
                     compensation = command['spec'].get('__comp')

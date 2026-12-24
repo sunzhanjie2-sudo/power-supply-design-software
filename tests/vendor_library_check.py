@@ -9,6 +9,7 @@ import zipfile
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from component_management import evaluate_components
+from example_models import select
 from tools.qualify_qr_startup import menu_spec
 import vendor_library as bank
 from vendor_spice_models import normalize_models
@@ -84,6 +85,8 @@ class SupplierChecks(unittest.TestCase):
         return path, manifest
 
     def test_identity_recheck_and_grade(self):
+        # The original bank-only case has no active lookup table for Q1.
+        self.p = select(self.p,'fixed')
         path, record = self.fixture()
         self.assertEqual(self.level(),4)
         self.assertTrue(bank.proof(dict(self.p,input_voltage_case='max')))
@@ -98,6 +101,7 @@ class SupplierChecks(unittest.TestCase):
 
     def test_independent_validation_requires_the_same_two_endpoint_record(self):
         from model_grade_editor import proposal
+        self.p = select(self.p,'fixed')
         path, record = self.fixture()
         values = dict(model=self.name, validation='LAB-B', metric='Vds at 30 V',
                       error_pct='1.5', limit_pct='2')
@@ -124,6 +128,35 @@ class SupplierChecks(unittest.TestCase):
         self.assertLess(self.level(), 4)
         with self.assertRaises(ValueError):
             proposal(self.p, 'Q1', 'bank', 5, values)
+
+    def test_independent_bank_proof_does_not_raise_active_table_grade(self):
+        for mode in ('curve','multi'):
+            with self.subTest(mode=mode):
+                self.p = select(self.p,mode)
+                self.fixture()
+                self.assertTrue(bank.proof(self.p))
+                self.assertEqual(self.level(),2)
+
+    def test_llc_asc_and_batch_split_keeps_one_vendor_bridge(self):
+        from input_voltage_range import calculate_input_endpoints
+        from llc_spice_comparison import export_files
+        from vendor_validation import deck
+        self.p = menu_spec('300W_LLC_HALF_HHC.json')
+        self.name = self.p['component_management']['items']['Q1']['model']
+        self.install()
+        bundle = calculate_input_endpoints(self.p, include_loop=False,include_cross_regulation=False)
+        generic = export_files(self.p,bundle)
+        for case in bundle['cases']:
+            files, checks = deck(self.p,case,generic,bank.positions(self.p))
+            stage = files['llc_stage.inc'].decode('ascii')
+            self.assertNotIn('llc_power.inc',files)
+            self.assertNotIn(b'llc_power.inc',files['Flyback.cir'])
+            self.assertEqual(files['Flyback.cir'].count(b'.tran '),1)
+            self.assertEqual(stage.count('\nXV_SH1 '),1)
+            self.assertNotIn('\nSH1 ',stage)
+            self.assertNotIn('\nCOSSH1 ',stage)
+            self.assertIn('SH1',checks['probes']['Q1'])
+            self.assertIn(case['id']+'/llc_power.inc',generic)
 
     def test_incomplete_or_invalid_records_do_not_apply(self):
         path, record = self.fixture()

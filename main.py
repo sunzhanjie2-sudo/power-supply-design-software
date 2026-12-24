@@ -710,10 +710,11 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
 
         self.create_widgets()
         from config_io import read_default_config
+        from example_models import prepare
         from example_catalog import example_feedback_defaults
         from tolerance_defaults import example_tolerance_defaults
         self._apply_config(initial_config if initial_config is not None
-                           else example_tolerance_defaults(example_feedback_defaults(read_default_config())))
+                           else example_tolerance_defaults(example_feedback_defaults(prepare(read_default_config()))))
         self._building = False
 
         # Apply topology-dependent defaults before traces are attached; this
@@ -1044,6 +1045,20 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         p['mos_charge_curve']=__import__('copy').deepcopy(self._mos_charge_curve)
         p['diode_curves']=__import__('copy').deepcopy(self._diode_curves)
         p['device_curve_settings']=__import__('copy').deepcopy(self._device_curve_settings)
+        if self._device_luts:
+            p['device_luts']=copy.deepcopy(self._device_luts)
+            if (self._device_luts.get('Q1:rds', {}).get('preset')
+                    and p['mos_charge_mode']=='curve' and self._topo_key()!='LLC'):
+                # Keep the example's inactive gate constants for deck export
+                # and input identity. The selected curves own the loss model.
+                for key in ('Qg','Qg_th','Qgs','Qgd','Vgp_on','Vgp_off'):
+                    if not self._scalar_parameter_active(key):
+                        try:
+                            saved = self.get_param(key)
+                        except (tk.TclError, ValueError):
+                            continue  # unfinished, inactive edits
+                        if np.isfinite(saved):
+                            p[key] = saved
         p['component_management']=__import__('copy').deepcopy(self._component_management)
         p['spice_config']=__import__('copy').deepcopy(self._spice_config)
         p['cot_config']=copy.deepcopy(getattr(self,'_cot_config',{}))
@@ -1698,6 +1713,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         cfg['mos_charge_curve']=__import__('copy').deepcopy(self._mos_charge_curve)
         cfg['diode_curves']=__import__('copy').deepcopy(self._diode_curves)
         cfg['device_curve_settings']=__import__('copy').deepcopy(self._device_curve_settings)
+        if self._device_luts:
+            cfg['device_luts']=copy.deepcopy(self._device_luts)
         cfg['component_management']=__import__('copy').deepcopy(self._component_management)
         cfg['spice_config']=__import__('copy').deepcopy(self._spice_config)
         cfg['llc_magnetic_config']=copy.deepcopy(self._llc_magnetic_config)
@@ -2047,6 +2064,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             cfg.setdefault(key, DEFAULT_PARAMS.get(key, default))
         from device_curve_sources import validate_settings
         source_settings=validate_settings(cfg.get('device_curve_settings',{}))
+        from device_lut import validate_bank as validate_luts
+        table_data=validate_luts(cfg.get('device_luts',{}))
         cfg.setdefault('mos_miller_mode',dict(v='auto',u=''))
         curve_mode=decode_config({'mos_miller_mode':cfg['mos_miller_mode']})['mos_miller_mode']
         if curve_mode not in ('auto','manual','curve','gfs'):raise ValueError('未知 MOS 平台来源')
@@ -2094,6 +2113,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._mos_charge_curve=charge_data
         self._diode_curves=diode_data
         self._device_curve_settings=source_settings
+        self._device_luts=table_data
         self._component_management=component_data
         self._engineering_acceptance=acceptance_data
         self._acceptance_range_result=None
@@ -2524,7 +2544,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             p = self.get_params()
             p.update(self._rcd_parameters())
             self._snapshot_valid = False
-            self._precision_panel.pending()
+            self._precision_panel.pending('计算中 · 正在更新器件模型')
             self._update_readings('计算中…')
             if self._bom_editor is not None:
                 self._bom_editor.mark_stale()
@@ -3031,6 +3051,10 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         import copy
         self._component_management = copy.deepcopy(data)
         self._invalidate_tolerance_result()
+        if any(b['enabled'] for b in self._device_luts.values()):
+            self.schedule_update()
+            self.status_var.set('器件资料已更新，正在核对多维表与 BOM 型号。')
+            return
         # Metadata-only changes reuse solved currents/voltages, avoiding a costly
         # coupled multi-winding solve. All projections and exports see new ratings.
         if self._last and self._snapshot_valid:
@@ -3363,6 +3387,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             sw = res['semi']['switch']
             self._fill_tree(self.swl_tree, [
                 ('米勒平台模型', sw['gate']['label']),
+                *([('查表等效 Rds(on)',fmt_eng(sw['Rds_effective'],'Ω'))] if 'Rds_effective' in sw else []),
                 ('换流电流（开通 / 关断）', f"{sw['gate']['I_on']:.4g} / {sw['gate']['I_off']:.4g} A"),
                 ('平台电压（开通 / 关断）', f"{sw['gate']['Vgp_on']:.4g} / {sw['gate']['Vgp_off']:.4g} V"),
                 ('导通损耗', f'{sw["P_cond"]:.3f} W'),
@@ -4985,6 +5010,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self.status_var.set('计算已取消；尚未完成的新参数没有可用结果。' if not self._snapshot_valid
                             else '后台负载曲线已取消。')
         if not self._snapshot_valid:
+            self._precision_panel.pending('计算已取消 · 请重新计算')
             self._update_readings('计算已取消')
         if self._snapshot_valid:
             self._rendered_tabs.discard(self.nb.index(self.tab_eff))

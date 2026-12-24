@@ -118,6 +118,7 @@ def _provenance(spec):
              'input_voltage_range.py', 'analysis_workflows.py', 'flyback_clamp.py',
              'active_clamp.py', 'mp6005.py', 'psr_loop.py', 'multi_output_loop.py', 'output_capacitors.py', 'cross_regulation.py',
              'diode_curves.py', 'mos_curves.py', 'mos_gate_charge.py', 'mos_gate.py',
+             'device_lut.py', 'device_lut_models.py', 'power_kernel.py', 'native/power_kernel.cpp',
              'mos_manual.py', 'device_curve_sources.py', 'config_io.py', 'component_management.py',
              'parasitics.py', 'parasitic_ringing.py', 'switching_stress.py', 'examples/40W_CCM_FLYBACK.json')
     paths = [root / name for name in names] + sorted((root / 'design_engine').glob('*.py'))
@@ -139,7 +140,7 @@ def _provenance(spec):
         except PackageNotFoundError:
             packages[name] = None
     curves = {key: content_hash(json_value(spec[key])) for key in
-              ('mos_miller_curve', 'mos_charge_curve', 'diode_curves') if spec.get(key)}
+              ('mos_miller_curve', 'mos_charge_curve', 'diode_curves','device_luts') if spec.get(key)}
     banks = {key: spec.get(key) for key in ('input_capacitors', 'output_capacitors')}
     banks.update({f'OUT{index}.output_capacitors': rail.get('output_capacitors')
                   for index, rail in enumerate(spec.get('outputs') or (), 1)})

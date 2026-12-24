@@ -381,7 +381,11 @@ def turn_on_energy_comparison(switch, periodicity):
     observed={}
     if cycles:
         voltages=np.array([row['turnon_vds_v'] for row in cycles])
-        energies=.5*estimate['capacitance_F']*np.maximum(voltages,0.)**2
+        if 'coss_binding' in estimate:
+            from device_lut_models import _energy
+            energies=np.array([_energy('Q1:coss',estimate['coss_binding'],v) for v in voltages])
+        else:
+            energies=.5*estimate['capacitance_F']*np.maximum(voltages,0.)**2
         observed=dict(voltage_V=float(np.mean(voltages)), energy_J=float(np.mean(energies)),
                       power_W=float(energies.sum()/sum(row['period_s'] for row in cycles)))
     return dict(source=estimate['source'], capacitance_F=estimate['capacitance_F'], cycles=len(cycles),
@@ -398,6 +402,9 @@ def turn_on_energy_rows(comparison):
 
 
 def turn_on_energy_note(comparison):
+    if comparison['source']=='多维 Coss 分段积分':
+        return (f"两侧使用同一温度下的 Coss 表。波形侧取 {comparison['cycles']} 个有效周期门极阈值前 50 ns 的 VDS，"
+                '按各周期实际残压积分 V × Coss(V)，再按总时间折算功率。')
     return (f"同用 {comparison['source']}（{comparison['capacitance_F']*1e12:.4g} pF）。"
             f"波形侧取 {comparison['cycles']} 个有效周期门极阈值前 50 ns 的 VDS，以 E＝½CV² 逐周期估算。"
             'C 为能量等效电容，V 为开通前漏源电压，E 为单周期储能。芯片耗散还需用器件模型或台架功率核对。')

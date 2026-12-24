@@ -52,6 +52,7 @@ def normalize_config(spec):
 
 
 def preview(spec):
+    from example_models import describe_spec
     from power_stage import DEFAULT_PARAMS
     from config_io import decode_config
     from isolated_outputs import output_specs, ISOLATED
@@ -62,6 +63,7 @@ def preview(spec):
     p['component_management'] = normalize_management(p.get('component_management'))
     from voltage_nodes import NOTE
     return dict(outputs=rails, isolated=p['topology'] in ISOLATED,voltage_node_note=NOTE,
+                example_models=describe_spec(p),
                 component_rows=component_registry(p), component_rules=RULES, capacitor_types=CAP_TYPES,
                 component_note=SOURCE_NOTE,
                 targets=[dict(row, source=source_for(p, row['target']),

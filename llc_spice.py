@@ -137,48 +137,8 @@ def _time_schedule(p, tstop, load_step, fra_hz):
             'injection_start_s':start if fra_hz else None,'stop_s':stop}
 
 
-def _asc(bridge, control, integrated=False):
-    excitation = 'V(im)' if integrated else 'I(LM)'
-    lines = [
-        'Version 4', 'SHEET 1 1256 680',
-        f'TEXT 40 32 Left 3 ;LLC RESONANT CONVERTER - {bridge.upper()} BRIDGE',
-        f'TEXT 40 92 Left 2 ;{control.upper()} | SWITCHED CIRCUIT',
-        f'TEXT 40 450 Left 2 ;Probe V(out), V(vcr), I(LR), {excitation}, I(VRECT) and V(gatep), V(gaten).',
-        'TEXT 40 502 Left 2 !.include llc_stage.inc',
-        'TEXT 40 556 Left 2 ;The included circuit implements the signal path above. Keep both files together.',
-    ]
-    blocks = [('DC link','Vbus and input caps'),('Primary bridge','GATEP / GATEN'),
-              ('Resonant tank','Cr / T1 leakage' if integrated else 'Cr / Lr / Lm'),
-              ('Isolation and rectifier','T1 coupled / D1-D4' if integrated else 'Np/Ns / D1-D4'),
-              ('Output port','Cout / resistive load')]
-    origins = [40,277,514,751,988]
-    for index,(x,(title,detail)) in enumerate(zip(origins,blocks)):
-        lines += [f'RECTANGLE Normal {x} 166 {x+210} 258 0',
-                  f'TEXT {x+10} 185 Left 2 ;{title}',f'TEXT {x+10} 220 Left 1 ;{detail}']
-        if index<len(blocks)-1:
-            lines += _asc_arrow(x+210,212,origins[index+1],212)
-    lines += [
-        'RECTANGLE Normal 334 326 734 408 0',
-        'TEXT 350 342 Left 2 ;Voltage feedback and LLC timing',
-        'TEXT 350 376 Left 1 ;Switch timing, dead time, UVLO, OVP and tank OCP',
-        'LINE Normal 1093 258 1093 366 0',
-        'LINE Normal 382 326 382 272 0',
-    ]
-    lines += _asc_arrow(1093,366,734,366)
-    lines += _asc_arrow(382,272,382,258)
-    return '\r\n'.join(lines)+'\r\n'
-
-
-def _asc_arrow(x0,y0,x1,y1):
-    dx=(x1-x0)//max(abs(x1-x0),abs(y1-y0))
-    dy=(y1-y0)//max(abs(x1-x0),abs(y1-y0))
-    return [f'LINE Normal {x0} {y0} {x1} {y1} 0',
-            f'LINE Normal {x1-6*dx-3*dy} {y1-6*dy+3*dx} {x1} {y1} 0',
-            f'LINE Normal {x1-6*dx+3*dy} {y1-6*dy-3*dx} {x1} {y1} 0']
-
-
 def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplitude=.1):
-    """Build the native ASC reader and its accompanying independent netlist."""
+    """Create the same switched circuit for interactive ASC and batch CIR runs."""
     from llc_model import configuration, controller_gains
     from voltage_nodes import input_drop, output_drop
 
@@ -328,13 +288,22 @@ def project_files(p, op, *, tstop=None, load_step=False, fra_hz=None, fra_amplit
                 magnetic=magnetic, im_probe=im_probe, cap_probes=cap_probes,switch_probes=switches,load_step=bool(load_step),
                 fra_hz=fra_hz,fra_amplitude_V=fra_amplitude if fra_hz else None, probes=probes,
                 llc_kp=kp,llc_ki=ki,V_in=p['V_in'], V_out=p['V_out'], P_out=p['P_out'])
-    netlist = 'LLC switching verification\n.include llc_stage.inc\n.end\n'
-    guide = '打开 LLC.asc 可在 LTspice 中执行本工况。\n\n'+'\n'.join('- '+x for x in MODEL_SCOPE)+'\n'
+    from llc_schematic import schematic_files
+    netlist = 'LLC switching verification\n.include llc_stage.inc\n.include llc_power.inc\n.end\n'
+    guide = (
+        '# LLC 电路原理图\n\n'
+        '在 LTspice 打开 LLC.asc，点击 Run。点击导线查看电压，点击 LR 或 VRECT 查看电流。'
+        '先看桥臂中点 swa、swb 和驱动 gatep、gaten，再看整流前 secp、secn 以及输出 cap、out。\n\n'
+        + ('磁集成 T1 用 LR、LST1 和 KT1W 表示。I(LR) 为原边电流，V(im) 的每伏对应 1 A 励磁电流。'
+           if integrated else '独立 LR 与 LM 分别表示串联电感和励磁电感。ESEC 和 FPRI 共同实现理想变压器，保留同目录的 LLC_IdealT1.asy。') +
+        '\n\nllc_stage.inc 保存两种入口共用的参数、行为控制与测量定义。Flyback.cir 通过 llc_power.inc '
+        '加载导出时的功率级和批量测点。ASC 已有相应器件，切勿再引入 llc_power.inc。'
+        '直接在图中修改的接线和器件仅作用于 ASC。复制工程时请复制整个工况文件夹。\n\n'
+        +'\n'.join('- '+x for x in MODEL_SCOPE)+'\n')
     from spice_schematic_analysis import expose_analysis
     return expose_analysis({
         'Flyback.cir': netlist.encode('ascii'),
-        'LLC.asc': _asc(bridge,control,integrated).encode('ascii'),
-        'llc_stage.inc': ('\n'.join(lines)+'\n').encode('ascii'),
+        **schematic_files(lines,bridge,control,params),
         'manifest.json': (json.dumps(meta,ensure_ascii=False,indent=2)+'\n').encode('utf-8'),
         'README.md': guide.encode('utf-8'),
     }, schematic='LLC.asc', include='llc_stage.inc')

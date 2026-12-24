@@ -1187,7 +1187,7 @@ class SystemWorkspace:
 
     def _load_architecture_example(self, filename):
         try:
-            candidate = model.load_project(resource_path('examples/' + filename))
+            candidate = model.architecture_example(filename)
         except (OSError, ValueError) as error:
             messagebox.showerror('载入架构示例', str(error), parent=self.root)
             return

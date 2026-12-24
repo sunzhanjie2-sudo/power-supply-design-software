@@ -73,5 +73,19 @@
       }
     }
   },
-  "solver": "LTspice 24.1.9"
+  "solver": "LTspice 24.1.9",
+  "identical_decks": {
+    "106074b263efc93d3f07254743e69f22caf8ad89bb1ee933ee36158c78be7088": {
+      "Vinmin": "694c62523e6d19349a0dc52d2f0d760714c2d8246d5afd324f530ac30bb0e2b8",
+      "Vinmax": "5305d2d0407e5cd9d3676f56d2a81bea96f76da4f411fa5a97e2dd43489cfbaf"
+    },
+    "8e46b9fef8024bbb54e77d05462b858915414faef2c6f5ecfbf2bf1255bcadc9": {
+      "Vinmin": "694c62523e6d19349a0dc52d2f0d760714c2d8246d5afd324f530ac30bb0e2b8",
+      "Vinmax": "5305d2d0407e5cd9d3676f56d2a81bea96f76da4f411fa5a97e2dd43489cfbaf"
+    },
+    "c0f8017d2476174c990fc3f19257c712adb00bb878cc5fb7994e30a884c5fb06": {
+      "Vinmin": "694c62523e6d19349a0dc52d2f0d760714c2d8246d5afd324f530ac30bb0e2b8",
+      "Vinmax": "5305d2d0407e5cd9d3676f56d2a81bea96f76da4f411fa5a97e2dd43489cfbaf"
+    }
+  }
 }

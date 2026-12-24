@@ -27,7 +27,8 @@ def profile():
 
 def spec():
     p=load_spec(json.loads((ROOT/'examples/40W_CCM_FLYBACK.json').read_text(encoding='utf-8')))
-    p.update(V_in_min=20.,V_in_max=40.,gfs=5.,mos_charge_mode='curve',mos_charge_curve=profile())
+    p.update(V_in_min=20.,V_in_max=40.,gfs=5.,mos_charge_mode='curve',mos_charge_curve=profile(),
+             device_curve_settings=dict(mode='fixed', overrides={'Q1:charge':'curve','Q1:transfer':'legacy'}))
     return p
 
 
@@ -102,7 +103,9 @@ class ChargeUIChecks(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         import main
-        cls.root=tk.Tk();cls.root.withdraw();cls.app=main.PowerSupplyAnalyzer(cls.root)
+        from config_io import read_default_config
+        # This fixture exercises legacy files without saved gate curves.
+        cls.root=tk.Tk();cls.root.withdraw();cls.app=main.PowerSupplyAnalyzer(cls.root,initial_config=read_default_config())
         cls.base=copy.deepcopy(cls.app._config_dict())
 
     @classmethod

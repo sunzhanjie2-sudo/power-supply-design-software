@@ -91,8 +91,15 @@ def topology_components(p, solved=None):
 
 def _diode_curve_labels(rows,p):
     from device_curve_sources import source_for
+    from device_lut_models import part_group
     bank=p.get('diode_curves',{})
     for row in rows:
+        owner=part_group(p,row['ref'])[0]
+        for single,label in ((True,'单工况曲线'),(False,'多维表')):
+            keys=[k.split(':')[1] for k,b in p.get('device_luts',{}).items()
+                  if k.startswith(owner+':') and b['enabled'] and (b.get('preset')=='curve')==single]
+            if keys and label not in row['values']:
+                row['values']+=' · '+label+' '+', '.join(keys)
         if row['ref'] in bank and source_for(p,row['ref'])=='curve' and '导通损耗曲线=' not in row['values']:
             row['values']+='; 导通损耗曲线='+bank[row['ref']]['name']+' (X=Vf, Y=If)'
     return rows

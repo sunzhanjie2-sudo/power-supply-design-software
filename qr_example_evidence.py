@@ -33,6 +33,14 @@ def _valid(case, voltage):
                  and bias["first_gate_s"] < bias["takeover_s"] <= bias["end_s"])))
 
 
+def verified_input(data, key):
+    """Certified alternatives must reproduce both stored cold-start decks exactly."""
+    if data['electrical_fingerprint'] == key:
+        return True
+    pair = data.get('identical_decks', {}).get(key)
+    return pair == {case: data['cases'][case]['netlist_sha256'] for case in ('Vinmin', 'Vinmax')}
+
+
 def matching(parameters):
     """Return only the three bias metrics for an exact electrical match at both ends."""
     from engineering_acceptance import input_fingerprint
@@ -43,7 +51,7 @@ def matching(parameters):
     for resource in (PUBLIC, PERSONAL):
         try:
             data = _load(resource)
-            if data["schema"] != SCHEMA or data["electrical_fingerprint"] != key:
+            if data["schema"] != SCHEMA or not verified_input(data, key):
                 continue
             cases = data["cases"]
             if all(_valid(cases[case], parameters[voltage]) for case, voltage in

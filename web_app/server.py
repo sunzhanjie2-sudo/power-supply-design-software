@@ -275,6 +275,12 @@ def create_app(*, testing=False, pcs_root=None):
         from design_engine.contracts import json_value
         return json_value(await asyncio.to_thread(normalize_config,body.spec))
 
+    @app.post('/api/config/models/{mode}')
+    async def choose_models(mode: str, body: DesignRequest):
+        from example_models import select
+        from design_engine.contracts import json_value
+        return json_value(await asyncio.to_thread(select, body.spec, mode))
+
     @app.post('/api/geometry/profile')
     async def geometry_profile(body: GeometryProfileRequest):
         from transformer_geometry_contract import profile_template,validate_profile
@@ -313,8 +319,10 @@ def create_app(*, testing=False, pcs_root=None):
         return request.app.state.jobs.status(identity)
 
     @app.get('/api/jobs/{identity}/result')
-    async def result(identity: str,request: Request):
-        return request.app.state.jobs.result(identity)
+    async def result(identity: str,request: Request, dashboard: bool = False):
+        from .presentation import dashboard_view
+        payload = request.app.state.jobs.result(identity)
+        return dashboard_view(payload) if dashboard else payload
 
     @app.post('/api/jobs/{identity}/cancel')
     async def cancel(identity: str,request: Request):
@@ -388,10 +396,10 @@ def create_app(*, testing=False, pcs_root=None):
 
     @app.get('/api/workspace/example')
     async def workspace_example():
-        from system_workspace import load_project, checks
+        from system_workspace import architecture_example, checks
         from design_engine.contracts import json_value
         def load():
-            p=load_project(Path(__file__).parent.parent/'examples/SYSTEM_AUX_ORING.json')
+            p=architecture_example('SYSTEM_AUX_ORING.json')
             return json_value(dict(project=p,checks=checks(p)))
         return await asyncio.to_thread(load)
 

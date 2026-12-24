@@ -6,7 +6,7 @@ from config_io import UNITS as _UNIT
 import plants
 
 # accepted spec keys (plain values or {'v': x, 'u': unit-prefix} objects)
-_SPEC_KEYS = sorted(set(DEFAULT_PARAMS) | {'V_in_min', 'V_in_max', 'input_voltage_case'})
+_SPEC_KEYS = sorted(set(DEFAULT_PARAMS) | {'V_in_min', 'V_in_max', 'input_voltage_case', 'device_luts'})
 _TOPO_ALIAS = {k.upper(): k for k in TOPOLOGIES}
 _CTRL_ALIAS = {'VM': 'Voltage Mode', 'PCM': 'Peak Current Mode',
                'COT': 'Constant On-Time', 'CONSTANT ON-TIME': 'Constant On-Time',
@@ -26,7 +26,7 @@ def load_spec(spec):
     spec = decode_config(spec or {})
     errors = []
     from input_voltage_range import RANGE_KEYS, has_input_voltage_range, normalize_input_voltage_spec
-    accepted = set(DEFAULT_PARAMS) | {'K', 'Kc', 'dC', 'pm_target', 'fc_target', 'winding_config'} | set(RANGE_KEYS)
+    accepted = set(DEFAULT_PARAMS) | {'K', 'Kc', 'dC', 'pm_target', 'fc_target', 'winding_config', 'device_luts'} | set(RANGE_KEYS)
     for k, v in (spec or {}).items():
         if k not in accepted:
             errors.append(f'unknown spec key: {k!r}')
@@ -69,6 +69,9 @@ def load_spec(spec):
     if p.get('parasitic_config'):
         p['parasitic_config'] = normalize_parasitics(p['parasitic_config'])
     p['component_management'] = normalize_management(p.get('component_management'))
+    if 'device_luts' in p:
+        from device_lut import validate_bank as validate_luts
+        p['device_luts']=validate_luts(p['device_luts'])
     from device_curve_sources import effective_sources
     stored_diodes=p.get('diode_curves',{})
     p=dict(effective_sources(p),diode_curves=stored_diodes)
@@ -130,4 +133,7 @@ def load_spec(spec):
     if p.get('outputs'):
         p['outputs'] = [{k:v for k,v in r.items() if k!='id'} for r in output_specs(p)]
     else: output_specs(p)
+    if p.get('device_luts'):
+        from device_lut_models import active
+        active(p)
     return p

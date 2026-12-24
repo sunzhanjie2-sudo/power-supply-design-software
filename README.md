@@ -4,6 +4,15 @@
 
 维护者 **szj** · [GitHub 项目主页](https://github.com/sunzhanjie2-sudo/power-supply-design-software)
 
+**[下载最新版 Windows x64 便携包](https://github.com/sunzhanjie2-sudo/power-supply-design-software/releases/latest)**　打开发布页的 Assets，按使用方式任选一个 ZIP。完整解压后启动，保留同目录的 `_internal` 文件夹。
+
+| 使用方式 | 选择的压缩包 | 解压后双击 |
+| --- | --- | --- |
+| 桌面版，推荐用于电路设计和联合仿真 | `PowerDesignDesktop-…-Windows-x64.zip` | `SwitchingPowerSupplyDesign_V0.exe` |
+| 本地网页版，用浏览器打开本机工作台 | `PowerDesignWeb-…-Windows-x64.zip` | `StartWeb.cmd` |
+
+两包均含 Python 运行环境和计算依赖。运行外部仿真需另装相应的 LTspice 或 Elmer，桌面 3D 预览使用 Microsoft Edge WebView2。发布页的 Source code 供开发者使用。
+
 一个在本地运行、由 AI 辅助开发并持续通过算例与仿真复核的电源设计工具。它将供电架构、功率级计算、器件损耗、磁件设计、控制环路和工程报告放进同一个工作流，减少重复录入，让设计结果可以追溯到输入参数和模型条件。
 
 支持 Windows 桌面界面、本地网页版、Python API 和命令行。日常计算在用户电脑上完成；LTspice 仿真需要另行安装 LTspice。
@@ -98,7 +107,7 @@ QR 多路 SSR 的交叉调整率：在左侧设置各路实际最大/最小功�
 
 该版在“计算方法与公式说明”第 19 章及“多路反激入门教程”第 16.5–16.17 节加入三路反激交叉调整率完整算例：参数、互感矩阵、分段换流、实际求解迭代、16 个角点及统计结果。两份文档保持原入口，公式可在 Word 中编辑。
 
-复制完整程序文件夹，必须保留 `_internal`。运行包自带 Python 和计算依赖，目标电脑不需要安装 Python/Node；查看 Word/Excel 需要兼容的办公软件。Git 仓库不包含 EXE、虚拟环境或历史发布包，克隆源码后可按下文运行或自行构建。
+便携版无需安装 Python 或 Node.js。查看 Word 和 Excel 报告需要兼容的办公软件。可执行文件及依赖随 [GitHub Releases](https://github.com/sunzhanjie2-sudo/power-supply-design-software/releases) 分发。克隆源码后可按下文运行或自行构建。
 
 ### 从源码启动桌面版
 

@@ -29,7 +29,8 @@ def export_files(p, bundle=None):
         case_files = project_files(case['p'],case['result']['op'])
         files.update({folder+'/'+name:blob for name,blob in case_files.items()})
         models.append(dict(id=case['id'],voltage=case['voltage'],project=folder+'/LLC.asc'))
-    notes = ['每个输入端点有自己的可运行 ASC 和 CIR。两端采用同一套磁件、器件和 PI 增益。']
+    notes = ['每个输入端点有自己的可运行 ASC 和 CIR。两端采用同一套磁件、器件和 PI 增益。'
+             '打开 LLC.asc 查看电路并运行，点击原理图测量波形。请保留同目录的 INC、ASY 文件。']
     files['manifest.json'] = _json(dict(model_version=_MODEL_VERSION,topology='LLC',cases=models,
                                        approximation_notes=notes)).encode('utf-8')
     files['README.md'] = ('# LLC 开关仿真\n\n'+'\n'.join(f"- {row['id']} {row['voltage']:g} V，打开 `{row['project']}`。"

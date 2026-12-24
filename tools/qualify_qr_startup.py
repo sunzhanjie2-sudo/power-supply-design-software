@@ -26,7 +26,7 @@ from example_catalog import (PUBLIC_QR, PERSONAL_QR, example_path,
                              example_device_defaults, example_feedback_defaults)
 from power_stage import DEFAULT_PARAMS
 from qr_bias import observe, with_startup_window
-from qr_example_evidence import PUBLIC, PERSONAL, SCHEMA, _valid
+from qr_example_evidence import PUBLIC, PERSONAL, SCHEMA, _valid, verified_input
 from qr_spice_export import project_files
 from spice_runtime import TransientRaw
 from tolerance_defaults import example_tolerance_defaults
@@ -82,6 +82,39 @@ def collect(directory, files, meta, end):
     return log.splitlines()[0].split(' for ')[0], observed
 
 
+def verify_profiles(name):
+    """Register only exact netlist matches. Never edit a solver observation."""
+    from example_models import MODES, select
+    dest = resource_path(PERSONAL if name == PERSONAL_QR else PUBLIC)
+    saved = json.loads(dest.read_text('utf8'))
+    if saved['schema'] != SCHEMA:
+        raise ValueError('启动记录版本不匹配')
+    original = menu_spec(name)
+    matches = {}
+    for mode in MODES:
+        p = load_spec(select(original, mode))
+        bundle = prepare_endpoint_bundle(p, include_loop=True, include_cross_regulation=True,
+                                         include_efficiency=False)
+        hashes = {}
+        for case in bundle['cases']:
+            case_id = case['id']
+            record = saved['cases'][case_id]
+            files, _, end = deck(p, bundle, case['voltage'])
+            sha = digest(files)
+            if (not _valid(record, case['voltage']) or abs(end-record['bias']['end_s']) > 1e-7
+                    or sha != record['netlist_sha256']):
+                raise ValueError(f'{name} {mode} {case_id} 启动网表或观测窗口不同')
+            hashes[case_id] = sha
+        if set(hashes) != {'Vinmin', 'Vinmax'}:
+            raise ValueError('须同时核对两个输入端点')
+        matches[input_fingerprint(p, electrical_only=True)] = hashes
+        print(name, mode, 'both startup netlists identical')
+    saved['identical_decks'] = matches
+    tmp = dest.with_suffix('.json.tmp')
+    tmp.write_text(json.dumps(saved, indent=2, ensure_ascii=False, allow_nan=False)+'\n', 'utf8')
+    tmp.replace(dest)
+
+
 def verify(name, args):
     local = name == PERSONAL_QR
     dest = resource_path(PERSONAL if local else PUBLIC)
@@ -90,7 +123,7 @@ def verify(name, args):
     record = dict(schema=SCHEMA, electrical_fingerprint=input_fingerprint(p,electrical_only=True), cases={})
     if args.check:
         saved = json.loads(dest.read_text('utf8'))
-        if any(saved[key] != record[key] for key in ('schema','electrical_fingerprint')):
+        if saved['schema'] != SCHEMA or not verified_input(saved, record['electrical_fingerprint']):
             raise ValueError(name + ' 电气指纹已变')
     if {c['id'] for c in bundle['cases']} != {'Vinmin','Vinmax'}:
         raise ValueError(name+' 必须包含两个输入端点')
@@ -134,9 +167,13 @@ if __name__ == '__main__':
     commands.add_argument('--solver',type=Path)
     commands.add_argument('--collect',action='store_true')
     commands.add_argument('--check',action='store_true')
+    commands.add_argument('--verify-profiles',action='store_true')
     parser.add_argument('--directory',type=Path)
     parser.add_argument('--personal',action='store_true')
     args = parser.parse_args()
+    if args.verify_profiles:
+        verify_profiles(PERSONAL_QR if args.personal else PUBLIC_QR)
+        sys.exit()
     if not args.check and not args.directory:
         parser.error('--directory is required when running or collecting')
     verify(PERSONAL_QR if args.personal else PUBLIC_QR,args)

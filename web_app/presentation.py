@@ -17,12 +17,40 @@ def _load_step_summary(case, result):
         'current_low_A', 'current_high_A', 'rise', 'fall', 'notes', 'warning')}
 
 
-def present(run):
+def dashboard_view(payload):
+    """Project a private response copy. The full result endpoint and exports keep every field."""
+    if not payload['spec'].get('outputs'):
+        return payload
+    # Multi-output designs repeat a grid per device in the spec, both sets
+    # of endpoint parameters and both summaries. Vue reads just the root spec.
+    for case in payload['cases']:
+        case.pop('parameters', None)
+        for key in ('spec', 'checks', 'component_management'):
+            case['summary'].pop(key, None)
+    for display in payload['display']:
+        # The dashboard consumes the full switch via switch_loss.
+        devices = display.get('semiconductors', {})
+        if devices.get('switch') == display.get('switch_loss'):
+            devices.pop('switch', None)
+        bom = display.get('component_management')
+        if bom:
+            # Identity and ratings are in the editor. Keep all detailed check
+            # results and the credibility evidence used by the selected part.
+            bom['rows'] = [{k: r[k] for k in ('ref','status','state','credibility','checks') if k in r}
+                           for r in bom['rows']]
+    review = payload['engineering_acceptance']
+    payload['engineering_acceptance'] = {k:v for k,v in review.items()
+                                         if k not in ('rows','criteria','priorities')}
+    return payload
+
+
+def present(run, *, dashboard=True):
     from design_engine.contracts import json_value
     from topology_diagram import topology_components
     from semiconductor import device_stress
     from winding_layout import transformer_windings, assess_winding_window
     from magnetic_report_view import build_report
+    from model_usage import read_usage
     compact = run.to_dict(include_waveforms=False, include_details=False)
     bundle = run.runtime_bundle()
     displays = []
@@ -66,7 +94,9 @@ def present(run):
         output_ripples = {rail['id']: _ripple_comparison(wf)
                           for rail, wf in zip(outputs, result['wf'].get('outputs', []))}
         from component_management import evaluate_components, compact_projection
+        usage = read_usage(case['p'], result)
         displays.append(dict(id=case['id'], components=topology_components(case['p'], result['op']),
+            model_usage=dict(heading=usage['heading'], lines=usage['lines']),
             component_management=compact_projection(evaluate_components(case['p'], result), with_row_checks=True),
             magnetics=magnetics, magnetic_report=build_report(case['p'], result), switch_loss=result['semi']['switch'],
             stress=device_stress(result['op']),semiconductors={key:result['semi'].get(key) for key in
@@ -90,4 +120,4 @@ def present(run):
     compact['display'] = json_value(displays)
     from engineering_acceptance import report_snapshot
     compact['engineering_acceptance'] = report_snapshot(bundle['base_spec'], range_result=bundle)
-    return compact
+    return dashboard_view(compact) if dashboard else compact

@@ -8,6 +8,7 @@ from device_curve_sources import (TRANSFER, CHARGE, LABELS, targets, source_for,
 from diode_curves import cleanup_message
 from mos_curve_ui import MosCurveUI
 from diode_curve_ui import DiodeCurveUI
+from example_models import MODES, gate_settings, selection, switch_bank
 
 CHOICES = {'跟随默认': None, '固定值估算': 'fixed', '曲线模型': 'curve', '旧跨导兼容': 'legacy'}
 COLORS = {'fixed': '#667587', 'curve': '#237544', 'missing': '#B53232', 'warning': '#A25C00'}
@@ -21,6 +22,7 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
         except (tk.TclError, ValueError):
             gfs = 0.
         return dict(p, device_curve_settings=self._device_curve_settings,
+                    device_luts=self._device_luts,
                     mos_miller_mode=self.params['mos_miller_mode'].get(), gfs=gfs,
                     mos_charge_mode=self.params['mos_charge_mode'].get(),
                     mos_miller_curve=self._mos_miller_curve, mos_charge_curve=self._mos_charge_curve,
@@ -33,16 +35,34 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
     def _build_device_curve_controls(self, frame, row):
         frame.columnconfigure(0, weight=1)
         from capacitor_ui import CapacitorModelPicker
-        from model_precision_ui import PrecisionPanel, tab_bar, wrap
+        from model_precision_ui import PrecisionPanel, UsagePanel, tab_bar, wrap
         self._precision_page = tk.StringVar(frame, 'grades')
-        terms = ('器件 模型 精度 可信度 等级 L1 L2 L3 L4 L5 原厂 SPICE 验证 拟合 辨识 实测 '
+        terms = ('多维 特性表 查表 LUT 导入 器件 模型 精度 可信度 等级 L1 L2 L3 L4 L5 原厂 SPICE 验证 拟合 辨识 实测 '
                  '磁件 变压器 控制器 电阻 半导体 MOS 二极管 Q1 Vgs Id Qg Vf If LLC Rds Coss Rd Cj '
                  '输入 输出 电容 RLC 固定值 固定参数 阻抗曲线 C_IN C_O')
+        self._example_mode = tk.StringVar(frame)
+        presets = ttk.Frame(frame)
+        presets.grid(row=row, column=0, columnspan=4, sticky='ew', pady=(0, 6))
+        self._example_buttons = {}
+        for i, (mode, name) in enumerate(MODES.items()):
+            presets.columnconfigure(i, weight=1, uniform='preset')
+            button = ttk.Radiobutton(presets, text=name, style='LoopView.Toolbutton', width=1,
+                                     variable=self._example_mode, value=mode,
+                                     command=lambda key=mode: self._select_example_mode(key))
+            button.grid(row=0, column=i, sticky='ew', padx=1)
+            self._example_buttons[mode] = button
+        self._register_param_extra(frame, [presets], text=terms+' 示例 档位 单工况曲线 多维特性',
+                                   predicate=lambda: bool(selection(self._device_luts)))
+        row += 1
+        self._usage_panel = UsagePanel(frame, self._param_summary_vars['curves'])
+        self._usage_panel.grid(row=row, column=0, columnspan=4, sticky='ew', pady=(0, 6))
+        self._register_param_extra(frame, [self._usage_panel], text=terms+' 本次计算 实际采用 模型档位')
+        row += 1
         tabs = tab_bar(frame, self)
         tabs.grid(row=row, column=0, columnspan=4, sticky='ew', pady=(0, 6))
         self._register_param_extra(frame, [tabs], text=terms)
         def page(widget, name, *, llc=None):
-            widget.grid(row=row+1, column=0, columnspan=4, sticky='ew', pady=(0, 5))
+            widget.grid(row=row+2, column=0, columnspan=4, sticky='ew', pady=(0, 5))
             self._register_param_extra(frame, [widget], text=terms, predicate=lambda: (
                 self._precision_page.get() == name and (llc is None or (self._topo_key() == 'LLC') == llc)))
 
@@ -57,13 +77,15 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
         self._curve_summary_label = ttk.Label(panel, textvariable=self._curve_summary, wraplength=310,
                                               justify='left', style='ResultConclusion.TLabel')
         self._curve_summary_label.pack(fill='x', pady=(0, 4))
-        modes = ttk.Frame(panel)
+        self._legacy_curve_choices = ttk.Frame(panel)
+        self._legacy_curve_choices.pack(fill='x')
+        modes = ttk.Frame(self._legacy_curve_choices)
         modes.pack(fill='x')
         for value, text in (('fixed', '统一固定值'), ('curve', '统一曲线')):
             ttk.Radiobutton(modes, text=text, value=value, variable=self._curve_global,
                             style='CurveMode.TRadiobutton', command=self._choose_global_curve_mode).pack(side='left', expand=True, pady=2)
-        ttk.Label(panel, text='统一设置会重置逐项选择。单独调整请选中下表一行。',
-                  style='Muted.TLabel', wraplength=310, justify='left').pack(fill='x', pady=4)
+        wrap(ttk.Label(self._legacy_curve_choices, text='统一设置会停用半导体多维表并重置逐项选择。单独调整可选中下表一行。',
+                  style='Muted.TLabel', wraplength=310, justify='left')).pack(fill='x', pady=4)
         box = ttk.Frame(panel); box.pack(fill='x')
         self._curve_tree = ttk.Treeview(box, columns=('object', 'kind', 'state'), show='headings',
                                        height=7, selectmode='browse', takefocus=True)
@@ -93,12 +115,27 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
             for child in panel.winfo_children():
                 if isinstance(child, ttk.Label): child.configure(wraplength=width)
         panel.bind('<Configure>', fit)
-        llc_note = wrap(ttk.Label(frame, text='LLC 按固定 Rds(on)、Coss 和整流 Vf／Rd／Cj 计算。'
+        llc_note = wrap(ttk.Label(frame, text='LLC 周期求解使用固定桥臂参数，多维模型可分别修正整桥 MOS 和整流器导通损耗。'
                                   '要核对原厂模型，请在「器件等级」选中位号，打开「原厂模型库」。',
                                   style='Muted.TLabel', wraplength=310, justify='left'))
         page(llc_note, 'chips', llc=True)
+        self._lut_button=ttk.Button(frame,text='多维模型与特性库…',command=self._open_device_luts)
+        self._lut_button.grid(row=row+1,column=0,columnspan=4,sticky='ew',pady=(0,5))
+        self._register_param_extra(frame,[self._lut_button],text=terms)
         self._curve_signature = None
-        return row + 2
+        return row + 3
+
+    def _open_device_luts(self,ref=None,parent=None):
+        from device_lut_ui import open_editor
+        if ref is None:
+            page=self._precision_page.get()
+            if page=='grades':
+                ref=self._precision_panel.current
+            elif page=='chips':
+                ref=(self._selected_curve_row() or {}).get('ref')
+            elif page=='caps':
+                ref=self._cap_model_picker.device.get()
+        return open_editor(self,ref,parent)
 
     def _show_precision_page(self, page):
         previous = getattr(self, '_shown_precision_page', 'grades')
@@ -254,6 +291,8 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
         preview.pack(side='left', padx=4)
         unbind = ttk.Button(actions, text='解除绑定…', command=lambda: run(self._unbind_selected_curve))
         unbind.pack(side='left')
+        ttk.Button(content,text='多维模型与特性库…',
+                   command=lambda:run(lambda item:self._open_device_luts(item['ref'],dialog))).pack(fill='x',pady=(6,0))
         if kind != 'mos':
             reuse = ttk.Button(content, text='复用到其他二极管…', command=lambda: run(self._reuse_diode_curve))
             reuse.pack(anchor='w', pady=(6, 0))
@@ -287,9 +326,39 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
     def _choose_global_curve_mode(self):
         # Clicking either choice deliberately resets all per-row exceptions.
         self._device_curve_settings = dict(mode=self._curve_global.get(), overrides={})
+        for key,b in self._device_luts.items():
+            if key.startswith(('Q','D')):
+                b['enabled']=False
         self._curve_sources_changed()
 
+    def _select_example_mode(self, mode):
+        from capacitor_impedance import CURVE_FIELD, MODE_FIELD
+        self._device_luts = switch_bank(self._device_luts, mode)
+        self._device_curve_settings = gate_settings(mode, self._mos_miller_curve, self._mos_charge_curve)
+        for editor in self._capacitor_model_banks().values():
+            for cap in editor.values:
+                if cap.get(CURVE_FIELD):
+                    cap[MODE_FIELD] = 'fixed' if mode == 'fixed' else 'curve'
+        self._curve_sources_changed()
+
+    def _sync_example_mode(self):
+        from example_models import describe
+        caps = (cap for editor in self._capacitor_model_banks().values() for cap in editor.values)
+        state = describe(self._device_luts, self._device_curve_settings,
+                         self._mos_miller_curve, self._mos_charge_curve, caps)
+        legacy = self._legacy_curve_choices
+        if not state:
+            self._example_mode.set('')
+            if not legacy.winfo_manager():
+                legacy.pack(fill='x', after=self._curve_summary_label)
+            return
+        if legacy.winfo_manager():
+            legacy.pack_forget()
+        self._example_mode.set(state['mode'])
+
     def _set_curve_override(self, target, source):
+        if target+':vf' in self._device_luts:
+            self._device_luts[target+':vf']['enabled']=False
         self._ensure_curve_settings()
         overrides = self._device_curve_settings['overrides']
         if source is None: overrides.pop(target, None)
@@ -298,7 +367,14 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
 
     def _choose_row_curve_source(self, _event=None):
         row = self._selected_curve_row()
-        if row: self._set_curve_override(row['target'], CHOICES[self._curve_row_source.get()])
+        if not row:
+            return
+        selected = self._curve_row_source.get()
+        if selected in ('多维表', '单工况曲线'):
+            self._sync_device_curve_controls()
+            self._open_device_luts(row['ref'])
+        else:
+            self._set_curve_override(row['target'], CHOICES[selected])
 
     def _selected_curve_row(self):
         selection = self._curve_tree.selection()
@@ -318,6 +394,7 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
     def _sync_device_curve_controls(self):
         if not hasattr(self, '_curve_tree') or not hasattr(self, '_inline_output_vars'): return
         self._cap_model_picker.refresh()
+        self._sync_example_mode()
         p = self._curve_context()
         self._curve_rows = targets(p)
         settings = self._device_curve_settings or inferred_settings(p)
@@ -326,7 +403,10 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
         missing = 0
         for row in self._curve_rows:
             target = row['target']; source = source_for(p, target); curve = curve_for(p, target)
-            if source == 'curve' and not curve:
+            if source == 'lut':
+                single=self._device_luts[target+':vf'].get('preset')=='curve'
+                tag, state='curve','单工况 · Vf' if single else '多维表 · Vf'
+            elif source == 'curve' and not curve:
                 tag, state = 'missing', '曲线 · 待数据'; missing += 1
             elif source == 'curve':
                 tag = 'warning' if self._curve_warning(row, curve) else 'curve'
@@ -362,13 +442,24 @@ class DeviceCurveUI(MosCurveUI, DiodeCurveUI):
         p = self._curve_context(); target = row['target']; curve = curve_for(p, target); source = source_for(p, target)
         settings = self._device_curve_settings or inferred_settings(p)
         override = settings['overrides'].get(target)
-        self._curve_source_combo.configure(values=tuple(CHOICES) if override == 'legacy' else tuple(CHOICES)[:3])
+        choices=tuple(CHOICES) if override == 'legacy' else tuple(CHOICES)[:3]
+        if target.startswith('D'):
+            choices+=('多维表',)
+        single=source=='lut' and self._device_luts[target+':vf'].get('preset')=='curve'
+        self._curve_source_combo.configure(values=choices+(('单工况曲线',) if single else ()))
         self._curve_row_source.set(next((label for label, value in CHOICES.items() if value == override), '跟随默认'))
-        self._curve_detail.set(f"{row['ref']} · {row['role']} · {LABELS[source]}")
+        if source=='lut':
+            self._curve_row_source.set('单工况曲线' if single else '多维表')
+        self._curve_detail.set(f"{row['ref']} · {row['role']} · {'单工况曲线' if single else LABELS[source]}")
 
     def _curve_data_note(self, row, p):
         target = row['target']
         curve, source = curve_for(p, target), source_for(p, target)
+        if source=='lut':
+            item=self._device_luts[target+':vf']
+            if item.get('preset')=='curve':
+                return f"单工况曲线 · {row['ref']} · {row['role']}\n{item['table']['model']} · 25 °C。按 If 查 Vf。"
+            return f"多维表 · {row['ref']} · {row['role']}\n{item['table']['model']} · {item['temperature_C']:g} °C。当前按 If 和结温查表。"
         axes = row['axes']
         if target == TRANSFER and curve.get('kind') == 'output_family':
             axes = '输出曲线族 · X=Vds / V，Y=Id / A，按 Vgs 分组'

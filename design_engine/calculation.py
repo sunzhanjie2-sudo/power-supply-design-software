@@ -12,6 +12,9 @@ def build_snapshot(parameters, result=None, *, include_loop=True, for_tolerance=
     p = snapshot_copy(parameters)
     check_calculation_cancelled()
     res = _gate_context(compute_design(p) if result is None else result, p)
+    if res.get('lut_projection'):
+        from device_lut_models import projected
+        p=projected(p,res)
     models, error = None, None
     res['loop'] = None
     if include_loop:

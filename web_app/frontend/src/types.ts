@@ -26,6 +26,7 @@ export interface CurveTarget {
   kind: string;
 }
 export interface Preview {
+  example_models?: { mode: string; note: string; choices: Record<string, string> } | null;
   component_rows?: Spec[];
   component_rules?: Spec;
   capacitor_types?: Spec;
@@ -94,7 +95,7 @@ export interface Summary {
 export interface Case {
   id: string;
   V_in: number;
-  parameters: Spec;
+  parameters?: Spec;
   summary: Summary;
   checks: Check[];
   error: string | null;

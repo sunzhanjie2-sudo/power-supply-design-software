@@ -15,6 +15,7 @@ def parameter_catalog(topology=None):
     defaults = copy.deepcopy(DEFAULT_PARAMS)
     defaults.update(V_in_min=defaults['V_in'], V_in_max=defaults['V_in'], input_voltage_case='min')
     defaults.setdefault('winding_config', {})
+    defaults.setdefault('device_luts', {})
     groups = {key: (section, label) for section, entries in GROUPS.items()
               for label, keys in entries for key in keys}
     rows = []

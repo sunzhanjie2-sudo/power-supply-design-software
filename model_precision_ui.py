@@ -7,7 +7,9 @@ from capacitor_banks import bank, output_ref
 from capacitor_impedance import active_curve
 from component_management import component_registry, normalize_management
 from device_curve_sources import LABELS, source_for, targets
+from example_models import MODES
 from model_credibility import LEVELS, grades
+from model_usage import read_usage
 
 # Text is always present: the colors indicate evidence classes, never pass/fail.
 TINTS = {1: ('#85500D', '#FFF3DB'), 2: ('#174F93', '#E5F0FF'),
@@ -20,8 +22,10 @@ GROUPS = {'全部器件': (), '电压待核对': (), '半导体': ('mos', 'diode
 PAGES = {'grades': '器件等级', 'chips': '半导体模型', 'caps': '电容模型'}
 
 
-def model_rows(p):
+def model_rows(p, usage=None):
     """Read the same active designators and evidence policy as the BOM, without a solve."""
+    from device_lut_models import part_group, targets as table_targets
+    slots=table_targets(p)
     rows = component_registry(p)
     items = normalize_management(p.get('component_management'))['items']
     grades(p, rows, items)
@@ -54,9 +58,24 @@ def model_rows(p):
             mode = '控制逻辑'
         else:
             mode = '固定值'
+        owner=part_group(p,ref)[0]
+        enabled=[k for k,b in p.get('device_luts',{}).items()
+                 if k.startswith(owner+':') and b['enabled'] and k.split(':')[1] in slots.get(owner,())]
+        if not page and owner in slots:
+            page='tables'
+        if enabled:
+            single=sum(p['device_luts'][key].get('preset')=='curve' for key in enabled)
+            mode=('单工况曲线' if single==len(enabled) else '曲线与多维表' if single else f'多维表 · {len(enabled)} 项')
+            page='tables'
+        observed = usage['parts'].get(ref) if usage else None
+        if observed:
+            mode = observed['mode']
+        elif ref in ('D_SN1', 'C_SN1', 'R_SN1'):
+            mode = 'RCD 钳位'
         warning = grade.get('review', '')
         result[ref] = dict(row, model=item.get('model') or '', manufacturer=item.get('manufacturer') or '',
-                           mode=mode, page=page, level=grade['level'], warning=warning)
+                           mode=mode, usage=observed['info'] if observed else '', page=page,
+                           level=grade['level'], warning=warning)
     return result
 
 
@@ -75,6 +94,48 @@ def wrap(label):
     return label
 
 
+class UsagePanel(ttk.Frame):
+    """Show the active endpoint even when a different evidence filter is selected."""
+    def __init__(self, parent, caption):
+        super().__init__(parent)
+        self.columnconfigure(1, weight=1)
+        self.rows = []
+        self.summary = parent._section_summary
+        self.caption = caption
+        self.current = None
+
+    def show(self, heading, lines, compact):
+        frame = self.master
+        frame._collapsed_note = ' · ' + compact
+        if not frame.winfo_manager():
+            frame._section_header.configure(text='▶ ' + frame._section_title + frame._collapsed_note)
+        self.caption.set(heading)
+        if self.current == (heading, lines):
+            return
+        self.current = (heading, lines)
+        self.summary.configure(foreground='#075C55' if lines else '#89510A')
+        while len(self.rows) < len(lines):
+            row = len(self.rows)
+            tint = '#F7FAFE' if row % 2 else '#E9F1FC'
+            name = ttk.Label(self, style='Muted.TLabel', background=tint,
+                             foreground='#345573', padding=(6, 3))
+            value = wrap(ttk.Label(self, style='Muted.TLabel', background=tint, width=1,
+                                   foreground='#112E49', padding=(4, 3), wraplength=260, justify='left'))
+            name.grid(row=row, column=0, sticky='nsew')
+            value.grid(row=row, column=1, sticky='nsew')
+            self.rows.append((name, value))
+        for i, (name, value) in enumerate(self.rows):
+            if i >= len(lines):
+                name.grid_remove()
+                value.grid_remove()
+                continue
+            key, text = lines[i]
+            name.configure(text=key)
+            value.configure(text=text, foreground='#924C05' if '外推' in text or '合成' in text else '#112E49')
+            name.grid()
+            value.grid()
+
+
 class PrecisionPanel(ttk.Frame):
     """A small searchable index. Selection alone never writes to the project."""
     def __init__(self, parent, app):
@@ -87,6 +148,8 @@ class PrecisionPanel(ttk.Frame):
         self._identity = None
         self._waiting = ''
         self.cards = {}
+        wrap(ttk.Label(self, text='L1～L5 表示数据可信度，点击只筛选器件。', style='Muted.TLabel',
+                       wraplength=315, justify='left')).pack(fill='x', pady=(0, 4))
         legend = ttk.Frame(self)
         legend.pack(fill='x', pady=(0, 6))
         for key in LEVELS:
@@ -111,8 +174,8 @@ class PrecisionPanel(ttk.Frame):
         box.pack(fill='x')
         self.tree = tree = ttk.Treeview(box, columns=('ref', 'type', 'mode', 'grade'),
                                         style='Precision.Treeview', show='headings', height=7, selectmode='browse')
-        for key, title, width in (('ref', '位号', 84), ('type', '器件', 70),
-                                  ('mode', '计算模型', 90), ('grade', '可信度', 72)):
+        for key, title, width in (('ref', '位号', 76), ('type', '器件', 55),
+                                  ('mode', '本次计算模型', 128), ('grade', '可信度', 62)):
             tree.heading(key, text=title)
             tree.column(key, width=width, minwidth=44, anchor='center' if key != 'ref' else 'w')
         for level, (ink, _) in TINTS.items():
@@ -128,6 +191,9 @@ class PrecisionPanel(ttk.Frame):
         self.title = wrap(ttk.Label(self, style='ResultConclusion.TLabel', anchor='w',
                                     padding=(6, 5), wraplength=315))
         self.title.pack(fill='x', pady=(6, 0))
+        self.detail = wrap(ttk.Label(self, style='Muted.TLabel', background='#EBF7F4', foreground='#075C55',
+                                     padding=(6, 4), wraplength=315, justify='left'))
+        self.detail.pack(fill='x')
         actions = ttk.Frame(self)
         actions.pack(fill='x', pady=5)
         self.actions = {}
@@ -148,13 +214,18 @@ class PrecisionPanel(ttk.Frame):
         # Leave the selected part and its actions in sight at large UI font sizes.
         line = int(ttk.Style(self).lookup('Precision.Treeview', 'rowheight'))
         height = self.app.left_canvas.winfo_height()
-        count = max(3, min(9, (height - 88)//line - 11))
+        count = max(3, min(9, (height - 88)//line - 14))
         if int(self.tree.cget('height')) != count:
             self.tree.configure(height=count)
             if self.tree.selection():
                 self.tree.see(self.tree.selection()[0])
 
     def pending(self, text='等待计算 · 可先选择半导体或电容模型'):
+        name = MODES.get(self.app._example_mode.get(), '逐项配置')
+        stage = text.split(' · ')[0]
+        self.app._usage_panel.show(f'已选{name} · '+stage, [], stage)
+        if hasattr(self.app, '_lut_button'):
+            self.app._lut_button.configure(text='多维模型与特性库…')
         if self._waiting == text:
             return
         self._snapshot = self._identity = None
@@ -170,13 +241,17 @@ class PrecisionPanel(ttk.Frame):
         if not force and self._snapshot is app._last and self._identity is app._component_management:
             return
         try:
-            p, _ = app._component_context()
-            self.rows = model_rows(p)
+            p, result = app._component_context()
+            usage = read_usage(p, result)
+            self.rows = model_rows(p, usage)
         except (OSError, ValueError, KeyError, TypeError) as exc:
             self.pending('等级待核对 · '+str(exc))
             return
         self._snapshot, self._identity = app._last, app._component_management
         self._waiting = ''
+        app._usage_panel.show(usage['heading'], usage['lines'], usage['label'])
+        detail = f"  ·  本次查表 {usage['count']} 项" if usage['count'] else ''
+        app._lut_button.configure(text='多维模型与特性库…'+detail)
         self.render()
 
     def reset(self):
@@ -221,16 +296,6 @@ class PrecisionPanel(ttk.Frame):
             self.focus_ref(selected)
         else:
             self._select()
-        if hasattr(self.app, '_param_summary_vars'):
-            summary = self.app._param_summary_vars.get('curves')
-            if summary is not None:
-                if self._waiting:
-                    summary.set('等级待核对 · '+self.app._curve_summary.get().split('\n')[0]
-                                if hasattr(self.app, '_curve_summary') else '等级待核对')
-                else:
-                    count = sum(bool(x['warning']) for x in self.rows.values())
-                    summary.set(f'{len(self.rows)} 个位号 · L4 及以上 {counts[4]+counts[5]} 个'
-                                + (f' · 电压待核对 {count} 个' if count else ' · 按依据评级'))
 
     def focus_ref(self, ref):
         if ref not in self.rows:
@@ -253,6 +318,7 @@ class PrecisionPanel(ttk.Frame):
                 name != 'model' or row['page'])
             btn.state(['!disabled' if enabled else 'disabled'])
         if not row:
+            self.detail.configure(text='')
             self.title.configure(text=self._waiting or '未找到匹配器件 · 请重置筛选', foreground='#42546D')
             self.note.configure(text='点击上方等级筛选，再次点击可取消。可查位号、器件名称或型号。', foreground='#42546D')
             return
@@ -261,6 +327,7 @@ class PrecisionPanel(ttk.Frame):
         ink = TINTS[g['level']][0]
         desc = ' · '.join(filter(None, (self.current, row['model'] or row['role'], g['label'])))
         self.title.configure(text=desc, foreground=ink)
+        self.detail.configure(text=row['usage'] or '本次计算采用' + row['mode'])
         if row['warning']:
             note = row['warning'] + '\n' + g['scope']
             if row['level'] == 5:
@@ -286,6 +353,8 @@ class PrecisionPanel(ttk.Frame):
             return
         ref = self.tree.selection()[0]
         if key == 'model':
+            if self.rows[ref]['page']=='tables':
+                return self.app._open_device_luts(ref)
             self.app._show_precision_page(self.rows[ref]['page'])
         else:
             return self.app._open_precision_action(ref, key)

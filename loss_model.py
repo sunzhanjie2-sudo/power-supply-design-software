@@ -111,7 +111,17 @@ def magnetics_design(op, p):
                 reason=ind.get('reason', None))
 
 
-def total_losses(op, p, wf=None, *, _resolved=None):
+def total_losses(op, p, wf=None, *, _resolved=None, _tables=None):
+    if not p.get('device_luts'):
+        return _base_losses(op,p,wf,_resolved=_resolved)
+    from device_lut_models import active, apply_losses
+    tables=active(p) if _tables is None else _tables
+    if _tables is None and any(key.endswith((':ind',':cap',':esr')) for key in tables):
+        raise ValueError('启用电感或电容多维表后，请用 compute_design 重算工作点与波形')
+    return apply_losses(p,_base_losses(op,p,wf,_resolved=_resolved),tables)
+
+
+def _base_losses(op, p, wf=None, *, _resolved=None):
     """Loss breakdown + efficiency at the given operating point.
 
     wf: optional waveform dict (for exact capacitor/sense rms currents);
@@ -302,7 +312,13 @@ def compute_design(p):
     # normalize() above has validated and projected every bank. Only diode
     # fields have changed since, so another full project copy is redundant.
     from power_stage import _projected_operating_point
+    tables,projection,usage={},None,[]
+    if p.get('device_luts'):
+        from device_lut_models import active,project_passives
+        tables=active(p)
     op = _projected_operating_point(p)
+    if any(key.endswith((':ind',':cap',':esr')) for key in tables):
+        p,op,projection,usage=project_passives(p,op,tables)
     check_calculation_cancelled()
     wf = make_waveforms(op)
     from parasitic_ringing import attach
@@ -317,7 +333,15 @@ def compute_design(p):
     resolved = None
     if p.get('outputs') and op.get('output_turns') and not (op.get('coupled_model') or {}).get('ideal_fallback'):
         resolved = (op['outputs'], op['output_turns'])
-    return total_losses(op, p, wf, _resolved=resolved)
+    res=total_losses(op,p,wf,_resolved=resolved,_tables=tables)
+    if projection:
+        res['lut_projection']=projection
+        res['device_lut_usage'].extend(usage)
+        if 'L' in projection:
+            for ind in [res['mag'].get('inductor')]+list(res['mag'].get('phase_inductors') or []):
+                if ind and 'note' in ind:
+                    ind['note']=ind['note'].replace('未建模 L 随电流/温度变化','已按偏置电流、温度和基频查表得到 L')
+    return res
 
 
 def efficiency_curve(p, load_fracs=None, n_pts=24):

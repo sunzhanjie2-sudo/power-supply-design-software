@@ -48,12 +48,13 @@ def available_examples():
 
 
 def example_device_defaults(filename, config):
-    """Apply selected parts when opening the local QR from the example menu."""
+    """Bind example profiles only after the local QR part substitution."""
+    from example_models import prepare
     if filename == PERSONAL_QR:
         from example_qr_margin import personal_qr_with_margin
 
-        return personal_qr_with_margin(config)
-    return config
+        config = personal_qr_with_margin(config)
+    return prepare(config)
 
 
 def tl431_network_key(output_voltage):

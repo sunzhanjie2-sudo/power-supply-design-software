@@ -89,6 +89,16 @@ def _curve_sources(p):
     for row in targets(p):
         if source_for(p,row['target']) == 'curve':
             add(row['ref'],row['role'],curve_for(p,row['target']))
+    for key, binding in p.get('device_luts', {}).items():
+        if binding['enabled']:
+            from device_lut import PROPS
+            ref, kind = key.split(':')
+            data = binding['table']
+            from device_lut_models import part_group
+            for r in part_group(p,ref):
+                label='单工况曲线' if binding.get('preset')=='curve' else '多维表'
+                sources.setdefault(r, []).append((PROPS[kind].name+label,
+                    data['source']+' · '+data['evidence'], data['model']))
     for i,cap in enumerate(p.get('input_capacitors') or [],1):
         add('C_IN'+str(i),'阻抗曲线',active_curve(cap))
     multi = bool(p.get('outputs') or p.get('feedback_mode')=='PSR-MP6005')
@@ -244,7 +254,8 @@ def grades(p, rows, items):
             continue
         vendor = models.get('D_O1' if ref=='D1' else ref) if p.get('topology')=='QR-FLYBACK' else None
         item = items.get(ref,{})
-        if ref in validated and not item.get('model_evidence') and not vendor:
+        if (ref in validated and not item.get('model_evidence') and not vendor
+                and not any(label.endswith(('多维表','单工况曲线')) for label,_,_ in curves.get(ref,()))):
             row['credibility'] = validated[ref]
             continue
         matched = _catalog_match(p,row,item,caps) if item.get('model') and not curves.get(ref) else None

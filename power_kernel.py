@@ -40,9 +40,10 @@ def _load():
         if not frozen and (base/'native'/'power_kernel.cpp').stat().st_mtime_ns > path.stat().st_mtime_ns:
             raise OSError('C++ 源文件已更新，需重新编译')
         lib = ct.CDLL(str(path))
-        if lib.power_kernel_abi() != 11:
+        if lib.power_kernel_abi() != 12:
             raise OSError('C++ kernel ABI mismatch')
         i, d, ptr = ct.c_int, ct.c_double, ct.c_void_p
+        lib.device_lookup.argtypes = [i, i] + [ptr]*5
         lib.schur_response.argtypes = [i,i,i,i] + [ptr]*7
         lib.transfer_response.argtypes = [i,i,i] + [ptr]*4
         lib.load_step_block.argtypes = [i,i,i,i] + [ptr]*9
@@ -83,6 +84,27 @@ def _read(a, shape):
 
 def _address(a):
     return None if a is None else a.ctypes.data
+
+
+def device_lookup(axes, values, points):
+    """Batch lookups in an already validated, strictly ascending grid."""
+    if not ENABLED:
+        return None
+    from calculation_scheduler import check_calculation_cancelled
+    dims = len(axes)
+    sizes = np.array([len(a) for a in axes], dtype=np.int32)
+    grid = _read(np.concatenate(axes), (sum(map(len, axes)),))
+    data = _read(values, tuple(map(len, axes)))
+    points = _read(points, (len(points), dims))
+    result = np.empty(len(points))
+    for start in range(0, len(points), 65536):
+        check_calculation_cancelled()
+        query = points[start:start+65536]
+        status = _LIB.device_lookup(dims, len(query), _address(sizes), _address(grid),
+                                    _address(data), _address(query), _address(result[start:]))
+        if status:
+            raise ValueError('器件查表维度或工况超出有效范围')
+    return result
 
 
 def transfer_response(num, den, omega):
