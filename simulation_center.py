@@ -66,6 +66,7 @@ class SimulationCenter:
             self._add_tab('circuit', '电路仿真')
             self._add_tab('field', '变压器电磁')
             self._add_tab('joint', '联合仿真')
+            self._add_tab('pcb', 'PCB 工程')
         utilities = ScrollableResults(self._add_tab('tools', '设备与模型'))
         utilities.pack(fill='both', expand=True)
         self.environment = EnvironmentPanel(utilities.content, config,
@@ -144,6 +145,13 @@ class SimulationCenter:
         self.environment.set_config(config)
         if key == 'circuit':
             return self._ensure_circuit()
+        if key == 'pcb':
+            if key not in self.panels:
+                from pcb_project_ui import PcbPanel
+                self.panels[key] = PcbPanel(self.pages[key], self.owner)
+            panel = self.panels[key]
+            panel.refresh()
+            return panel
         if key not in ('field', 'joint'):
             return None
         existing = self.panels.get(key)

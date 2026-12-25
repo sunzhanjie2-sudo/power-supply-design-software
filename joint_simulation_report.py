@@ -213,6 +213,14 @@ def _joint_review(record, design_spec, bundle, evidence, snapshot_issue):
     state = summary.get('state', 'undefined')
     workflow = '联合流程需复核' if workflow_incomplete else '联合流程已完成'
     verdict = '工程验收 ' + (summary.get('label') or '待补设计输入')
+    thermal = record.get('thermal')
+    if thermal and (thermal.get('status') != 'complete' or thermal.get('exceeded')):
+        from transformer_thermal_report import summary as heat_summary
+        findings.insert(0, ('变压器热场',heat_summary(thermal)))
+        if thermal.get('exceeded'):
+            verdict, state = '变压器热点温升超限，需复核散热', 'review'
+        else:
+            verdict, state = '变压器热仿真未完成，需复核', 'review'
     stage_errors = {_stage_name(s, record): str(s['error']) for s in stages if s.get('error')}
     unique_errors = [error for error in dict.fromkeys(errors) if error not in stage_errors.values()]
     review_rows = [(name, error) for name, error in stage_errors.items() if error != '前置阶段未完成']
@@ -352,7 +360,7 @@ def _build_joint_document(record, *, design_run=None, spice_result=None, archive
     workflow_incomplete = review['workflow_incomplete']
     lead = conclusion_line(doc, verdict, state)
     lead.paragraph_format.keep_with_next = True
-    group_line = acceptance_group_line(acceptance or {})
+    group_line = acceptance_group_line(acceptance) if acceptance else ''
     if group_line:
         paragraph(doc, group_line, True)
     paragraph(doc, workflow+'。', True)
@@ -373,6 +381,9 @@ def _build_joint_document(record, *, design_run=None, spice_result=None, archive
     if missing:
         paragraph(doc, missing, True)
     key_results = _key_result_rows(field,margin,metrics,voltage_observations)
+    if record.get('thermal'):
+        from transformer_thermal_report import summary as heat_summary
+        key_results.insert(0, ('变压器三维热点',heat_summary(record['thermal'])))
     if key_results:
         table(doc, ['关键指标', '本次值'], key_results, [3.6, 3.5])
     paragraph(doc, '从第 3 章的场解与采用矩阵追溯参数，再对读第 4 章的设计计算和第 5 章的电路仿真。'
@@ -448,6 +459,9 @@ def _build_joint_document(record, *, design_run=None, spice_result=None, archive
         for note in image_notes:
             paragraph(doc, note, True)
 
+    if record.get('thermal'):
+        from transformer_thermal_report import word_section
+        word_section(doc,record['thermal'],archive_directory)
     chapters['calculation'] = len(doc.element.body)-1
     module_section(doc, '4 采用回填参数后的设计计算', new_page=bundle is not None)
     if snapshot_issue:

@@ -21,6 +21,15 @@ def main():
     import tkinter as tk
     from system_workspace_ui import SystemWorkspace
     root = tk.Tk()
+    if sys.argv[1:] == ['--pcb-preview-check']:
+        # Separate from general startup: other pages need neither WebView2 nor KiCad.
+        root.withdraw()
+        from pcb_webview import check_runtime
+        try:
+            passed=check_runtime(root)
+        finally:
+            root.destroy()
+        raise SystemExit(0 if passed else 1)
     if sys.argv[1:] == ['--release-check']:
         root.withdraw()
         try:

@@ -31,6 +31,44 @@ def find(parent, kind, caption=None):
 
 
 class FieldReportDesktop(unittest.TestCase):
+    def test_transformer_heat_settings_shared_and_validated_on_apply(self):
+        from transformer_thermal_ui import ThermalControls
+        from tkinter.font import nametofont
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            context = SimpleNamespace()
+            a,b = (ThermalControls(root,context,[],lambda:None) for _ in range(2))
+            a.enabled.set(False)
+            self.assertIs(b.snapshot(),False)
+            nametofont('TkDefaultFont',root=root).configure(size=18)
+            a.edit()
+            panel = find(root,tk.Toplevel)
+            # A transient of a withdrawn window retains the placeholder 1x1
+            # geometry on Windows. Map it transparently for a real layout.
+            panel.attributes('-alpha',0)
+            root.attributes('-alpha',0)
+            root.deiconify()
+            panel.deiconify()
+            root.update()
+            entry = find(panel,ttk.Entry)
+            self.assertIsNotNone(entry)
+            label = find(panel,ttk.Label,'层间绝缘与空隙等效导热系数')
+            self.assertLessEqual(label.winfo_x()+label.winfo_width(),entry.winfo_x())
+            self.assertLessEqual(entry.winfo_x()+entry.winfo_width(),panel.winfo_width())
+            entry.delete(0,'end')
+            entry.insert(0,'-300')
+            find(panel,ttk.Button,'应用').invoke()
+            self.assertIs(b.snapshot(),False)
+            entry.delete(0,'end')
+            entry.insert(0,'40')
+            find(panel,ttk.Button,'应用').invoke()
+            self.assertEqual(b.snapshot()['ambient_C'],40)
+            self.assertIn('40 °C',b.label.get())
+            self.assertIsNone(find(root,tk.Toplevel))
+        finally:
+            root.destroy()
+
     def test_center_field_page_reuses_tools_and_runs_without_legacy_template(self):
         root = tk.Tk()
         root.withdraw()
@@ -55,6 +93,8 @@ class FieldReportDesktop(unittest.TestCase):
                 def run(settings_config, **kwargs):
                     self.assertEqual(settings_config, config)
                     self.assertEqual(kwargs['environment'], options)
+                    self.assertEqual(kwargs['thermal']['ambient_C'], 25.)
+                    self.assertEqual(kwargs['thermal']['h_W_m2K'], 12.)
                     self.assertNotIn('project_file', kwargs)
                     self.assertIsNot(threading.current_thread(), threading.main_thread())
                     seen.append(settings_config)

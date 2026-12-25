@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; connect-src data: blob:">
+<title>图板检查 · 开关电源设计</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0e1e31;color:#182e45;font:14px/1.55 "Microsoft YaHei UI",sans-serif;display:grid;grid-template-rows:auto 1fr;height:100dvh}
+header{display:flex;align-items:center;gap:18px;color:white;background:#10263f;padding:13px 22px;border-bottom:1px solid #2a425b}
+header strong{font-size:18px;letter-spacing:.02em}header span{color:#a9c4da;max-width:44vw;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+header small{color:#80e0ce;margin-left:auto;font:13px monospace}main{display:grid;grid-template-columns:1fr clamp(320px,26vw,425px);min-height:0}
+#viewport{position:relative;overflow:hidden;background:radial-gradient(ellipse at center,#344f68,#192f45 73%,#142638)}
+canvas{display:block;width:100%;height:100%;touch-action:none;outline:none}
+nav{position:absolute;top:15px;left:16px;right:15px;display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+button,input,select{font:inherit;border-radius:6px;border:1px solid #c4d2dd;padding:6px 10px;min-width:0;color:inherit;background:white}
+button,select,input[type=range]{cursor:pointer}nav button,.tip{color:#d6e6f1;background:#0d2136de;border-color:#405970}
+nav button:hover,nav button[aria-pressed=true]{background:#226b77;color:#fff;border-color:#6ecdbf}
+.tip{position:absolute;left:16px;bottom:16px;border:1px solid #3d576d;border-radius:8px;padding:10px 14px;max-width:calc(100% - 32px);pointer-events:none}
+.tip b{display:block;color:#94e8db;font-size:16px}#wait{position:absolute;inset:40% 12% auto;text-align:center;color:white;background:#10263fef;padding:18px;border-radius:12px}
+aside{background:#f1f5f8;overflow:auto;padding:16px}h2{display:flex;align-items:baseline;justify-content:space-between;font-size:16px;margin:0 0 10px}
+small,.muted{color:#526d83;font-size:12px;font-weight:400;overflow-wrap:anywhere}
+section{padding:14px;background:white;border:1px solid #d9e3eb;border-radius:10px;margin-bottom:12px}
+select,input[type=search]{width:100%}label{display:flex;align-items:center;gap:12px;margin:7px 0}
+input[type=range]{flex:1;accent-color:#007d74;padding:0}
+#list{max-height:clamp(125px,21vh,300px);overflow:auto;margin:9px -6px 0;scrollbar-width:thin}
+#list button{display:grid;width:100%;grid-template-columns:56px 1fr auto;align-items:baseline;border:0;text-align:left;gap:4px;padding:7px 8px}
+#list span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}#list button:hover{background:#eff5fa}
+#list button[aria-pressed=true]{color:#006e66;background:#d9f5f1;box-shadow:inset 3px 0 #008875}
+#part,#metrics,#temperature{font-size:13px;margin-top:9px;color:#2a4b61;overflow-wrap:anywhere}
+#metrics b,#temperature b,#part b{color:#006d67;font-size:16px;font-variant-numeric:tabular-nums}
+#caps{margin-top:5px}#legend{display:flex;justify-content:space-between;gap:6px;font-size:12px;align-items:center;margin-top:7px}
+#legend i{height:6px;flex:1;background:linear-gradient(to right,#2cded3,#fec850,#ff524f);border-radius:5px}
+#detail{font-size:13px;max-width:490px}.hidden{display:none!important}
+@media(max-width:790px){body{display:block;height:auto}main{display:block}#viewport{height:57dvh;min-height:350px;position:sticky;top:0;z-index:2}header{gap:9px;padding:10px}header strong{font-size:15px}header small{display:none}nav{top:8px;left:8px}nav button{font-size:12px}.tip{bottom:8px;left:8px;padding:6px 10px}#detail{font-size:11px}}
+/*STYLE*/
+</style></head>
+<body>
+<header><strong>PCB 预览</strong><span id="title"></span><small id="sha"></small></header>
+<div id="tools">
+<div id="switch" role="group" aria-label="查看方式">
+<button data-mode="3d">3D 装配</button><button data-mode="2d">2D 布局</button>
+<button data-mode="layers">分层查看</button><button data-mode="loops">回路分析</button>
+</div><span id="boardInfo"></span><button id="wide">收起侧栏</button></div>
+<main><div id="viewport"><nav>
+<button id="overview">适合窗口</button><button id="top">顶面</button><button id="bottom">底面</button>
+<button id="zoom">聚焦器件</button><button id="bare">隐藏器件</button><button id="mark">缺件定位</button>
+<button id="measure">测距</button><button id="unpick">清除网络</button>
+</nav><div class="tip"><b id="callout">板卡装配</b><div id="detail">拖动旋转　滚轮缩放　右键平移　点选器件</div></div>
+<div id="scale"></div><div id="wait">正在读取 KiCad 三维模型…</div></div>
+<aside>
+<div id="notes" hidden></div>
+<section id="display"><h2>装配显示 <small>实时调节</small></h2>
+<label>板体透明度<input type="range" min="0" max="95" value="0" id="boardAlpha"><small id="alphaText">0%</small></label>
+<label id="opacityRow">磁芯透明度 <input type="range" min="0" max="100" value="62" id="opacity"><small id="amount">62%</small></label>
+<div id="windings"><label><input type="checkbox" id="showCoils" checked>显示绕组</label><button id="focusT">查看 T1</button></div>
+</section>
+<section id="layers"><h2>图层 <small id="layerCount"></small></h2>
+<div class="actions"><button id="allCu">全部铜层</button><button id="soloCu">单层</button><button id="resetCu">复位</button></div>
+<div id="layerList"></div>
+<label id="spacingRow">层间展开<input type="range" id="spacing" min="1" max="30" value="15"><small>示意</small></label>
+<div id="extras"></div>
+<div class="separator"></div><h2>网络 <small>点击走线查看线宽</small></h2>
+<select id="network" aria-label="高亮网络"></select><div id="trackInfo" class="muted"></div></section>
+<section id="locator"><h2>器件定位 <small id="count"></small></h2>
+<input type="search" id="query" placeholder="搜索板端位号、设计位号或型号" aria-label="搜索器件">
+<div id="part"></div><div id="jump" class="actions" hidden>
+<button data-go="topology">定位拓扑</button><button data-go="bom">器件 BOM</button><button data-go="params">参数</button></div>
+<div id="values"></div><div id="list"></div>
+<div class="muted" id="basis"></div></section>
+<section id="copper"><h2>回路与寄生 <small>电阻按 80 °C</small></h2><select id="loop" aria-label="等效回路"></select>
+<div id="metrics"></div><div id="route"></div><div class="muted" id="caps"></div></section>
+<section id="heat"><h2>器件温升 <small>同版归档</small></h2><select id="case" aria-label="温升工况"></select>
+<div id="legend"><span>0 K</span><i></i><span>各自限值</span></div><div id="temperature"></div>
+<div class="muted">色点为各对象的温升与限值之比。无记录的位置不着色。数值沿用本版温升表。</div></section>
+<div class="muted" id="source"></div>
+</aside></main>
+<script id="data" type="application/json">@@DATA@@</script><script id="glb" type="application/octet-stream">@@GLB@@</script>
+<script>/*VIEWER*/</script></body></html>

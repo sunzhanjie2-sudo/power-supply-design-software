@@ -8,7 +8,7 @@ import copy
 import math
 
 ISOLATED = ('FLYBACK', 'QR-FLYBACK', 'ACF-FORWARD')
-STRESS_FIELDS = ('switching_stress', 'vendor_models')
+STRESS_FIELDS = ('switching_stress', 'vendor_models', 'pcb_network')
 FIELDS = {
     'coss': ('Q1 有效输出电容，0=沿用器件 Coss', 'pF', 1e12, 0.),
     'coss_aux': ('Q2 有效输出电容，0=沿用器件 Coss', 'pF', 1e12, 0.),
@@ -41,6 +41,9 @@ def normalize(raw=None, *, expand_legacy=False):
     unknown = set(raw) - legacy_fields - set(STRESS_FIELDS)
     if unknown: raise ValueError('未知寄生参数：'+', '.join(sorted(unknown)))
     stress_fields = {}
+    if 'pcb_network' in raw:
+        from pcb_project import network
+        stress_fields['pcb_network'] = network(raw['pcb_network'])
     if 'switching_stress' in raw:
         from switching_stress import normalize as normalize_stress
         stress_fields['switching_stress'] = normalize_stress(raw['switching_stress'])

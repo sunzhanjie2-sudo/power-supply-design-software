@@ -1,0 +1,56 @@
+﻿ref,source_ref,value,footprint,group
+J1,J1,MKDS 5/2-7.62 (1868076),QR:MKDS5_2P_P7p62,power
+D1,D_IN,STTH3R06S,Diode_SMD:D_SMC,power
+C1,C_IN1,10u/630V B32774P6106K000,QR:MKP_31p5x22_P27p5,power
+C2,C_IN2,10u/630V B32774P6106K000,QR:MKP_31p5x22_P27p5,power
+D2,D_SN1,US3M,Diode_SMD:D_SMC,power
+C3,C_SN1,15n/1600V B32652A1153J000,QR:MKP_18x9_P15,power
+R1,R_SN1,39k/5W,QR:R_RSF5SS_Upright_P7.62mm,power
+R2,R_SN1,39k/5W,QR:R_RSF5SS_Upright_P7.62mm,power
+T1,T1,PQ32-30 60:30:7 / 800uH,QR:PQ32_30_AUX_Primary_Provisional,power
+Q1,Q1,STB20N95K5,Package_TO_SOT_SMD:TO-263-3_TabPin2,power
+R5,R_S1,0.47R LTO030FR4700FTE3,QR:LTO030_P5p08,power
+D3,D_O1,STPSC10H12G2Y-TR,QR:D2PAK_HV_Diode_KTab2,power
+D4,D_O2,US1D-13-F,Diode_SMD:D_SMA,power
+D5,D_B1,STPST10H100SB-TR,Package_TO_SOT_SMD:TO-252-3_TabPin2,power
+C4,C_O1A,220u/100V EEUFS2A221,Capacitor_THT:CP_Radial_D12.5mm_P5.00mm,power
+C5,C_O1B,220u/100V EEUFS2A221,Capacitor_THT:CP_Radial_D12.5mm_P5.00mm,power
+C6,C_O1C,10u/450V B32774D4106K000,Capacitor_THT:C_Rect_L31.5mm_W15.0mm_P27.50mm_MKS4,power
+J2,J_O1,OUT1 MKDS,"TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal",power
+U1,U_CTRL,L6565D,Package_SO:SOIC-8_3.9x4.9mm_P1.27mm,controller
+C10,,100u/25V EEHZA1E101XP,Capacitor_SMD:CP_Elec_6.3x7.7,controller
+C11,,100n/50V,Capacitor_SMD:C_0805_2012Metric,controller
+R6,,10R,Resistor_SMD:R_0805_2012Metric,controller
+R7,,100k,Resistor_SMD:R_0805_2012Metric,controller
+R8,,470R,Resistor_SMD:R_0805_2012Metric,controller
+C12,,390p,Capacitor_SMD:C_0603_1608Metric,controller
+C13,,1n,Capacitor_SMD:C_0603_1608Metric,controller
+U2,U_FB,VO617A-3X018T,QR:VO617A_D4_SMD_Option8,feedback
+U3,U_FB,TL431BIDBZR,Package_TO_SOT_SMD:SOT-23,feedback
+R9,,2.00k/1W,Resistor_SMD:R_2512_6332Metric,feedback
+R10,,2.00k/1W,Resistor_SMD:R_2512_6332Metric,feedback
+R11,,2.00k/1W,Resistor_SMD:R_2512_6332Metric,feedback
+D7,,BZT52C12,Diode_SMD:D_SOD-123,feedback
+C14,,100n/50V,Capacitor_SMD:C_0805_2012Metric,feedback
+R12,,1.30k,Resistor_SMD:R_0805_2012Metric,feedback
+R13,,58.2k,Resistor_SMD:R_1206_3216Metric,feedback
+R14,,2.49k,Resistor_SMD:R_0805_2012Metric,feedback
+R15,,20k,Resistor_SMD:R_0805_2012Metric,feedback
+C15,,120n,Capacitor_SMD:C_0805_2012Metric,feedback
+C16,,1.2n,Capacitor_SMD:C_0805_2012Metric,feedback
+R16,,33k,Resistor_SMD:R_0805_2012Metric,zcd
+TP1,,DRAIN,TestPoint:TestPoint_Pad_D1.5mm,controller
+TP2,,CS,TestPoint:TestPoint_Pad_D1.5mm,controller
+TP3,,ZCD,TestPoint:TestPoint_Pad_D1.5mm,zcd
+TP4,,GATE,TestPoint:TestPoint_Pad_D1.5mm,controller
+TP5,,PGND,TestPoint:TestPoint_Pad_D1.5mm,controller
+TP6,,V60_PRE,TestPoint:TestPoint_Pad_D1.5mm,controller
+C21,,5.1p/50V C0G GRM1885C1H5R1CA01D,Capacitor_SMD:C_0603_1608Metric,zcd
+D9,,BZT52H-C16,Diode_SMD:D_SOD-123F,controller
+R19,,82k/1W CRCW251282K0FKEG,Resistor_SMD:R_2512_6332Metric,controller
+R20,,82k/1W CRCW251282K0FKEG,Resistor_SMD:R_2512_6332Metric,controller
+R21,,82k/1W CRCW251282K0FKEG,Resistor_SMD:R_2512_6332Metric,controller
+R22,,82k/1W CRCW251282K0FKEG,Resistor_SMD:R_2512_6332Metric,controller
+R23,,22R,Resistor_SMD:R_0805_2012Metric,controller
+TP7,,VCC,TestPoint:TestPoint_Pad_D1.5mm,controller
+C22,C_HF,22n/1kV C0G,Capacitor_SMD:C_2220_5750Metric,power

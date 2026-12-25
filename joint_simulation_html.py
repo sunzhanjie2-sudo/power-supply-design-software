@@ -64,6 +64,11 @@ def write_joint_html(path, record, *, design_run=None, spice_result=None, archiv
 
     navigation = ['<a href="#review">评审结论</a>']
     body = [_overview(context,columns,receipt)]
+    if record.get('thermal'):
+        from transformer_thermal_report import summary
+        thermal = record['thermal']
+        status = 'review' if thermal.get('status') != 'complete' else 'fail' if thermal['exceeded'] else 'pass'
+        body.insert(0,'<p class="summary-line">'+_pill(status,'变压器热场')+' '+_text(summary(thermal))+'</p>')
     nodes = list(document.element.body)
     starts = list(context['chapters'].items())
     for (key,start), (_,end) in zip(starts,[*starts[1:],('',len(nodes))]):

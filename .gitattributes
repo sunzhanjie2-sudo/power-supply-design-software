@@ -5,3 +5,6 @@
 # QR startup evidence hashes the exact library bytes, including line endings.
 /resources/spice/GenericFlybackPWM.lib text eol=lf
 /resources/spice/GenericQR_L6565.lib text eol=lf
+
+# KiCad board digests and bundled project files must survive checkout byte-for-byte.
+/hardware/92W-QR-Flyback-r11-V3/KiCad/** -text whitespace=cr-at-eol

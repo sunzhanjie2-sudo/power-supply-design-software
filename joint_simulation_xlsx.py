@@ -188,7 +188,7 @@ def write_joint_xlsx(path, record, *, design_run=None, spice_result=None, archiv
     evidence_missing = not (field and margin and bundle is not None and evidence and evidence.get('cases'))
     state = 'fail' if review['state'] == 'review' else review['state']
     exceeded = review['exceeded']
-    group_line = acceptance_group_line(review['acceptance'] or {})
+    group_line = acceptance_group_line(review['acceptance']) if review['acceptance'] else ''
     row = verdict(cover,5,review['verdict'],
                   f"验收超限 {len(exceeded)} 项，待补数据 {review['pending']} 项。{review['workflow']}。",
                   state)
@@ -224,6 +224,9 @@ def write_joint_xlsx(path, record, *, design_run=None, spice_result=None, archiv
          stage.get('error') or stage.get('message') or '详见对应工作表')
         for stage in record.get('stages') or ()],spans=(2,1,1,4),state_col=1)
     fields = [_field_sheet(record,transformer,field,margin),_matrix_sheet(field,margin)]
+    if record.get('thermal'):
+        from transformer_thermal_report import excel_sheet
+        fields.append(excel_sheet(record['thermal'],archive_directory))
     acceptance = _acceptance_sheet(review['acceptance'],bundle,spec,cover) if review['acceptance'] else None
     if bundle is not None:
         from report_xlsx import build_input_range_xlsx_sheets
@@ -251,6 +254,8 @@ def write_joint_xlsx(path, record, *, design_run=None, spice_result=None, archiv
         (circuit[0].name,'开关仿真对照','实际黑盒、白盒、波形和测试覆盖'),
     ]
     evidence_sheets = []
+    if record.get('thermal'):
+        entries.insert(2, (fields[2].name,'变压器本体热仿真','温度场、分层损耗、温升裕量与散热假设'))
     if acceptance:
         entries.append((acceptance.name,'工程验收','计算、开关仿真与实测凭据同判据对照'))
         evidence_sheets.append(acceptance)

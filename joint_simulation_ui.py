@@ -166,9 +166,13 @@ class JointSimulationDialog:
                                variable=self.auto_circuit_plan)
         plan.grid(row=2, column=0, columnspan=3, sticky='w', pady=(8, 0))
         self.controls.append(plan)
+        from transformer_thermal_ui import ThermalControls
+        self.heat = ThermalControls(policy, settings_context, self.controls,
+                                   lambda:self.open_path(self.result.get('thermal_path')))
+        self.heat.frame.grid(row=3, columnspan=3, sticky='ew', pady=(7,0))
         if self.embedded and self.navigate:
             navigation = ttk.Frame(policy)
-            navigation.grid(row=3, column=0, columnspan=3, sticky='ew', pady=(7, 0))
+            navigation.grid(row=4, column=0, columnspan=3, sticky='ew', pady=(7, 0))
             for label, page in (('设备与模型', 'tools'), ('变压器电磁配置', 'field'), ('电路仿真配置', 'circuit')):
                 link = ttk.Button(navigation, text=label, command=lambda page=page:self.navigate(page))
                 link.pack(side='left', padx=(0, 7))
@@ -377,6 +381,7 @@ class JointSimulationDialog:
         self.open_html.state(['!disabled'] if not busy and self.result.get('html_path') else ['disabled'])
         self.open_report.state(['!disabled'] if not busy and self.result.get('report_path') else ['disabled'])
         self.open_xlsx.state(['!disabled'] if not busy and self.result.get('xlsx_path') else ['disabled'])
+        self.heat.refresh(busy,self.result.get('thermal_path'))
         self.open_folder.state(['!disabled'] if not busy and self.directory else ['disabled'])
         self.adopt.state(['!disabled'] if not busy and not self.applied and self.adoptable() else ['disabled'])
 
@@ -414,6 +419,7 @@ class JointSimulationDialog:
             source_id = _input_id(config)
             prepare = bool(self.prepare_missing.get())
             auto_circuit_plan = bool(self.auto_circuit_plan.get())
+            thermal = self.heat.snapshot()
             save_environment_locally = not self.embedded
         except (ValueError, OSError, tk.TclError) as exc:
             self.status.set('未运行 · ' + str(exc))
@@ -456,7 +462,7 @@ class JointSimulationDialog:
                 from joint_simulation import run_joint_simulation
                 options = dict(tool_root=tool, project_file=template,
                     output_directory=output, leakage_factor=factor, executable=exe,
-                    prepare_reference_inputs=prepare, auto_circuit_plan=auto_circuit_plan,
+                    prepare_reference_inputs=prepare, auto_circuit_plan=auto_circuit_plan, thermal=thermal,
                     cancelled=cancel.is_set,
                     progress=lambda event:mailbox.put(('progress', event)))
                 if current_environment is not None:
@@ -534,6 +540,12 @@ class JointSimulationDialog:
                 summary = data.get('summary')
                 if summary:
                     self.write(summary if isinstance(summary, str) else json.dumps(summary, ensure_ascii=False))
+                heat = (data.get('record') or {}).get('thermal')
+                if heat:
+                    from transformer_thermal_report import summary as heat_summary
+                    self.write(heat_summary(heat))
+                    if heat.get('exceeded'):
+                        self.status.set('温升超限 · '+heat_summary(heat))
             for value in self.stages.values():
                 if value.get() == '未运行':
                     value.set('未执行')
@@ -570,7 +582,7 @@ class JointSimulationDialog:
             proposed = copy.deepcopy(self.result['proposed_config'])
             proposed['__joint_simulation'] = {
                 key: copy.deepcopy(self.result[key]) for key in (
-                    'directory', 'report_path', 'xlsx_path', 'html_path', 'manifest_path', 'status', 'input_id', 'summary')
+                    'directory', 'report_path', 'xlsx_path', 'html_path', 'thermal_path', 'manifest_path', 'status', 'input_id', 'summary')
                 if key in self.result}
             self.app._apply_config(proposed)
         except (ValueError, OSError, KeyError, tk.TclError) as exc:

@@ -11,6 +11,7 @@ field_data = [(str(ROOT/'transformer_field_runtime'/name), 'transformer_field_ru
 field_data += collect_data_files('jsonschema_specifications')
 field_data += copy_metadata('gmsh') + copy_metadata('meshio') + copy_metadata('pywebview')
 field_data += [(str(ROOT/'resources/transformer_preview'), 'resources/transformer_preview')]
+field_data += [(str(ROOT/'resources/pcb_preview'), 'resources/pcb_preview')]
 field_data += [(str(ROOT/'resources/core_shapes'), 'resources/core_shapes')]
 field_data += [(str(ROOT/'transformer_field_runtime/THIRD_PARTY'), 'transformer_field_runtime/THIRD_PARTY')]
 a = Analysis([str(ROOT/'desktop_entry.py')],pathex=[str(ROOT)],

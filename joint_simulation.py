@@ -183,13 +183,14 @@ def _write(path, value):
 def run_joint_simulation(config, *, tool_root='builtin', project_file=None, output_directory,
                          leakage_factor=1.2, executable=None, prepare_reference_inputs=True,
                          auto_circuit_plan=True, resume_field=None, cancelled=None,
-                         progress=None, environment=None, preview_progress=False):
+                         progress=None, environment=None, preview_progress=False, thermal=None):
     """Run all stages serially in an isolated, uniquely named export directory.
 
     ``resume_field`` is an optional {package,result_directory} bundle, checked
     through the same source/hash/artifact verification as a new field run.
     With ``auto_circuit_plan=False``, honor the saved circuit test options.
     ``progress`` receives {stage,message,status}. No Tk objects are accessed.
+    ``thermal`` accepts surface/material assumptions. False skips the T1 heat solve.
     """
     cancel = cancelled or (lambda: False)
     original = copy.deepcopy(config)
@@ -313,7 +314,7 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
         else:
             from transformer_simulation import run_transformer_simulation
             field_run = run_transformer_simulation(candidate, tool_root=tool_root,
-                project_file=project_file, output_directory=directory, cancelled=cancel,
+                project_file=project_file, output_directory=directory, cancelled=cancel, thermal=False,
                 progress=lambda message: publish('field', message))
         record['field'] = copy.deepcopy(field_run['record'])
         record['transformer'] = dict(record=record['field'])
@@ -376,12 +377,28 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
                                           for c in bundle['cases'] if c.get('loop_error')])
         if record['calculation']['loop_errors']:
             record['limits'].append('部分端点的解析环路未完成，报告并列呈现失败原因，不补造波特图。')
+        # Only heat the final post-margin design. Never run the pre-margin loss
+        # ledger as well or reuse an old temperature field after a load change.
+        if thermal is not False and (thermal is not None or record['field'].get('field_result_sha256')):
+            from transformer_thermal import run_thermal
+            from transformer_thermal_report import summary
+            publish('calculation', '采用回填矩阵后的磁芯损耗和各绕组铜损，求解变压器温度场')
+            record['thermal'] = run_thermal(directory, record['field'], bundle['cases'], thermal,
+                cancelled=cancel, progress=lambda message: publish('calculation', message),
+                basis='漏感裕量与耦合矩阵回填后')
+            record['thermal']['snapshot_id'] = snapshot_id
+            publish('calculation', summary(record['thermal']))
         display = None
         if preview_progress:
             from report_demo_data import design_readout
             readout, trace = design_readout(bundle)
             display = dict(metrics=readout, trace=trace)
-        finish(display=display)
+        heat = record.get('thermal', {})
+        heat_incomplete = heat.get('status') == 'failed' or bool(heat.get('export_errors'))
+        if heat_incomplete:
+            finish('partial', display=display, error=summary(heat))
+        else:
+            finish(display=display)
 
         begin('spice', '使用同一矩阵运行已配置的电路试验')
         from spice_runtime import compare_design
@@ -399,7 +416,8 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
         _write(evidence_path, evidence)
         record['circuit'] = dict(summary=spice_result, evidence_path=str(evidence_path), evidence=evidence)
         finish('partial' if spice_result.get('incomplete') else 'complete')
-        record['status'] = 'partial' if spice_result.get('incomplete') or record['calculation']['loop_errors'] else 'complete'
+        record['status'] = 'partial' if (spice_result.get('incomplete') or record['calculation']['loop_errors']
+            or heat_incomplete) else 'complete'
     except Exception as exc:
         was_cancelled = isinstance(exc, CalculationCancelled)
         record['status'] = 'cancelled' if was_cancelled else 'failed'
@@ -456,7 +474,7 @@ def run_joint_simulation(config, *, tool_root='builtin', project_file=None, outp
     record.update(elapsed_s=time.monotonic()-started, completed_at=datetime.now().astimezone().isoformat())
     _write(manifest, record)
     return dict(directory=str(directory), report_path=record.get('report_path'), xlsx_path=record.get('xlsx_path'),
-                html_path=record.get('html_path'),
+                html_path=record.get('html_path'), thermal_path=record.get('thermal', {}).get('report_path'),
                 manifest_path=str(manifest),
                 status=record['status'], proposed_config=proposed, input_id=record['input_id'],
                 record=record, summary=record.get('error') or ('部分工况或导出需复核，请查看报告和运行记录'

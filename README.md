@@ -4,12 +4,14 @@
 
 维护者 **szj** · [GitHub 项目主页](https://github.com/sunzhanjie2-sudo/power-supply-design-software)
 
-**[下载最新版 Windows x64 便携包](https://github.com/sunzhanjie2-sudo/power-supply-design-software/releases/latest)**　打开发布页的 Assets，按使用方式任选一个 ZIP。完整解压后启动，保留同目录的 `_internal` 文件夹。
+**[下载最新版 Windows x64 便携包](https://github.com/sunzhanjie2-sudo/power-supply-design-software/releases/latest)**　打开发布页的 Assets，按下表选择程序包。完整解压后启动，保留同目录的 `_internal` 文件夹。
 
 | 使用方式 | 选择的压缩包 | 解压后双击 |
 | --- | --- | --- |
 | 桌面版，推荐用于电路设计和联合仿真 | `PowerDesignDesktop-…-Windows-x64.zip` | `SwitchingPowerSupplyDesign_V0.exe` |
 | 本地网页版，用浏览器打开本机工作台 | `PowerDesignWeb-…-Windows-x64.zip` | `StartWeb.cmd` |
+
+**[92 W 准谐振反激 KiCad 工程](hardware/92W-QR-Flyback-r11-V3/)**　原理图、四层 PCB、BOM、项目符号库与封装库随源码提供，也可单独下载发布页中的 `QR-Flyback-92W-r11-V3-KiCad.zip`。解压后用 KiCad 打开 `KiCad/QR_Flyback.kicad_pro`。在桌面版电源单元内点 **⑬ PCB 预览 → PCB 工程 → 选择工程 → 关联并预览**，可直接查看整板。
 
 两包均含 Python 运行环境和计算依赖。运行外部仿真需另装相应的 LTspice 或 Elmer，桌面 3D 预览使用 Microsoft Edge WebView2。发布页的 Source code 供开发者使用。
 
@@ -77,6 +79,8 @@
 6. 导出 Word/Excel 报告，保存工程 JSON 及系统连接。
 
 在桌面「仿真配置中心」配置单元电路、变压器电磁和联合仿真。电磁页复用工程绕组、三维定位、磁材和气隙，并列出设备或磁芯缺项。设备与模型页集中登记本机软件和可选磁芯 CAD。详见 [联合报告与参数回填](docs/JOINT_SIMULATION.md)。
+
+桌面「⑬ PCB 预览」在工作台内切换 3D 装配、2D 布局、铜层分解与回路分析。首次使用在「仿真配置中心 → PCB 工程」选择图板，点击「关联并预览」。安装要求、位号联动与寄生参数回填见 [KiCad 工程关联与寄生回填](docs/PCB_PROJECT.md)。
 
 需要录屏时，在单元「导出报告」勾选「报告演示模式 · 双窗口」。设计计算快速逐项播放。联合仿真依次显示本次变压器网格、ElmerSolver 日志、矩阵回填、LTspice 原生波形和报告写入。[联合报告录屏操作](docs/JOINT_SIMULATION.md#并排录制一次联合设计)
 

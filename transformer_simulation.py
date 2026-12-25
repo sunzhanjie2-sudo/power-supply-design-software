@@ -155,14 +155,17 @@ def _keep_physical_gap(proposal, project):
     validate_profile(model)
 
 
-def complete_field_comparison(config, package, result_dir, directory, *, cancelled=None, project_file=None):
+def complete_field_comparison(config, package, result_dir, directory, *, cancelled=None, project_file=None,
+                              thermal=False, progress=None):
     """Resume a field run only after checking its complete manifest against this input."""
     from transformer_sim_runner import verify_field_result
     verified = verify_field_result(result_dir, package, cancelled=cancelled)
-    return _compare_verified(config, package, verified, directory, cancelled=cancelled, project_file=project_file)
+    return _compare_verified(config, package, verified, directory, cancelled=cancelled,
+                             project_file=project_file, thermal=thermal, progress=progress)
 
 
-def _compare_verified(config, package, result_dir, directory, *, cancelled=None, project_file=None):
+def _compare_verified(config, package, result_dir, directory, *, cancelled=None, project_file=None,
+                      thermal=False, progress=None):
     from zipfile import ZipFile
     from transformer_sim_report import write_comparison
 
@@ -220,16 +223,26 @@ def _compare_verified(config, package, result_dir, directory, *, cancelled=None,
                   original_target_H=geometry['design_targets']['primary_self_inductance_H'],
                   model_conditions=conditions, project_file=str(Path(project_file).resolve()) if project_file else None,
                   adoption_error=problem)
+    if thermal is not False:
+        from transformer_thermal import run_thermal
+        if proposal is not None:
+            record['thermal'] = run_thermal(directory, record, updated['cases'], thermal,
+                                            cancelled=cancelled, progress=progress)
+        else:
+            record['thermal'] = dict(status='failed', error='场解回填后缺少同一硬件的损耗。'+problem)
+        if record['thermal']['status'] != 'complete':
+            notes.append('变压器热仿真未完成。'+record['thermal']['error'])
     write_comparison(comparison_path, record)
     (directory / '闭环记录.json').write_bytes(json_bytes(record))
     if proposal is not None:
         proposal[RECORD] = copy.deepcopy(record)
     return dict(report_path=record['report_path'], comparison_path=str(comparison_path), directory=str(directory),
+                thermal_path=(record.get('thermal') or {}).get('report_path'),
                 proposed_config=proposal, notes=notes, input_id=_input_id(config), record=record)
 
 
 def run_transformer_simulation(config, *, tool_root='builtin', project_file=None, output_directory,
-                               environment=None, cancelled=None, progress=None):
+                               environment=None, cancelled=None, progress=None, thermal=None):
     from transformer_sim_runner import run_field_solver
     config = copy.deepcopy(config)
     original_id = _input_id(config)
@@ -266,13 +279,17 @@ def run_transformer_simulation(config, *, tool_root='builtin', project_file=None
         stage('场解已完成，正在校验矩阵并复算原设计的输入端点')
         # run_field_solver publishes only after checking every field and input hash.
         result = _compare_verified(config, package, field_dir, directory, cancelled=cancelled,
-                                   project_file=project_file)
+                                   project_file=project_file, thermal=thermal, progress=stage)
         result['input_id'] = original_id
         if preparation:
             result['preparation'] = preparation
         stage('仿真报告和电源端点对比已生成')
-        status.write_bytes(json_bytes(dict(state='complete' if result['proposed_config'] else 'review_only',
-                                           comparison=result['comparison_path'])))
+        state = 'complete' if result['proposed_config'] else 'review_only'
+        heat = result.get('record', {}).get('thermal', {})
+        if state == 'complete' and (heat.get('status') == 'failed' or heat.get('export_errors')):
+            state = 'partial'
+        status.write_bytes(json_bytes(dict(state=state, comparison=result['comparison_path'],
+                                          thermal=result.get('thermal_path'))))
         return result
     except CalculationCancelled as exc:
         status.write_bytes(json_bytes(dict(state='cancelled')))

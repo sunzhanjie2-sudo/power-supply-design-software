@@ -1,0 +1,715 @@
+{
+  "schema": "qr-flyback.circuit.v1",
+  "bom": [
+    {
+      "ref": "J1",
+      "value": "MKDS 5/2-7.62 (1868076)",
+      "footprint": "QR:MKDS5_2P_P7p62",
+      "pins": {
+        "1": "HV_IN",
+        "2": "PGND"
+      },
+      "group": "power",
+      "source_ref": "J1",
+      "MPN": "1868076"
+    },
+    {
+      "ref": "D1",
+      "value": "STTH3R06S",
+      "footprint": "Diode_SMD:D_SMC",
+      "pins": {
+        "1": "HV_BUS",
+        "2": "HV_IN"
+      },
+      "group": "power",
+      "source_ref": "D_IN",
+      "MPN": "STTH3R06S"
+    },
+    {
+      "ref": "C1",
+      "value": "10u/630V B32774P6106K000",
+      "footprint": "QR:MKP_31p5x22_P27p5",
+      "pins": {
+        "1": "HV_BUS",
+        "2": "PGND"
+      },
+      "group": "power",
+      "source_ref": "C_IN1",
+      "MPN": "B32774P6106K000"
+    },
+    {
+      "ref": "C2",
+      "value": "10u/630V B32774P6106K000",
+      "footprint": "QR:MKP_31p5x22_P27p5",
+      "pins": {
+        "1": "HV_BUS",
+        "2": "PGND"
+      },
+      "group": "power",
+      "source_ref": "C_IN2",
+      "MPN": "B32774P6106K000"
+    },
+    {
+      "ref": "D2",
+      "value": "US3M",
+      "footprint": "Diode_SMD:D_SMC",
+      "pins": {
+        "1": "CLAMP",
+        "2": "DRAIN"
+      },
+      "group": "power",
+      "source_ref": "D_SN1",
+      "MPN": "US3M-13"
+    },
+    {
+      "ref": "C3",
+      "value": "15n/1600V B32652A1153J000",
+      "footprint": "QR:MKP_18x9_P15",
+      "pins": {
+        "1": "CLAMP",
+        "2": "HV_BUS"
+      },
+      "group": "power",
+      "source_ref": "C_SN1",
+      "MPN": "B32652A1153J000"
+    },
+    {
+      "ref": "R1",
+      "value": "39k/5W",
+      "footprint": "QR:R_RSF5SS_Upright_P7.62mm",
+      "pins": {
+        "1": "CLAMP",
+        "2": "RCD_A"
+      },
+      "group": "power",
+      "source_ref": "R_SN1",
+      "MPN": "RSF5SSJR-73-39K"
+    },
+    {
+      "ref": "R2",
+      "value": "39k/5W",
+      "footprint": "QR:R_RSF5SS_Upright_P7.62mm",
+      "pins": {
+        "1": "RCD_A",
+        "2": "HV_BUS"
+      },
+      "group": "power",
+      "source_ref": "R_SN1",
+      "MPN": "RSF5SSJR-73-39K"
+    },
+    {
+      "ref": "T1",
+      "value": "PQ32-30 60:30:7 / 800uH",
+      "footprint": "QR:PQ32_30_AUX_Primary_Provisional",
+      "pins": {
+        "6": "HV_BUS",
+        "4": "DRAIN",
+        "12": "SGND1",
+        "9": "SEC1_AC",
+        "2": "PGND",
+        "1": "AUX_AC"
+      },
+      "group": "power",
+      "source_ref": "T1"
+    },
+    {
+      "ref": "Q1",
+      "value": "STB20N95K5",
+      "footprint": "Package_TO_SOT_SMD:TO-263-3_TabPin2",
+      "pins": {
+        "1": "GATE",
+        "2": "DRAIN",
+        "3": "SHUNT_HI"
+      },
+      "group": "power",
+      "source_ref": "Q1",
+      "MPN": "STB20N95K5"
+    },
+    {
+      "ref": "R5",
+      "value": "0.47R LTO030FR4700FTE3",
+      "footprint": "QR:LTO030_P5p08",
+      "pins": {
+        "1": "SHUNT_HI",
+        "2": "PGND"
+      },
+      "group": "power",
+      "source_ref": "R_S1",
+      "MPN": "LTO030FR4700FTE3"
+    },
+    {
+      "ref": "D3",
+      "value": "STPSC10H12G2Y-TR",
+      "footprint": "QR:D2PAK_HV_Diode_KTab2",
+      "pins": {
+        "1": null,
+        "2": "V60_PRE",
+        "3": "SEC1_AC"
+      },
+      "group": "power",
+      "source_ref": "D_O1",
+      "MPN": "STPSC10H12G2Y-TR"
+    },
+    {
+      "ref": "D4",
+      "value": "US1D-13-F",
+      "footprint": "Diode_SMD:D_SMA",
+      "pins": {
+        "1": "AUX_RECT",
+        "2": "AUX_AC"
+      },
+      "group": "power",
+      "source_ref": "D_O2",
+      "MPN": "US1D-13-F"
+    },
+    {
+      "ref": "D5",
+      "value": "STPST10H100SB-TR",
+      "footprint": "Package_TO_SOT_SMD:TO-252-3_TabPin2",
+      "pins": {
+        "1": "V60_PRE",
+        "2": "V60_OUT",
+        "3": "V60_PRE"
+      },
+      "group": "power",
+      "source_ref": "D_B1",
+      "MPN": "STPST10H100SB-TR"
+    },
+    {
+      "ref": "C4",
+      "value": "220u/100V EEUFS2A221",
+      "footprint": "Capacitor_THT:CP_Radial_D12.5mm_P5.00mm",
+      "pins": {
+        "1": "V60_PRE",
+        "2": "SGND1"
+      },
+      "group": "power",
+      "source_ref": "C_O1A",
+      "MPN": "EEUFS2A221"
+    },
+    {
+      "ref": "C5",
+      "value": "220u/100V EEUFS2A221",
+      "footprint": "Capacitor_THT:CP_Radial_D12.5mm_P5.00mm",
+      "pins": {
+        "1": "V60_PRE",
+        "2": "SGND1"
+      },
+      "group": "power",
+      "source_ref": "C_O1B",
+      "MPN": "EEUFS2A221"
+    },
+    {
+      "ref": "C6",
+      "value": "10u/450V B32774D4106K000",
+      "footprint": "Capacitor_THT:C_Rect_L31.5mm_W15.0mm_P27.50mm_MKS4",
+      "pins": {
+        "1": "V60_PRE",
+        "2": "SGND1"
+      },
+      "group": "power",
+      "source_ref": "C_O1C",
+      "MPN": "B32774D4106K000"
+    },
+    {
+      "ref": "J2",
+      "value": "OUT1 MKDS",
+      "footprint": "TerminalBlock_Phoenix:TerminalBlock_Phoenix_MKDS-1,5-2-5.08_1x02_P5.08mm_Horizontal",
+      "pins": {
+        "1": "V60_OUT",
+        "2": "SGND1"
+      },
+      "group": "power",
+      "source_ref": "J_O1",
+      "MPN": "1715721"
+    },
+    {
+      "ref": "U1",
+      "value": "L6565D",
+      "footprint": "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
+      "pins": {
+        "1": "PGND",
+        "2": "COMP",
+        "3": "PGND",
+        "4": "CS",
+        "5": "ZCD",
+        "6": "PGND",
+        "7": "GATE_DRV",
+        "8": "VCC"
+      },
+      "group": "controller",
+      "source_ref": "U_CTRL",
+      "MPN": "L6565D"
+    },
+    {
+      "ref": "C10",
+      "value": "100u/25V EEHZA1E101XP",
+      "footprint": "Capacitor_SMD:CP_Elec_6.3x7.7",
+      "pins": {
+        "1": "VCC",
+        "2": "PGND"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "EEHZA1E101XP"
+    },
+    {
+      "ref": "C11",
+      "value": "100n/50V",
+      "footprint": "Capacitor_SMD:C_0805_2012Metric",
+      "pins": {
+        "1": "VCC",
+        "2": "PGND"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "GRM21BR71H104KA01L"
+    },
+    {
+      "ref": "R6",
+      "value": "10R",
+      "footprint": "Resistor_SMD:R_0805_2012Metric",
+      "pins": {
+        "1": "GATE_DRV",
+        "2": "GATE"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "RC0805FR-0710RL"
+    },
+    {
+      "ref": "R7",
+      "value": "100k",
+      "footprint": "Resistor_SMD:R_0805_2012Metric",
+      "pins": {
+        "1": "GATE",
+        "2": "SHUNT_HI"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "RC0805FR-07100KL"
+    },
+    {
+      "ref": "R8",
+      "value": "470R",
+      "footprint": "Resistor_SMD:R_0805_2012Metric",
+      "pins": {
+        "1": "SHUNT_HI",
+        "2": "CS"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "RC0805FR-07470RL"
+    },
+    {
+      "ref": "C12",
+      "value": "390p",
+      "footprint": "Capacitor_SMD:C_0603_1608Metric",
+      "pins": {
+        "1": "CS",
+        "2": "PGND"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "GRM1885C1H391JA01D"
+    },
+    {
+      "ref": "C13",
+      "value": "1n",
+      "footprint": "Capacitor_SMD:C_0603_1608Metric",
+      "pins": {
+        "1": "COMP",
+        "2": "PGND"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "GRM1885C1H102JA01D"
+    },
+    {
+      "ref": "U2",
+      "value": "VO617A-3X018T",
+      "footprint": "QR:VO617A_D4_SMD_Option8",
+      "pins": {
+        "1": "FB_LED_A",
+        "2": "CAT431",
+        "3": "PGND",
+        "4": "COMP"
+      },
+      "group": "feedback",
+      "source_ref": "U_FB",
+      "MPN": "VO617A-3X018T"
+    },
+    {
+      "ref": "U3",
+      "value": "TL431BIDBZR",
+      "footprint": "Package_TO_SOT_SMD:SOT-23",
+      "pins": {
+        "1": "CAT431",
+        "2": "FB_REF",
+        "3": "SGND1"
+      },
+      "group": "feedback",
+      "source_ref": "U_FB",
+      "MPN": "TL431BIDBZR"
+    },
+    {
+      "ref": "R9",
+      "value": "2.00k/1W",
+      "footprint": "Resistor_SMD:R_2512_6332Metric",
+      "pins": {
+        "1": "V60_PRE",
+        "2": "BIAS_A"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "CRCW25122K00FKEG"
+    },
+    {
+      "ref": "R10",
+      "value": "2.00k/1W",
+      "footprint": "Resistor_SMD:R_2512_6332Metric",
+      "pins": {
+        "1": "BIAS_A",
+        "2": "BIAS_B"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "CRCW25122K00FKEG"
+    },
+    {
+      "ref": "R11",
+      "value": "2.00k/1W",
+      "footprint": "Resistor_SMD:R_2512_6332Metric",
+      "pins": {
+        "1": "BIAS_B",
+        "2": "FB12"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "CRCW25122K00FKEG"
+    },
+    {
+      "ref": "D7",
+      "value": "BZT52C12",
+      "footprint": "Diode_SMD:D_SOD-123",
+      "pins": {
+        "1": "FB12",
+        "2": "SGND1"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "BZT52C12-7-F"
+    },
+    {
+      "ref": "C14",
+      "value": "100n/50V",
+      "footprint": "Capacitor_SMD:C_0805_2012Metric",
+      "pins": {
+        "1": "FB12",
+        "2": "SGND1"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "GRM21BR71H104KA01L"
+    },
+    {
+      "ref": "R12",
+      "value": "1.30k",
+      "footprint": "Resistor_SMD:R_0805_2012Metric",
+      "pins": {
+        "1": "FB12",
+        "2": "FB_LED_A"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "ERJ6ENF1301V"
+    },
+    {
+      "ref": "R13",
+      "value": "58.2k",
+      "footprint": "Resistor_SMD:R_1206_3216Metric",
+      "pins": {
+        "1": "V60_PRE",
+        "2": "FB_REF"
+      },
+      "group": "feedback",
+      "source_ref": null
+    },
+    {
+      "ref": "R14",
+      "value": "2.49k",
+      "footprint": "Resistor_SMD:R_0805_2012Metric",
+      "pins": {
+        "1": "FB_REF",
+        "2": "SGND1"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "RC0805FR-072K49L"
+    },
+    {
+      "ref": "R15",
+      "value": "20k",
+      "footprint": "Resistor_SMD:R_0805_2012Metric",
+      "pins": {
+        "1": "CAT431",
+        "2": "COMP_Z"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "RC0805FR-0720KL"
+    },
+    {
+      "ref": "C15",
+      "value": "120n",
+      "footprint": "Capacitor_SMD:C_0805_2012Metric",
+      "pins": {
+        "1": "COMP_Z",
+        "2": "FB_REF"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "C0805C124K5RACTU"
+    },
+    {
+      "ref": "C16",
+      "value": "1.2n",
+      "footprint": "Capacitor_SMD:C_0805_2012Metric",
+      "pins": {
+        "1": "CAT431",
+        "2": "FB_REF"
+      },
+      "group": "feedback",
+      "source_ref": null,
+      "MPN": "GRM2165C1H122JA01D"
+    },
+    {
+      "ref": "R16",
+      "value": "33k",
+      "footprint": "Resistor_SMD:R_0805_2012Metric",
+      "pins": {
+        "1": "AUX_AC",
+        "2": "ZCD"
+      },
+      "group": "zcd",
+      "source_ref": null,
+      "MPN": "RC0805FR-0733KL"
+    },
+    {
+      "ref": "TP1",
+      "value": "DRAIN",
+      "footprint": "TestPoint:TestPoint_Pad_D1.5mm",
+      "pins": {
+        "1": "DRAIN"
+      },
+      "group": "controller",
+      "source_ref": null
+    },
+    {
+      "ref": "TP2",
+      "value": "CS",
+      "footprint": "TestPoint:TestPoint_Pad_D1.5mm",
+      "pins": {
+        "1": "CS"
+      },
+      "group": "controller",
+      "source_ref": null
+    },
+    {
+      "ref": "TP3",
+      "value": "ZCD",
+      "footprint": "TestPoint:TestPoint_Pad_D1.5mm",
+      "pins": {
+        "1": "ZCD"
+      },
+      "group": "zcd",
+      "source_ref": null
+    },
+    {
+      "ref": "TP4",
+      "value": "GATE",
+      "footprint": "TestPoint:TestPoint_Pad_D1.5mm",
+      "pins": {
+        "1": "GATE"
+      },
+      "group": "controller",
+      "source_ref": null
+    },
+    {
+      "ref": "TP5",
+      "value": "PGND",
+      "footprint": "TestPoint:TestPoint_Pad_D1.5mm",
+      "pins": {
+        "1": "PGND"
+      },
+      "group": "controller",
+      "source_ref": null
+    },
+    {
+      "ref": "TP6",
+      "value": "V60_PRE",
+      "footprint": "TestPoint:TestPoint_Pad_D1.5mm",
+      "pins": {
+        "1": "V60_PRE"
+      },
+      "group": "controller",
+      "source_ref": null
+    },
+    {
+      "ref": "C21",
+      "value": "5.1p/50V C0G GRM1885C1H5R1CA01D",
+      "footprint": "Capacitor_SMD:C_0603_1608Metric",
+      "pins": {
+        "1": "ZCD",
+        "2": "PGND"
+      },
+      "group": "zcd",
+      "source_ref": null,
+      "MPN": "GRM1885C1H5R1CA01D"
+    },
+    {
+      "ref": "D9",
+      "value": "BZT52H-C16",
+      "footprint": "Diode_SMD:D_SOD-123F",
+      "pins": {
+        "1": "VCC",
+        "2": "PGND"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "BZT52H-C16,115"
+    },
+    {
+      "ref": "R19",
+      "value": "82k/1W CRCW251282K0FKEG",
+      "footprint": "Resistor_SMD:R_2512_6332Metric",
+      "pins": {
+        "1": "HV_BUS",
+        "2": "START_N1"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "CRCW251282K0FKEG"
+    },
+    {
+      "ref": "R20",
+      "value": "82k/1W CRCW251282K0FKEG",
+      "footprint": "Resistor_SMD:R_2512_6332Metric",
+      "pins": {
+        "1": "START_N1",
+        "2": "START_N2"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "CRCW251282K0FKEG"
+    },
+    {
+      "ref": "R21",
+      "value": "82k/1W CRCW251282K0FKEG",
+      "footprint": "Resistor_SMD:R_2512_6332Metric",
+      "pins": {
+        "1": "START_N2",
+        "2": "START_N3"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "CRCW251282K0FKEG"
+    },
+    {
+      "ref": "R22",
+      "value": "82k/1W CRCW251282K0FKEG",
+      "footprint": "Resistor_SMD:R_2512_6332Metric",
+      "pins": {
+        "1": "START_N3",
+        "2": "VCC"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "CRCW251282K0FKEG"
+    },
+    {
+      "ref": "R23",
+      "value": "22R",
+      "footprint": "Resistor_SMD:R_0805_2012Metric",
+      "pins": {
+        "1": "AUX_RECT",
+        "2": "VCC"
+      },
+      "group": "controller",
+      "source_ref": null,
+      "MPN": "RC0805FR-0722RL"
+    },
+    {
+      "ref": "TP7",
+      "value": "VCC",
+      "footprint": "TestPoint:TestPoint_Pad_D1.5mm",
+      "pins": {
+        "1": "VCC"
+      },
+      "group": "controller",
+      "source_ref": null
+    },
+    {
+      "ref": "C22",
+      "value": "22n/1kV C0G",
+      "MPN": "C5750C0G3A223J280KC",
+      "footprint": "Capacitor_SMD:C_2220_5750Metric",
+      "pins": {
+        "1": "HV_BUS",
+        "2": "PGND"
+      },
+      "source_ref": "C_HF",
+      "group": "power"
+    }
+  ],
+  "winding": {
+    "provisional_footprint": true,
+    "pin_pairs": {
+      "P": [
+        6,
+        4
+      ],
+      "OUT1": [
+        12,
+        9
+      ],
+      "OUT2": [
+        2,
+        1
+      ]
+    },
+    "turns": [
+      60,
+      30,
+      7
+    ],
+    "dots": [
+      6,
+      12,
+      2
+    ],
+    "winding_roles": {
+      "P": "primary_switch",
+      "OUT1": "isolated_main",
+      "OUT2": "primary_bias_and_zcd"
+    },
+    "no_auxiliary_output_connector": true,
+    "transformers_note": "Primary-side auxiliary pad relocation requires revised bobbin terminations."
+  },
+  "references": {
+    "controller": "https://www.st.com/resource/en/datasheet/l6565.pdf",
+    "application": "https://www.st.com/resource/en/application_note/an1326-l6565-quasiresonant-controller-stmicroelectronics.pdf",
+    "rectifier": "https://www.st.com/resource/en/datasheet/stpsc10h12g2y-tr.pdf",
+    "terminal": "https://www.phoenixcontact.com/en-us/products/printed-circuit-board-terminal-mkds-5-2-762-1868076",
+    "switch": "https://www.st.com/resource/en/datasheet/stb20n95k5.pdf",
+    "out_block": "https://www.st.com/resource/en/datasheet/stpst10h100sb.pdf",
+    "feedback_opto": "https://www.vishay.com/docs/83430/vo617a.pdf",
+    "auxiliary_rectifier": "https://www.diodes.com/datasheet/download/US1D.pdf",
+    "auxiliary_clamp": "https://assets.nexperia.com/documents/data-sheet/BZT52H_SER.pdf",
+    "clamp_capacitor": "https://product.tdk.com/en/search/capacitor/film/snubbering_pfc/info?part_no=B32652A1153J000",
+    "sense_resistor": "https://www.vishay.com/docs/50049/lto30.pdf",
+    "rcd_resistor": "https://www.viking.com.tw/Templates/att/PWR_Series.pdf?lng=en",
+    "clamp_diode": "https://www.diodes.com/datasheet/download/US3M.pdf",
+    "output_diode_pspice": "https://www.st.com/resource/en/spice_model/stpsc10h12g2y-tr_diode_pspice_model_v1.zip"
+  }
+}

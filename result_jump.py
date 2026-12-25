@@ -9,7 +9,7 @@ ALIASES = {
     'mag': '变压器 电感 绕组 3d 温升', 'loop': 'bode pm gm 相位 波特图 瞬态 阶跃',
     'cross': '多路 稳压', 'eff': '损耗 发热', 'cap': 'esr 分流',
     'rcd': '吸收 漏感', 'comp': 'tl431 零极点', 'tolerance': '偏差 蒙特卡洛 sigma',
-    'review': '评审 判定 超限',
+    'review': '评审 判定 超限', 'pcb': 'KiCad 板卡 2D 3D 分层 铜层 回路 布局 测距',
 }
 
 

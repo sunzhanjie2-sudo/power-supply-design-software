@@ -1,0 +1,7 @@
+(version 1)
+(rule "Primary HV copper design clearance"
+  (condition "((A.NetClass == 'PRIMARY_HOT' && B.NetClass == 'PRIMARY') || (A.NetClass == 'PRIMARY' && B.NetClass == 'PRIMARY_HOT') || (A.NetClass == 'PRIMARY_HOT' && B.NetClass == 'PRIMARY_HOT')) && A.NetName != B.NetName")
+  (constraint clearance (min 0.75mm)))
+(rule "Prototype primary-secondary copper separation"
+  (condition "((A.NetClass == 'PRIMARY' || A.NetClass == 'PRIMARY_HOT') && B.NetClass == 'SECONDARY') || (A.NetClass == 'SECONDARY' && (B.NetClass == 'PRIMARY' || B.NetClass == 'PRIMARY_HOT'))")
+  (constraint clearance (min 8.0mm)))

@@ -1,0 +1,61 @@
+[hidden]{display:none!important}
+body{grid-template-rows:auto auto minmax(0,1fr);font-size:14px;line-height:1.5}
+body.embedded{grid-template-rows:auto minmax(0,1fr)}
+.embedded header{display:none}
+#tools,#switch,.actions,#windings,#extras{display:flex;align-items:center;gap:6px}
+#tools{padding:8px 14px;border-bottom:1px solid #30465c;background:#11273e;color:#d9e8f6;gap:16px}
+#tools button,nav button{font-weight:500;padding:6px 12px;white-space:nowrap}
+#tools button{color:#c4d8ec;border-color:transparent;background:none;border-radius:5px}
+#tools #switch{padding:3px;background:#0c1c2f;border-radius:7px}
+#tools button:hover{background:#264660}
+#tools button[aria-pressed=true]{background:#1761cb;color:#fff;font-weight:bold;box-shadow:0 1px 5px #0003}
+#tools #wide{margin-left:auto;border:1px solid #405970}
+#boardInfo{color:#b7d0e4;font-size:13px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+main{grid-template-columns:clamp(300px,24vw,405px) minmax(0,1fr)}
+aside{grid-area:1/1;padding:13px;scrollbar-width:thin;display:flex;flex-direction:column}
+aside>*{flex:none}
+#viewport{grid-area:1/2;min-width:0}
+body.wide main{grid-template-columns:1fr}
+.wide aside{display:none}
+.wide #viewport{grid-column:1}
+#viewport canvas{position:absolute;inset:0}
+nav,.tip,#scale,#wait{z-index:1}
+nav{top:12px;left:14px;right:14px;pointer-events:none}
+nav button{pointer-events:auto;font-size:13px}
+#scale{position:absolute;bottom:18px;right:18px;border:solid #7994ac;border-width:0 1px 2px;color:#d0e3f2;font-size:12px;text-align:center;pointer-events:none}
+.tip{max-width:calc(100% - 160px);padding:8px 12px;background:#0c2237ed;overflow-wrap:anywhere}
+.tip b{font-size:15px}
+#detail{font-size:12px;color:#c9deee}
+#notes{order:-4;background:#fff5dc;border-left:3px solid #cf830e;padding:8px;margin-bottom:10px;overflow-wrap:anywhere}
+section{padding:12px;margin-bottom:10px;border-radius:8px}
+h2{font-size:15px;color:#153654}
+select,aside button,input[type=search]{font-size:13px;padding:6px 8px}
+input[type=checkbox]{margin:0;accent-color:#1262c5;cursor:pointer}
+aside label{gap:7px;font-size:13px}
+aside button:hover,aside button[aria-pressed=true]{background:#e4f0fe;color:#0755ae;border-color:#86b6ea}
+#windings{justify-content:space-between}
+#extras,.actions{flex-wrap:wrap;gap:6px}
+#extras{column-gap:13px;row-gap:0;margin:6px 0}
+#extras label{margin:4px 0}
+#extras i,#layerList i{width:10px;height:10px;display:inline-block;border-radius:3px;flex:none}
+#layerList>div{display:grid;grid-template-columns:16px minmax(72px,1.4fr) minmax(38px,1fr) 32px;align-items:center;gap:6px;margin-top:7px}
+#layerList button{display:flex;align-items:center;gap:7px;padding:4px 6px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#layerList small{text-align:right}
+.separator{margin:8px 0 10px;border-top:1px solid #dfe8f0}
+#trackInfo,#route,#jump{margin-top:7px}
+#route{font:12px/1.7 Consolas,monospace;white-space:pre-line;color:#345570}
+#values{font-size:12px;font-variant-numeric:tabular-nums}
+#values div{display:flex;justify-content:space-between;gap:4px}
+#values div:first-child{color:#38718c;margin-top:8px;border-top:1px solid #deebf1;padding:6px 0 2px}
+#values strong{color:#163f5e}
+#list{position:relative;max-height:clamp(128px,20vh,240px);border-block:1px solid #e4ebf1;padding:4px 0;margin-bottom:7px}
+#list button{padding-block:5px}
+#basis{line-height:1.6}
+body[data-mode=loops] #copper{order:-2}
+body[data-mode=loops] #layers{order:1}
+body[data-mode=loops] #locator{order:0}
+body[data-mode=loops] #heat, #source{order:2}
+#source{font:11px/1.6 Consolas,monospace;padding:5px}
+@media(max-width:1000px){#boardInfo{display:none}#detail{font-size:11px}.tip{max-width:calc(100% - 28px);bottom:8px;left:12px}#scale{visibility:hidden}#tools{gap:4px}#tools button,nav button{padding:5px 7px;font-size:12px}}
+@media(max-width:790px){body{display:grid;height:100dvh}main{display:grid;grid-template-columns:255px minmax(0,1fr)}aside{padding:6px}section{padding:8px}#viewport{height:auto;min-height:0;position:relative}#tools{padding:5px;overflow:auto}#switch{gap:2px}#tools button,nav button{padding:5px}#layerList>div{gap:3px}nav{top:5px;left:5px;right:5px}.tip{left:5px;bottom:5px}.tip b{font-size:12px}}
+@media(max-width:600px){body:not(.wide) main{display:flex;flex-direction:column}body:not(.wide) #viewport{height:52%;flex:none}body:not(.wide) aside{flex:1;min-height:0}#tools #wide{font-size:11px}.tip #detail{display:none}}

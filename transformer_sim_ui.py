@@ -94,6 +94,8 @@ class _SimulationDialog:
         self.closed = False
         previous = config.get('__transformer_simulation')
         self.result = previous if isinstance(previous, dict) else {}
+        if self.result.get('thermal'):
+            self.result = dict(self.result, thermal_path=self.result['thermal'].get('report_path'))
         self.directory = self.result.get('directory')
         self.applied = True
         self.queue = queue.Queue()
@@ -103,7 +105,7 @@ class _SimulationDialog:
         self.frame = frame = ttk.Frame(container if self.embedded else win, padding=12)
         frame.pack(fill='both', expand=True)
         frame.columnconfigure(1, weight=1)
-        frame.rowconfigure(7, weight=1)
+        frame.rowconfigure(8, weight=1)
         self.title = ttk.Label(frame, text=f'变压器电磁仿真 · {self.core or "自动选磁芯"}', font='TkHeadingFont')
         self.title.grid(
             row=0, columnspan=3, sticky='w', pady=(0, 6))
@@ -134,11 +136,15 @@ class _SimulationDialog:
             button = ttk.Button(frame, text='选择…', command=pick)
             button.grid(row=row, column=2, padx=(6, 0))
             self.path_controls.extend((entry, button))
+        from transformer_thermal_ui import ThermalControls
+        self.heat = ThermalControls(frame, settings_context, self.path_controls,
+                                    lambda:self.open_report('thermal_path'))
+        self.heat.frame.grid(row=7, columnspan=3, sticky='ew', pady=(6,0))
         self.log = tk.Text(frame, width=64, height=7, wrap='word', state='disabled',
                            font='TkDefaultFont')
-        self.log.grid(row=7, column=0, columnspan=2, sticky='nsew', pady=(10, 6))
+        self.log.grid(row=8, column=0, columnspan=2, sticky='nsew', pady=(10, 6))
         scroll = ttk.Scrollbar(frame, command=self.log.yview)
-        scroll.grid(row=7, column=2, sticky='nsw', pady=(10, 6))
+        scroll.grid(row=8, column=2, sticky='nsw', pady=(10, 6))
         self.log.configure(yscrollcommand=scroll.set)
         bar = ttk.Frame(frame)
         bar.grid(row=2, columnspan=3, sticky='ew', pady=(0, 8))
@@ -155,7 +161,7 @@ class _SimulationDialog:
                                       command=lambda:self.start(prepare=True))
             self.prepare.pack(side='right')
         actions = ttk.Frame(frame)
-        actions.grid(row=8, columnspan=3, sticky='ew', pady=(5, 0))
+        actions.grid(row=9, columnspan=3, sticky='ew', pady=(5, 0))
         self.apply = ttk.Button(actions, text='采用参数并重算', command=self.apply_result)
         self.stop = ttk.Button(actions, text='取消运行', command=self.cancel)
         self.run = ttk.Button(actions, text='开始电磁仿真' if self.embedded else '一键仿真并生成报告',
@@ -270,6 +276,7 @@ class _SimulationDialog:
         for widget in controls:
             widget.state(['disabled'] if busy else ['!disabled'])
         self.stop.state(['!disabled'] if busy and not self.job.is_set() else ['disabled'])
+        self.heat.refresh(busy,self.result.get('thermal_path'))
         for button, key in ((self.report, 'report_path'), (self.compare, 'comparison_path')):
             button.state(['!disabled'] if self.result.get(key) and not busy else ['disabled'])
         self.folder.state(['!disabled'] if self.directory and not busy else ['disabled'])
@@ -291,7 +298,7 @@ class _SimulationDialog:
             self.write(self.status.get())
             return
 
-        run_inputs = {'output_directory': output}
+        run_inputs = {'output_directory': output, 'thermal': self.heat.snapshot()}
         template = None
         if self.embedded:
             try:
@@ -403,6 +410,15 @@ class _SimulationDialog:
                         field['primary_self_H'] * 1e6, field['primary_short_H'] * 1e6)
                 for note in data.get('notes') or []:
                     self.write(note)
+                thermal = data.get('record',{}).get('thermal')
+                if thermal:
+                    from transformer_thermal_report import summary
+                    if thermal.get('status') != 'complete' or thermal.get('export_errors'):
+                        conclusion = '部分完成 · 磁场已求解。'+summary(thermal)
+                    elif thermal.get('exceeded'):
+                        conclusion = '温升超限 · '+summary(thermal)
+                    else:
+                        conclusion += '。'+summary(thermal)
                 self.status.set(conclusion)
                 self.write(self.status.get())
             if self.directory:

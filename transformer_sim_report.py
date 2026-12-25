@@ -73,6 +73,13 @@ def write_comparison(path, record):
              '<h3>有符号耦合系数 k</h3>',
              _table(['端口'] + labels, [[name] + [_number(v) for v in row]
                                        for name, row in zip(labels, f['k_ports'])])]
+    if record.get('thermal'):
+        from transformer_thermal_report import summary
+        thermal = record['thermal']
+        info = '<h2>变压器本体热仿真</h2><p>'+escape(summary(thermal))+'</p>'
+        if thermal.get('report_path'):
+            info += '<p><a href="变压器热仿真/变压器热仿真报告.html">打开热仿真报告与分层温度场</a></p>'
+        parts.insert(2, info)
     if record.get('rcd_factors'):
         original, updated = record['rcd_factors']
         parts.append(_table(('写回设计的参数', '原设计', '场解参数复算', '换算依据'), [

@@ -135,7 +135,7 @@ class GUIPageChecks(unittest.TestCase):
         a = self.app
         expected = [a.tab_topology, a.tab_bom, a.tab_power, a.tab_stress, a.tab_mag,
                     a.tab_loop, a.tab_cross, a.tab_eff, a.tab_cap, a.tab_rcd, a.tab_comp,
-                    a.tab_tolerance, a.tab_review]
+                    a.tab_tolerance, a.tab_review, a.tab_pcb]
         self.assertEqual(list(a.nb.tabs()), [str(w) for w in expected])
         self.assertEqual(len(a._tab_updaters()), len(expected))
         self.assertEqual(a.nb.tab(a.tab_cross, 'state'), 'hidden')

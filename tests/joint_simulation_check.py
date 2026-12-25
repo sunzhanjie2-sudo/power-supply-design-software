@@ -208,6 +208,26 @@ class WorkflowChecks(unittest.TestCase):
                 self.assertIn('raw_field_after',adopted_metadata)
                 self.assertTrue(events)
 
+    def test_heat_uses_only_final_snapshot_and_reports_partial_if_it_fails(self):
+        from contextlib import ExitStack
+        with temporary_directory() as tmp, ExitStack() as stack:
+            cfg,exe,template,patches=self.fixture(tmp)
+            mocks=[stack.enter_context(p) for p in patches]
+            heat=stack.enter_context(patch('transformer_thermal.run_thermal',
+                return_value=dict(status='failed',error='热场网格校验失败')))
+            options={'ambient_C':31.}
+            result=joint.run_joint_simulation(cfg,tool_root=tmp, project_file=template,
+                output_directory=tmp,executable=exe,prepare_reference_inputs=False,thermal=options)
+            self.assertIs(mocks[6].call_args.kwargs['thermal'],False)
+            heat.assert_called_once()
+            self.assertIs(heat.call_args.args[2],mocks[2].return_value.runtime_bundle.return_value['cases'])
+            self.assertEqual(heat.call_args.args[3],options)
+            self.assertEqual(result['record']['thermal']['snapshot_id'],result['record']['calculation']['snapshot_id'])
+            self.assertEqual(result['status'],'partial')
+            self.assertEqual(result['record']['stages'][3]['status'],'partial')
+            mocks[7].assert_called_once()
+            self.assertIn('热场网格校验失败',Path(result['html_path']).read_text('utf8'))
+
     def test_joint_uses_explicit_circuit_plan_when_requested(self):
         from contextlib import ExitStack
         with temporary_directory() as tmp:

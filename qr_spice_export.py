@@ -343,6 +343,9 @@ def project_files(parameters,*,bundle=None):
     if vendor_models:files['Flyback.asc']=replace_schematic(files['Flyback.asc'],vendor_models,files)
     if settings['qr_pin_mode']==2:
         attach_bus(files,'GQR_CTRL',12)
+    if raw_parasitics.get('pcb_network'):
+        from pcb_spice import insert_network
+        insert_network(files,meta,parasitic['pcb_network'])
     files['manifest.json']=_json(meta).encode('utf-8')
     guide=resource_path('docs/QR_L6565_SPICE.md')
     if guide.is_file():files['QR_MODEL_GUIDE.md']=guide.read_bytes()

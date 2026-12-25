@@ -676,6 +676,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         self._cot_config = {}
         self._llc_magnetic_config = {}
         self._parasitic_config = {}
+        self._pcb_link = {}
         self._engineering_acceptance = {}
         self._acceptance_range_result = None
         self._acceptance_evidence_reference = None
@@ -859,6 +860,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         if self._closing:
             return
         self._closing = True
+        if getattr(self, '_pcb_preview', None) is not None:
+            self._pcb_preview.close()
         self._cancel_pi(close=True)
         if getattr(self, '_comp_picker', None) is not None:
             self._comp_picker.close()
@@ -1197,13 +1200,17 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         from tolerance_report import TITLE as tolerance_title
         nb.add(self.tab_tolerance, text=f' ⑪ {tolerance_title} ')
         nb.add(self.tab_review, text=' ⑫ 工程验证与验收 ')
+        self.tab_pcb = ttk.Frame(nb)
+        self._pcb_preview = None
+        self._pcb_restore_pane = None
+        nb.add(self.tab_pcb, text=' ⑬ PCB 预览 ')
         self.nb = nb
         self._result_pages = {
             'topology': self.tab_topology, 'bom': self.tab_bom, 'power': self.tab_power,
             'stress': self.tab_stress, 'mag': self.tab_mag, 'loop': self.tab_loop,
             'cross': self.tab_cross, 'eff': self.tab_eff, 'cap': self.tab_cap,
             'rcd': self.tab_rcd, 'comp': self.tab_comp, 'tolerance': self.tab_tolerance,
-            'review': self.tab_review,
+            'review': self.tab_review, 'pcb': self.tab_pcb,
         }
         nb.bind('<<NotebookTabChanged>>', self._on_result_page_changed)
 
@@ -1397,6 +1404,14 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
     def _on_result_page_changed(self, _event=None):
         previous = self._result_buttons.get(self._result_nav_selected)
         selected = self.nb.select()
+        if selected == str(self.tab_pcb):
+            if self._pcb_restore_pane is None:
+                self._pcb_restore_pane = self._parameter_pane_visible
+                self._set_parameter_pane_visible(False)
+        elif self._pcb_restore_pane is not None:
+            restore, self._pcb_restore_pane = self._pcb_restore_pane, None
+            self._set_parameter_pane_visible(restore)
+            self._layout_result_navigation()
         if selected != self._result_nav_selected:
             if previous is not None:
                 previous.state(['!selected'])
@@ -1450,7 +1465,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         minimum_columns = (len(visible) + 2) // 3
         columns = 0
         for count in range(len(visible), minimum_columns - 1, -1):
-            if not self._parameter_pane_visible:
+            if not self._parameter_pane_visible and current != str(self.tab_pcb):
                 break
             rows = (len(visible) + count - 1) // count
             if count * (rows - 1) + 1 == len(visible) and count > minimum_columns:
@@ -1707,6 +1722,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             cfg['__transformer_simulation'] = copy.deepcopy(self._transformer_simulation)
         if getattr(self, '_joint_simulation', None):
             cfg['__joint_simulation'] = copy.deepcopy(self._joint_simulation)
+        if getattr(self, '_pcb_link', None):
+            cfg['__pcb_link'] = copy.deepcopy(self._pcb_link)
         if self._acceptance_evidence_reference:
             cfg['__acceptance_evidence'] = copy.deepcopy(self._acceptance_evidence_reference)
         cfg['mos_miller_curve']=__import__('copy').deepcopy(self._mos_miller_curve)
@@ -2125,6 +2142,7 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
         if hasattr(self,'llc_mag_editor'):
             self.llc_mag_editor.measured_layout=None
         self._parasitic_config=parasitic_data
+        self._pcb_link=copy.deepcopy(cfg['__pcb_link']) if isinstance(cfg.get('__pcb_link'),dict) else {}
         self._auto_design_basis=copy.deepcopy(cfg.get('__auto_design_basis'))
         self._transformer_simulation = copy.deepcopy(cfg.get('__transformer_simulation'))
         self._joint_simulation = copy.deepcopy(cfg.get('__joint_simulation'))
@@ -2669,7 +2687,21 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
             lambda: self._update_comp(L['op'], engine_p),
             self._invalidate_tolerance_result,
             self._refresh_acceptance,
+            self._refresh_pcb_preview,
         )
+
+    def _refresh_pcb_preview(self):
+        if self._pcb_preview is None:
+            from pcb_preview_tab import PcbPreviewTab
+            self._pcb_preview = PcbPreviewTab(self)
+        self._pcb_preview.refresh()
+
+    def _open_pcb_preview(self, ref=None):
+        self.nb.select(self.tab_pcb)
+        self._refresh_pcb_preview()
+        if ref:
+            self._pcb_preview.requested = ref
+            self._pcb_preview.refresh()
 
     def selected_result_page(self):
         selected = self.nb.select()
@@ -2689,6 +2721,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                 self._refresh_components()
             elif self.nb.select() == str(self.tab_review):
                 self._refresh_acceptance()
+            elif self.nb.select() == str(self.tab_pcb):
+                self._refresh_pcb_preview()
             return
         try:
             idx = self.nb.index(self.nb.select())
@@ -2710,6 +2744,8 @@ class PowerSupplyAnalyzer(WindingUI, IsolatedUI, ParameterPanelUI, MultiOutputRe
                     self.loop_esr_note.set('正在按需加载环路分析库… 可切换页面继续操作。')
                     return
         if idx in self._rendered_tabs:
+            if self.nb.select() == str(self.tab_pcb):
+                self._refresh_pcb_preview()
             return
         self._rendered_tabs.add(idx)
         try:
